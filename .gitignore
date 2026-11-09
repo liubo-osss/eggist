@@ -1,0 +1,16 @@
+# 环境变量 / 密钥（绝不上传）
+server/.env
+.env
+
+# 日志
+*.log
+_tunnel*.log
+tunnel*.log
+
+# 依赖与缓存
+node_modules/
+.cache/
+
+# 系统
+.DS_Store
+Thumbs.db

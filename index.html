@@ -1,0 +1,269 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+<title>先有蛋 Eggist · 快速发散，快速验证，快速找回</title>
+<meta name="description" content="Eggist 先有蛋 —— 面向项目前期调研的 AI 对话 + 无限白板工作台。" />
+<link rel="stylesheet" href="./styles.css?v=20261109b" />
+</head>
+<body data-view="workspace" data-mode="chat">
+
+<!-- ============ Lucide 图标精灵（内联，离线可用） ============ -->
+<svg class="sprite" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+  <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M5 12h14"/><path d="M12 5v14"/></symbol>
+  <symbol id="i-minus" viewBox="0 0 24 24"><path d="M5 12h14"/></symbol>
+  <symbol id="i-image" viewBox="0 0 24 24"><rect width="18" height="18" x="3" y="3" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.1-3.1a2 2 0 0 0-2.8 0L6 21"/></symbol>
+  <symbol id="i-more" viewBox="0 0 24 24"><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="12" r="1"/></symbol>
+  <symbol id="i-more-v" viewBox="0 0 24 24"><circle cx="12" cy="12" r="1"/><circle cx="12" cy="5" r="1"/><circle cx="12" cy="19" r="1"/></symbol>
+  <symbol id="i-message" viewBox="0 0 24 24"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></symbol>
+  <symbol id="i-frame" viewBox="0 0 24 24"><path d="M22 6H2"/><path d="M22 18H2"/><path d="M6 2v20"/><path d="M18 2v20"/></symbol>
+  <symbol id="i-sticky" viewBox="0 0 24 24"><path d="M15.5 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h9.5L21 14.5V5a2 2 0 0 0-2-2Z"/><path d="M14 21v-5a2 2 0 0 1 2-2h5"/></symbol>
+  <symbol id="i-pointer" viewBox="0 0 24 24"><path d="m3 3 7.07 16.97 2.51-7.39 7.39-2.51L3 3z"/><path d="m13 13 6 6"/></symbol>
+  <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M5 12h14"/><path d="m13 6 6 6-6 6"/></symbol>
+  <symbol id="i-arrow-up-right" viewBox="0 0 24 24"><path d="M7 7h10v10"/><path d="M7 17 17 7"/></symbol>
+  <symbol id="i-square" viewBox="0 0 24 24"><rect width="18" height="18" x="3" y="3" rx="2"/></symbol>
+  <symbol id="i-type" viewBox="0 0 24 24"><path d="M4 7V4h16v3"/><path d="M9 20h6"/><path d="M12 4v16"/></symbol>
+  <symbol id="i-hand" viewBox="0 0 24 24"><path d="M18 11V6a2 2 0 0 0-4 0v5"/><path d="M14 10V4a2 2 0 0 0-4 0v2"/><path d="M10 10.5V6a2 2 0 0 0-4 0v8"/><path d="m7 15-1.76-1.76a2 2 0 0 0-2.83 2.82L7 21.6a6 6 0 0 0 4.2 1.4H14a6 6 0 0 0 6-6v-3a2 2 0 0 0-4 0"/><path d="M18 8a2 2 0 1 1 4 0v3"/></symbol>
+  <symbol id="i-zoom-in" viewBox="0 0 24 24"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/><path d="M11 8v6"/><path d="M8 11h6"/></symbol>
+  <symbol id="i-zoom-out" viewBox="0 0 24 24"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/><path d="M8 11h6"/></symbol>
+  <symbol id="i-undo" viewBox="0 0 24 24"><path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/></symbol>
+  <symbol id="i-redo" viewBox="0 0 24 24"><path d="m15 14 5-5-5-5"/><path d="M20 9H9.5a5.5 5.5 0 0 0 0 11H13"/></symbol>
+  <symbol id="i-folder" viewBox="0 0 24 24"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></symbol>
+  <symbol id="i-grid" viewBox="0 0 24 24"><rect width="7" height="7" x="3" y="3" rx="1"/><rect width="7" height="7" x="14" y="3" rx="1"/><rect width="7" height="7" x="14" y="14" rx="1"/><rect width="7" height="7" x="3" y="14" rx="1"/></symbol>
+  <symbol id="i-home" viewBox="0 0 24 24"><path d="m3 9 9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path d="M9 22V12h6v10"/></symbol>
+  <symbol id="i-chevron-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+  <symbol id="i-chevron-right" viewBox="0 0 24 24"><path d="m9 18 6-6-6-6"/></symbol>
+  <symbol id="i-x" viewBox="0 0 24 24"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></symbol>
+  <symbol id="i-bell" viewBox="0 0 24 24"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></symbol>
+  <symbol id="i-bolt" viewBox="0 0 24 24"><path d="M13 2 3 14h9l-1 8 10-12h-9l1-8z"/></symbol>
+  <symbol id="i-settings" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></symbol>
+  <symbol id="i-paperclip" viewBox="0 0 24 24"><path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/></symbol>
+  <symbol id="i-arrow-up" viewBox="0 0 24 24"><path d="m5 12 7-7 7 7"/><path d="M12 19V5"/></symbol>
+  <symbol id="i-sparkles" viewBox="0 0 24 24"><path d="m12 3-1.912 5.813a2 2 0 0 1-1.275 1.275L3 12l5.813 1.912a2 2 0 0 1 1.275 1.275L12 21l1.912-5.813a2 2 0 0 1 1.275-1.275L21 12l-5.813-1.912a2 2 0 0 1-1.275-1.275L12 3Z"/><path d="M5 3v4"/><path d="M19 17v4"/><path d="M3 5h4"/><path d="M17 19h4"/></symbol>
+  <symbol id="i-file" viewBox="0 0 24 24"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/><path d="M10 9H8"/><path d="M16 13H8"/><path d="M16 17H8"/></symbol>
+  <symbol id="i-presentation" viewBox="0 0 24 24"><path d="M2 3h20"/><path d="M21 3v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V3"/><path d="m7 21 5-5 5 5"/></symbol>
+  <symbol id="i-download" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5"/><path d="M12 15V3"/></symbol>
+  <symbol id="i-share" viewBox="0 0 24 24"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><path d="M8.59 13.51l6.83 3.98"/><path d="M15.41 6.51l-6.82 3.98"/></symbol>
+  <symbol id="i-bookmark" viewBox="0 0 24 24"><path d="m19 21-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v16z"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"/></symbol>
+  <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/></symbol>
+  <symbol id="i-trash" viewBox="0 0 24 24"><path d="M3 6h18"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/><path d="M10 11v6"/><path d="M14 11v6"/></symbol>
+  <symbol id="i-edit" viewBox="0 0 24 24"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/></symbol>
+  <symbol id="i-link" viewBox="0 0 24 24"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></symbol>
+  <symbol id="i-play" viewBox="0 0 24 24"><path d="m5 3 14 9-14 9z"/></symbol>
+  <symbol id="i-stop" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2"/></symbol>
+  <symbol id="i-panel-right" viewBox="0 0 24 24"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M15 3v18"/></symbol>
+  <symbol id="i-globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20"/><path d="M2 12h20"/></symbol>
+  <symbol id="i-lock" viewBox="0 0 24 24"><rect width="18" height="11" x="3" y="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></symbol>
+  <symbol id="i-user" viewBox="0 0 24 24"><path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></symbol>
+  <symbol id="i-bot" viewBox="0 0 24 24"><path d="M12 8V4H8"/><rect width="16" height="12" x="4" y="8" rx="2"/><path d="M2 14h2"/><path d="M20 14h2"/><path d="M15 13v2"/><path d="M9 13v2"/></symbol>
+  <symbol id="i-compass" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="m16.24 7.76-2.12 6.36-6.36 2.12 2.12-6.36 6.36-2.12z"/></symbol>
+  <symbol id="i-map" viewBox="0 0 24 24"><path d="M14.1 5.6a2 2 0 0 0 1.8 0l3.7-1.9A1 1 0 0 1 21 4.6v12.8a1 1 0 0 1-.6.9l-4.5 2.3a2 2 0 0 1-1.8 0l-4.2-2.1a2 2 0 0 0-1.8 0l-3.7 1.9A1 1 0 0 1 3 19.4V6.6a1 1 0 0 1 .6-.9l4.5-2.3a2 2 0 0 1 1.8 0z"/><path d="M15 5.8v15"/><path d="M9 3.2v15"/></symbol>
+  <symbol id="i-calendar" viewBox="0 0 24 24"><path d="M8 2v4"/><path d="M16 2v4"/><rect width="18" height="18" x="3" y="4" rx="2"/><path d="M3 10h18"/></symbol>
+  <symbol id="i-maximize" viewBox="0 0 24 24"><path d="M15 3h6v6"/><path d="M9 21H3v-6"/><path d="M21 3l-7 7"/><path d="M3 21l7-7"/></symbol>
+  <symbol id="i-minimize" viewBox="0 0 24 24"><path d="M4 14h6v6"/><path d="M20 10h-6V4"/><path d="m14 10 7-7"/><path d="m3 21 7-7"/></symbol>
+  <symbol id="i-branch" viewBox="0 0 24 24"><path d="M6 3v12"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 0 1-9 9"/></symbol>
+  <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/></symbol>
+  <symbol id="i-external" viewBox="0 0 24 24"><path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/></symbol>
+  <symbol id="i-layers" viewBox="0 0 24 24"><path d="M12.8 2.2a2 2 0 0 0-1.6 0L2.6 6.1a1 1 0 0 0 0 1.8l8.6 3.9a2 2 0 0 0 1.6 0l8.6-3.9a1 1 0 0 0 0-1.8z"/><path d="m22 17.6-9.2 4.2a2 2 0 0 1-1.6 0L2 17.6"/><path d="m22 12.6-9.2 4.2a2 2 0 0 1-1.6 0L2 12.6"/></symbol>
+  <symbol id="i-lightbulb" viewBox="0 0 24 24"><path d="M15 14c.2-1 .7-1.7 1.5-2.5 1-.9 1.5-2.2 1.5-3.5A6 6 0 0 0 6 8c0 1 .2 2.2 1.5 3.5.7.8 1.3 1.5 1.5 2.5"/><path d="M9 18h6"/><path d="M10 22h4"/></symbol>
+  <symbol id="i-chart" viewBox="0 0 24 24"><path d="M12 20V10"/><path d="M18 20V4"/><path d="M6 20v-4"/></symbol>
+  <symbol id="i-coins" viewBox="0 0 24 24"><circle cx="8" cy="8" r="6"/><path d="M18.09 10.37A6 6 0 1 1 10.34 18"/><path d="M7 6h1v4"/><path d="m16.71 13.88.7.71-2.82 2.82"/></symbol>
+  <symbol id="i-flame" viewBox="0 0 24 24"><path d="M8.5 14.5A2.5 2.5 0 0 0 11 12c0-1.38-.5-2-1-3-1.07-2.14-.22-4.05 2-6 .5 2.5 2 4.9 4 6.5 2 1.6 3 3.5 3 5.5a7 7 0 1 1-14 0c0-1.15.43-2.29 1-3a2.5 2.5 0 0 0 2.5 2.5z"/></symbol>
+  <symbol id="i-copy" viewBox="0 0 24 24"><rect width="14" height="14" x="8" y="8" rx="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></symbol>
+  <symbol id="i-filter" viewBox="0 0 24 24"><path d="M22 3H2l8 9.46V19l4 2v-8.54z"/></symbol>
+  <symbol id="i-list" viewBox="0 0 24 24"><path d="M8 6h13"/><path d="M8 12h13"/><path d="M8 18h13"/><path d="M3 6h.01"/><path d="M3 12h.01"/><path d="M3 18h.01"/></symbol>
+  <symbol id="i-wand" viewBox="0 0 24 24"><path d="m21.64 3.64-1.28-1.28a1.21 1.21 0 0 0-1.72 0L2.36 18.64a1.21 1.21 0 0 0 0 1.72l1.28 1.28a1.2 1.2 0 0 0 1.72 0L21.64 5.36a1.2 1.2 0 0 0 0-1.72"/><path d="m14 7 3 3"/></symbol>
+  <symbol id="i-corner" viewBox="0 0 24 24"><path d="M15 10l5 5-5 5"/><path d="M4 4v7a4 4 0 0 0 4 4h12"/></symbol>
+  <symbol id="i-panel-left" viewBox="0 0 24 24"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M9 3v18"/></symbol>
+  <symbol id="i-eye" viewBox="0 0 24 24"><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></symbol>
+  <symbol id="i-send" viewBox="0 0 24 24"><path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/></symbol>
+  <symbol id="i-telescope" viewBox="0 0 24 24"><path d="m10.1 9.9 8.9-8.9"/><path d="M2 12 9.5 4.5"/><path d="m11 10-9 11 9-2"/><circle cx="17" cy="7" r="3"/></symbol>
+</svg>
+
+<div class="app" id="app">
+  <!-- ============ 左侧项目栏 ============ -->
+  <aside class="sidebar" id="sidebar">
+    <div class="sidebar-head">
+      <a class="brand" href="#" data-nav="workspace" title="Eggist">
+        <span class="brand-mark">
+          <svg viewBox="0 0 48 56" aria-hidden="true">
+            <path class="egg-shell" d="M24 2C13 2 4.5 18.5 4.5 33.5 4.5 45 13 54 24 54s19.5-9 19.5-20.5C43.5 18.5 35 2 24 2Z"/>
+            <circle class="egg-yolk" cx="24" cy="35" r="12.5"/>
+            <path class="egg-eye" d="M20.2 33.5v6"/><path class="egg-eye" d="M27.8 33.5v6"/>
+          </svg>
+        </span>
+        <span class="brand-text">
+          <span class="brand-cn">Eggist</span>
+        </span>
+      </a>
+      <button class="icon-btn ghost sidebar-collapse" data-action="toggle-sidebar" title="收起项目栏 (Ctrl+B)">
+        <svg><use href="#i-panel-left"/></svg>
+      </button>
+    </div>
+
+    <nav class="side-nav">
+      <button class="nav-item" data-nav="home">
+        <svg><use href="#i-home"/></svg><span>首页</span>
+      </button>
+      <button class="nav-item" data-nav="workspace">
+        <svg><use href="#i-folder"/></svg><span>项目</span>
+        <span class="nav-badge" id="nav-badge-chat" style="display:none">3</span>
+        <span class="nav-plus" data-action="new-project" role="button" tabindex="0" title="新建项目"><svg><use href="#i-plus"/></svg></span>
+      </button>
+    </nav>
+
+    <div class="side-section">
+      <div class="project-list" id="project-list"></div>
+    </div>
+
+    <div class="sidebar-foot">
+      <button class="foot-status" data-action="open-usage">
+        <span class="save-dot"></span><span>已保存到本机</span>
+        <svg class="foot-dl"><use href="#i-download"/></svg>
+      </button>
+      <div class="user-row">
+        <span class="avatar avatar-user">林</span>
+        <span class="user-meta"><b>本地工作空间</b><i id="foot-usage">今日 18 轮 · 128.4K tokens</i></span>
+        <button class="icon-btn tiny" data-action="open-settings" title="设置"><svg><use href="#i-settings"/></svg></button>
+      </div>
+    </div>
+  </aside>
+
+  <!-- ============ 主区域 ============ -->
+  <main class="main" id="main">
+    <header class="topbar" id="topbar">
+      <div class="topbar-left">
+        <button class="icon-btn ghost only-mobile" data-action="toggle-sidebar" title="项目栏"><svg><use href="#i-panel-left"/></svg></button>
+        <div class="crumb" id="crumb"></div>
+      </div>
+      <div class="mode-switch" id="mode-switch" role="tablist" aria-label="视图切换">
+        <button class="mode-btn active" data-mode="chat" role="tab">对话</button>
+        <button class="mode-btn" data-mode="board" role="tab">白板</button>
+        <span class="mode-thumb" aria-hidden="true"></span>
+      </div>
+      <div class="topbar-right">
+        <button class="search-pill" data-action="open-search">
+          <svg><use href="#i-search"/></svg>
+          <span>查找 IDEA</span>
+          <kbd>⌘F</kbd>
+        </button>
+        <button class="icon-btn ghost topbar-extra" data-action="open-web" title="联网预览">
+          <svg><use href="#i-globe"/></svg>
+        </button>
+        <button class="icon-btn ghost notify-btn topbar-extra" data-action="open-notify" title="通知">
+          <svg><use href="#i-bell"/></svg>
+          <span class="dot" id="notify-dot"></span>
+        </button>
+        <button class="icon-btn ghost topbar-extra" data-action="open-settings" title="更多">
+          <svg><use href="#i-more"/></svg>
+        </button>
+        <button class="avatar avatar-user top-avatar" data-action="open-settings" title="账户">林</button>
+      </div>
+    </header>
+
+    <section class="view view-workspace active" id="view-workspace">
+      <!-- 白板 -->
+      <div class="board-pane" id="board-pane">
+        <div class="board-canvas" id="board-canvas">
+          <div class="board-world" id="board-world">
+            <svg class="links-layer" id="links-layer" width="2600" height="1800">
+              <defs>
+                <marker id="arrow-head" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                  <path d="M0 0 L10 5 L0 10 z" fill="currentColor"/>
+                </marker>
+              </defs>
+              <g id="links-group"></g>
+            </svg>
+            <div class="cards-layer" id="cards-layer"></div>
+          </div>
+        </div>
+
+        <div class="board-toolbar" id="board-toolbar">
+          <button class="tool-btn active" data-tool="select" title="选择 (V)"><svg><use href="#i-pointer"/></svg></button>
+          <button class="tool-btn" data-tool="chat" title="对话卡片 (C)"><svg><use href="#i-message"/></svg></button>
+          <button class="tool-btn" data-tool="frame" title="画框 (F)"><svg><use href="#i-frame"/></svg></button>
+          <button class="tool-btn" data-tool="sticky" title="便签 (S)"><svg><use href="#i-sticky"/></svg></button>
+          <button class="tool-btn" data-tool="arrow" title="连线 (A)"><svg><use href="#i-arrow-up-right"/></svg></button>
+          <button class="tool-btn" data-tool="shape" title="形状 (R)"><svg><use href="#i-square"/></svg></button>
+          <button class="tool-btn" data-tool="text" title="文本 (T)"><svg><use href="#i-type"/></svg></button>
+          <button class="tool-btn" data-tool="hand" title="抓手 (H)"><svg><use href="#i-hand"/></svg></button>
+          <span class="tool-sep"></span>
+          <button class="tool-btn" data-action="open-web" title="联网浏览"><svg><use href="#i-globe"/></svg></button>
+          <button class="tool-btn" data-action="toggle-more-tools" title="更多"><svg><use href="#i-more-v"/></svg></button>
+        </div>
+
+        <div class="board-zoom" id="board-zoom">
+          <button class="icon-btn tiny" data-action="zoom-out" title="缩小"><svg><use href="#i-minus"/></svg></button>
+          <button class="zoom-value" data-action="zoom-reset" title="重置视图">100%</button>
+          <button class="icon-btn tiny" data-action="zoom-in" title="放大"><svg><use href="#i-plus"/></svg></button>
+          <span class="tool-sep"></span>
+          <button class="icon-btn tiny" data-action="undo" title="撤销 (Ctrl+Z)"><svg><use href="#i-undo"/></svg></button>
+          <button class="icon-btn tiny" data-action="redo" title="重做 (Ctrl+Shift+Z)"><svg><use href="#i-redo"/></svg></button>
+        </div>
+
+        <div class="board-minimap" id="board-minimap" title="小地图">
+          <div class="minimap-dots" id="minimap-dots"></div>
+          <div class="minimap-view" id="minimap-view"></div>
+        </div>
+
+        <div class="board-status" id="board-status">
+          <span class="save-dot"></span><span id="save-text">已保存到本地</span>
+          <span class="status-sep">·</span>
+          <span id="board-count">8 张卡片</span>
+        </div>
+
+        <div class="selection-bar" id="selection-bar"></div>
+      </div>
+
+      <!-- 对话 -->
+      <div class="chat-pane" id="chat-pane">
+        <div class="chat-scroll" id="chat-scroll"></div>
+      </div>
+
+      <!-- 底部聊天框 -->
+      <div class="dock-wrap" id="dock-wrap">
+        <div class="dock" id="dock"></div>
+      </div>
+    </section>
+
+    <!-- 首页 -->
+    <section class="view view-home" id="view-home">
+      <div class="page-scroll"><div class="page-inner" id="home-inner"></div></div>
+    </section>
+
+    <!-- 成果库 -->
+    <section class="view view-results" id="view-results">
+      <div class="page-scroll"><div class="page-inner" id="results-inner"></div></div>
+    </section>
+
+    <!-- 聊天记录 -->
+    <section class="view view-history" id="view-history">
+      <div class="page-scroll"><div class="page-inner" id="history-inner"></div></div>
+    </section>
+  </main>
+
+  <!-- ============ 右侧边栏（默认隐藏） ============ -->
+  <aside class="right-panel" id="right-panel" aria-hidden="true">
+    <div class="right-head" id="right-head"></div>
+    <div class="right-body" id="right-body"></div>
+  </aside>
+</div>
+
+<!-- 浮层 -->
+<div class="modal-root" id="modal-root" aria-hidden="true"></div>
+<div class="toast-root" id="toast-root"></div>
+<div class="search-overlay" id="search-overlay" aria-hidden="true"></div>
+<div class="popover-root" id="popover-root" aria-hidden="true"></div>
+<div class="sticker-pop" id="sticker-pop" aria-hidden="true"></div>
+
+<input type="file" id="file-input" multiple hidden />
+
+<script src="./mock.js?v=20261109b"></script>
+<script src="./api.js?v=20261109b"></script>
+<script src="./state.js?v=20261109b"></script>
+<script src="./app.js?v=20261109b"></script>
+</body>
+</html>
