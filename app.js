@@ -63,15 +63,14 @@ function mdToHtml(md) {
 }
 
 /* ---------------- 浮层工具 ---------------- */
-let toastTimer = null;
 function toast(msg, ico = "i-check") {
   const root = $("#toast-root");
   const el = document.createElement("div");
   el.className = "toast";
   el.innerHTML = icon(ico) + "<span>" + esc(msg) + "</span>";
+  while (root.childElementCount >= 2) root.firstElementChild.remove();
   root.appendChild(el);
-  clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => {
+  setTimeout(() => {
     el.classList.add("out");
     setTimeout(() => el.remove(), 230);
   }, 2400);
@@ -105,27 +104,35 @@ function modalShell(title, desc, body, foot, cls = "") {
 let popoverAnchor = null;
 function showPopover(anchor, html, width = 240) {
   const root = $("#popover-root");
-  root.innerHTML = '<div class="popover" style="min-width:' + width + 'px">' + html + "</div>";
+  root.innerHTML = '<div class="popover" style="min-width:min(' + width + 'px, calc(100vw - 26px))">' + html + "</div>";
+  root.style.left = "10px";
   root.classList.add("open");
   root.setAttribute("aria-hidden", "false");
   const rect = anchor.getBoundingClientRect();
   const pop = $(".popover", root);
   const ph = pop.offsetHeight || 200;
-  let left = Math.min(rect.left, window.innerWidth - width - 16);
+  const left = Math.min(rect.left, window.innerWidth - pop.offsetWidth - 16);
   let top = rect.bottom + 6;
   if (top + ph > window.innerHeight - 12) top = Math.max(12, rect.top - ph - 6);
   root.style.left = Math.max(10, left) + "px";
   root.style.top = top + "px";
   popoverAnchor = anchor;
-  setTimeout(() => document.addEventListener("pointerdown", onPopoverOutside, true), 0);
+  setTimeout(() => {
+    if (popoverAnchor === anchor) document.addEventListener("pointerdown", onPopoverOutside, true);
+  }, 0);
 }
-function closePopover() {
+function closePopover(restoreFocus = false) {
   const root = $("#popover-root");
+  const anchor = popoverAnchor;
   root.classList.remove("open");
   root.setAttribute("aria-hidden", "true");
   root.innerHTML = "";
   popoverAnchor = null;
   document.removeEventListener("pointerdown", onPopoverOutside, true);
+  if (anchor?.dataset.action === "node-mode") {
+    anchor.setAttribute("aria-expanded", "false");
+    if (restoreFocus) anchor.focus({ preventScroll: true });
+  }
 }
 function onPopoverOutside(e) {
   if (!e.target.closest("#popover-root") && !e.target.closest("[data-action='pick-model'],[data-action='pick-agent'],[data-action='card-menu'],[data-action='node-mode'],[data-action='toggle-more-tools']")) {
@@ -138,7 +145,7 @@ function viewLabel() {
   if (S.view === "home") return "首页";
   if (S.view === "results") return "成果库";
   if (S.view === "history") return "聊天记录";
-  return S.mode === "board" ? "白板" : "对话";
+  return S.mode === "split" ? "双栏" : S.mode === "board" ? "白板" : "对话";
 }
 
 function setView(view) {
@@ -147,33 +154,191 @@ function setView(view) {
   renderAll();
   if (view === "workspace" && S.mode === "board") requestAnimationFrame(ensureBoardView);
 }
-function setMode(mode) {
-  if (S.mode === mode) return;
+let workspaceMotion;
+let lastChatPosition;
+let chatEndingPosition;
+
+function setMode(mode, endingMessageId) {
+  const previous = S.mode;
+  const workspace = $("#view-workspace");
+  const canAnimate = S.view === "workspace" && mode !== previous &&
+    (mode === "split" || previous === "split") &&
+    typeof workspace.animate === "function" && !matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const before = canAnimate ? workspaceRects() : null;
+  if (S.view === "workspace" && previous !== "board") {
+    const scroll = $("#chat-scroll");
+    const position = workspaceMotion?.position;
+    lastChatPosition = position && !position.alignEnd && position.thread === scroll.dataset.thread
+      ? position : readChatPosition();
+  }
+  finishWorkspaceMotion(false);
+  if (before) boardFocusAnimation?.cancel();
+  const target = composerCard();
+  if (mode === "board" && S.mode !== "board" && target && !S.selectedCardIds.length) S.selectedCardIds = [target.id];
+  if (mode !== "board" && S.mode === "board" && target) S.activeChatCardId = target.id;
+  S.view = "workspace";
   S.mode = mode;
-  if (mode === "board") S.activeChatCardId = null;
-  renderAll();
-  if (mode === "board") requestAnimationFrame(ensureBoardView);
+  chatEndingPosition = endingMessageId ? {
+    thread: S.activeProjectId + ":" + S.activeChatCardId, messageId: endingMessageId, alignEnd: true
+  } : null;
+  const position = chatEndingPosition || lastChatPosition;
+  if (before) workspaceMotion = { mode, outgoing: mode === "split" ? null : mode === "chat" ? "board" : "chat", animations: [], position };
+  renderAll({ keepChat: previous !== "board" && mode !== "board" });
+  if (mode === "split" && previous === "board") correctBoardView(false, $(".board-draft"));
+  if (mode !== "board" && !chatEndingPosition) restoreChatPosition(position);
+  if (before) animateWorkspace(before, previous);
+}
+
+function workspaceRects() {
+  const area = $("#view-workspace").getBoundingClientRect();
+  const rects = {};
+  for (const id of ["board-pane", "chat-pane", "board-world", "chat-scroll", "dock-wrap", "topbar"]) {
+    const el = document.getElementById(id);
+    const rect = el.getBoundingClientRect();
+    if (el.getClientRects().length) rects[id] = {
+      left: rect.left - area.left, width: rect.width, top: rect.top - area.top
+    };
+  }
+  return rects;
+}
+
+function syncWorkspacePanes() {
+  for (const mode of ["board", "chat"]) {
+    const pane = $("#" + mode + "-pane");
+    pane.inert = S.mode !== "split" && S.mode !== mode;
+    pane.hidden = pane.inert && workspaceMotion?.outgoing !== mode;
+    if (mode === "board") pane.classList.toggle("split-board", S.mode === "split" || workspaceMotion?.outgoing === "board");
+  }
+}
+
+function finishWorkspaceMotion(restore = true) {
+  if (!workspaceMotion) return;
+  const { animations, position, correctDraft } = workspaceMotion;
+  workspaceMotion = null;
+  delete $("#view-workspace").dataset.front;
+  $("#board-pane").style.removeProperty("--motion-board-inset");
+  $("#chat-pane").style.removeProperty("--motion-chat-width");
+  for (const animation of animations) animation.cancel();
+  syncWorkspacePanes();
+  if (restore && S.view === "workspace" && S.mode !== "board") restoreChatPosition(position);
+  if (restore && correctDraft) correctBoardView(true, $(".board-draft"));
+  updateMinimap();
+}
+
+function animateWorkspace(before, previous) {
+  const motion = workspaceMotion;
+  const workspace = $("#view-workspace");
+  const after = workspaceRects();
+  const add = (id, frames) => {
+    motion.animations.push(document.getElementById(id).animate(frames, {
+      duration: 500, easing: "cubic-bezier(.22,.68,.25,1)", fill: "both"
+    }));
+  };
+  const move = (id, start, end) => {
+    if (start.left === end.left && start.width === end.width) return;
+    add(id, [start, end].map(box => ({ left: box.left + "px", width: box.width + "px", right: "auto" })));
+  };
+  const fullWidth = workspace.clientWidth;
+  const slidePane = (id, start, endLeft) => {
+    const frame = { left: start.left + "px", width: start.width + "px", right: "auto" };
+    add(id, [
+      { ...frame, translate: "0px" },
+      { ...frame, translate: (endLeft - start.left) + "px" }
+    ]);
+  };
+  const board = after["board-pane"];
+  const chat = after["chat-pane"];
+  const fromBoard = before["board-pane"];
+  const fromChat = before["chat-pane"];
+  const towardSplit = S.mode === "split";
+  workspace.dataset.front = towardSplit ? (previous === "board" ? "chat" : "board") : motion.outgoing;
+
+  if (towardSplit && previous === "board") {
+    // Keep the full canvas underneath until the conversation covers its left side.
+    const start = fromBoard || board;
+    const inset = board.left - start.left;
+    const held = { left: start.left + "px", width: (fullWidth - start.left) + "px", right: "auto" };
+    $("#board-pane").style.setProperty("--motion-board-inset", inset + "px");
+    add("board-pane", [held, held]);
+    const oldWorld = before["board-world"];
+    const newWorld = after["board-world"];
+    if (oldWorld && newWorld) {
+      add("board-world", [
+        { translate: (oldWorld.left - newWorld.left + inset) + "px " + (oldWorld.top - newWorld.top) + "px" },
+        { translate: inset + "px 0px" }
+      ]);
+    }
+  } else if (S.mode === "board") {
+    const oldWorld = before["board-world"];
+    const newWorld = after["board-world"];
+    if (oldWorld && newWorld) {
+      add("board-world", [
+        { translate: (oldWorld.left - newWorld.left) + "px " + (oldWorld.top - newWorld.top) + "px" },
+        { translate: "0px 0px" }
+      ]);
+    }
+  } else if (towardSplit) {
+    slidePane("board-pane", { left: fromBoard?.left ?? fullWidth, width: board.width }, board.left);
+  } else if (fromBoard) {
+    slidePane("board-pane", fromBoard, fullWidth);
+  }
+  if (S.mode === "chat" || (towardSplit && previous === "chat")) {
+    // The chat background spans the workspace while the foreground board moves.
+    const full = { left: "0px", width: fullWidth + "px", right: "auto" };
+    if (towardSplit) add("chat-pane", [full, full]);
+    const fromScroll = before["chat-scroll"];
+    if (fromScroll) move("chat-scroll", { left: 0, width: fromScroll.width }, { left: 0, width: after["chat-scroll"].width });
+  } else if (towardSplit) {
+    const left = fromChat ? fromChat.left + fromChat.width - chat.width : -chat.width;
+    slidePane("chat-pane", { left, width: chat.width }, chat.left);
+  } else if (fromChat) {
+    const scrollWidth = before["chat-scroll"]?.width ?? fromChat.width;
+    const width = Math.min(fromChat.width, scrollWidth);
+    $("#chat-pane").style.setProperty("--motion-chat-width", scrollWidth + "px");
+    slidePane("chat-pane", { left: fromChat.left, width }, -width);
+  }
+
+  const oldDock = before["dock-wrap"];
+  const newDock = after["dock-wrap"];
+  if (oldDock && newDock && (oldDock.left !== newDock.left || oldDock.width !== newDock.width)) {
+    add("dock-wrap", [oldDock, newDock].map(box => ({
+      left: (box.left + box.width / 2) + "px", width: box.width + "px"
+    })));
+  }
+  move("topbar", before.topbar, after.topbar);
+  if (S.mode !== "board") restoreChatPosition(motion.position);
+  Promise.allSettled(motion.animations.map(animation => animation.finished)).then(() => {
+    if (workspaceMotion === motion) finishWorkspaceMotion();
+  });
 }
 function openSection(section) {
-  S.view = "workspace";
   if (section === "results") { S.view = "results"; renderAll(); return; }
-  S.mode = section === "chat" ? "chat" : "board";
   if (section === "chat" && !S.activeChatCardId) {
     const p = Store.project();
-    const first = (p.chats || []).find((h) => h.cardId && Store.card(h.cardId));
-    if (first) S.activeChatCardId = first.cardId;
+    const first = (p?.chats || []).find((h) => h.cardId && Store.card(h.cardId));
+    if (first) {
+      S.activeChatCardId = first.cardId;
+      if (!composerCard()) selectComposerCard(Store.card(first.cardId));
+    }
   }
-  renderAll();
-  if (S.mode === "board") requestAnimationFrame(ensureBoardView);
+  setMode(section === "chat" ? "chat" : "board");
 }
+const projectSessions = new Map();
 function openProject(id, opts = {}) {
+  finishWorkspaceMotion();
   if (id !== S.activeProjectId) {
+    projectSessions.set(S.activeProjectId, {
+      activeChatCardId: S.activeChatCardId, selectedCardIds: S.selectedCardIds.slice(), selectedMessageId: S.selectedMessageId,
+      inputMode: S.inputMode, inputCardId: S.inputCardId
+    });
     S.activeProjectId = id;
-    S.selectedCardIds = [];
-    S.activeChatCardId = null;
-    S.inputMode = "new";
-    S.newChatMode = false;
-    S.draft = "";
+    const last = projectSessions.get(id);
+    S.activeChatCardId = Store.card(last?.activeChatCardId)?.id || null;
+    S.selectedCardIds = (last?.selectedCardIds || []).filter(cardId => Store.card(cardId));
+    S.selectedMessageId = S.selectedCardIds.some(cardId =>
+      Store.card(cardId).messages?.some(m => m.id === last?.selectedMessageId)) ? last.selectedMessageId : null;
+    if (Store.card(last?.inputCardId)) setComposerTarget(last.inputMode, last.inputCardId);
+    else setComposerTarget("new");
     Store.clearHistory();
   }
   S.view = "workspace";
@@ -187,6 +352,7 @@ let openProjects = { p1: true };
 function renderSidebar() {
   $("#app").classList.toggle("sidebar-collapsed", !!S.sidebarCollapsed);
   $("#sidebar").classList.toggle("open", !!S.sidebarOpen);
+  $(".sidebar-open-button").setAttribute("aria-expanded", String(matchMedia("(max-width: 860px)").matches ? S.sidebarOpen : !S.sidebarCollapsed));
 
   // 顶部导航
   $$(".side-nav .nav-item").forEach((el) => {
@@ -200,6 +366,10 @@ function renderSidebar() {
     const open = openProjects[p.id] || isActive;
     const cards = p.board.cards.length;
     const chats = (p.chats || []).length;
+    const threadRows = isActive && open ? (p.chats || []).filter(h => h.cardId && Store.card(h.cardId)).map(h =>
+      '<button class="project-thread' + (S.activeChatCardId === h.cardId ? " active" : "") +
+      '" data-action="select-chat" data-id="' + esc(h.id) + '" title="' + esc(h.title) + '">' +
+      icon("i-message") + '<span>' + esc(h.title) + "</span></button>").join("") : "";
     const results = (p.results || []).length;
     return (
       '<div class="project-item ' + (isActive ? "active " : "") + (open ? "open" : "") + '" data-project="' + p.id + '">' +
@@ -210,7 +380,9 @@ function renderSidebar() {
         "</div>" +
         '<div class="project-children">' +
           '<button class="project-child ' + (isActive && S.view === "workspace" && S.mode === "board" ? "active" : "") + '" data-section="board">' + icon("i-grid") + "<span>白板</span><span class=\"child-count\">" + cards + "</span></button>" +
-          '<button class="project-child ' + (isActive && S.view === "workspace" && S.mode === "chat" ? "active" : "") + '" data-section="chat">' + icon("i-message") + "<span>对话</span><span class=\"child-count\">" + chats + "</span></button>" +
+          '<div class="project-chat-row"><button class="project-child ' + (isActive && S.view === "workspace" && S.mode === "chat" ? "active" : "") + '" data-section="chat">' + icon("i-message") + "<span>对话</span><span class=\"child-count\">" + chats + '</span></button>' +
+          '<button class="icon-btn tiny" data-action="new-chat" data-id="' + esc(p.id) + '" title="新建对话" aria-label="新建对话">' + icon("i-plus") + "</button></div>" +
+          (threadRows ? '<div class="project-threads">' + threadRows + "</div>" : "") +
           '<button class="project-child ' + (isActive && S.view === "results" ? "active" : "") + '" data-section="results">' + icon("i-folder") + "<span>成果库</span><span class=\"child-count\">" + results + "</span></button>" +
         "</div>" +
       "</div>"
@@ -219,11 +391,22 @@ function renderSidebar() {
 
   $("#foot-usage").textContent = "今日 " + S.usage.today.rounds + " 轮 · " + fmtTokens(S.usage.today.tokens) + " tokens";
   $("#nav-badge-chat").textContent = String(active ? (active.chats || []).length : 0);
-  updateNotifyDot();
 }
 
 function toggleProject(id) {
   openProjects[id] = !openProjects[id];
+  renderSidebar();
+}
+
+function toggleSidebar() {
+  finishWorkspaceMotion();
+  if (matchMedia("(max-width: 860px)").matches) {
+    S.sidebarOpen = !S.sidebarOpen;
+  } else {
+    S.sidebarCollapsed = !S.sidebarCollapsed;
+    S.sidebarOpen = false;
+    Store.save();
+  }
   renderSidebar();
 }
 
@@ -232,11 +415,23 @@ function renderTopbar() {
   const p = Store.project();
   const isWorkspace = S.view === "workspace";
   $("#mode-switch").style.display = isWorkspace ? "flex" : "none";
-  $$("#mode-switch .mode-btn").forEach((b) => b.classList.toggle("active", b.dataset.mode === S.mode));
+  $$(".mode-switch .mode-btn").forEach(b => {
+    const current = S.mode === "split" ? (b.closest(".mode-switch").dataset.pane || "chat") : S.mode;
+    b.classList.toggle("active", b.dataset.mode === current);
+    b.setAttribute("aria-selected", String(b.dataset.mode === current));
+  });
+  const split = $('[data-action="toggle-split"]');
+  split.hidden = !isWorkspace || S.mode === "split";
+  const label = S.mode === "board" ? "打开双栏，显示对话" : "打开双栏，显示白板";
+  split.title = label;
+  split.setAttribute("aria-label", label);
+  split.querySelector("use").setAttribute("href", S.mode === "board" ? "#i-message" : "#i-grid");
+  $('[data-action="exit-split-chat"]').hidden = !isWorkspace || S.mode !== "split";
+  $('[data-action="open-web-preview"]').hidden = !isWorkspace;
 
   const crumb = $("#crumb");
   if (S.view === "home") {
-    crumb.innerHTML = '<span class="brand-cn" style="font-size:14px">Eggist</span><span class="crumb-sep">/</span><span class="crumb-sub">首页</span>';
+    crumb.innerHTML = '<span class="brand-cn">Eggist</span><span class="crumb-sep">/</span><span class="crumb-sub">首页</span>';
   } else {
     crumb.innerHTML =
       '<b>' + esc(p ? p.name : "项目") + "</b>" +
@@ -245,24 +440,27 @@ function renderTopbar() {
   }
 }
 
-function updateNotifyDot() {
-  const has = S.notifications.some((n) => n.unread);
-  $(".notify-btn").classList.toggle("has-dot", has);
-}
-
 /* ---------------- 工作台渲染 ---------------- */
-function renderWorkspace() {
-  const boardPane = $("#board-pane");
-  const chatPane = $("#chat-pane");
+function renderWorkspace(keepChat) {
+  if (S.view !== "workspace" || (workspaceMotion && workspaceMotion.mode !== S.mode)) finishWorkspaceMotion(false);
   $("#view-workspace").classList.toggle("active", S.view === "workspace");
-  boardPane.style.display = S.mode === "board" ? "block" : "none";
-  chatPane.style.display = S.mode === "chat" ? "block" : "none";
+  syncWorkspacePanes();
   document.body.dataset.mode = S.mode;
-  if (S.mode === "board") renderBoard();
-  else renderChat();
+  if (S.mode !== "chat") renderBoard();
+  const thread = S.activeChatCardId ? S.activeProjectId + ":" + S.activeChatCardId : "";
+  if (chatEndingPosition && (S.view !== "workspace" || S.mode !== "split" || chatEndingPosition.thread !== thread)) {
+    chatEndingPosition = null;
+  }
+  if (S.mode !== "board") {
+    const scroll = $("#chat-scroll");
+    if (!keepChat || scroll.dataset.thread !== thread) renderChat();
+  }
 }
 
-function renderAll() {
+function renderAll({ keepChat = false } = {}) {
+  if (S.inputCardId && !composerCard()) setComposerTarget("new");
+  const input = document.activeElement;
+  const selection = input?.id === "dock-input" ? [input.selectionStart, input.selectionEnd] : null;
   document.body.dataset.view = S.view;
   renderSidebar();
   renderTopbar();
@@ -270,9 +468,10 @@ function renderAll() {
   $("#view-results").classList.toggle("active", S.view === "results");
   $("#view-history").classList.toggle("active", S.view === "history");
   $("#view-workspace").classList.toggle("active", S.view === "workspace");
-  renderWorkspace();
-  renderDock();
+  renderWorkspace(keepChat);
+  renderDock(selection);
   renderRightPanel();
+  restoreChatPosition(chatEndingPosition);
   if (S.view === "home") renderHome();
   if (S.view === "results") renderResults();
   if (S.view === "history") renderHistory();
@@ -310,7 +509,7 @@ function cardHTML(c, idx) {
   const expand = c.expand || 0;
 
   let headRight = "";
-  if (hasMsgs) {
+  if (hasMsgs && !c.chatThread) {
     headRight += '<button class="card-expand lv' + expand + '" data-action="cycle-expand" data-id="' + c.id + '" title="展开 / 收起对话">' + icon("i-plus") + "</button>";
   }
   headRight += '<button class="card-menu-btn" data-action="card-menu" data-id="' + c.id + '" title="更多">' + icon("i-more") + "</button>";
@@ -352,7 +551,7 @@ function cardHTML(c, idx) {
   }
 
   let expandHTML = "";
-  if (hasMsgs && expand > 0) {
+  if (hasMsgs && expand > 0 && !c.chatThread) {
     const msgs = c.messages || [];
     const lastUser = [...msgs].reverse().find((m) => m.role === "user");
     const lastAI = [...msgs].reverse().find((m) => m.role === "ai");
@@ -395,31 +594,30 @@ function cardHTML(c, idx) {
   metaHTML += '<span class="m-right"><span class="model-chip"><span class="mdot" style="background:' + model.color + '"></span>' + esc(model.short) + "</span></span></div>";
 
   const knobs = (c.type === "text" || c.type === "frame" || c.type === "shape") ? "" :
-    '<button class="branch-knob top" data-action="branch-card" data-id="' + c.id + '" title="从上方创建分支">' + icon("i-branch") + "</button>" +
-    '<button class="branch-knob bottom" data-action="branch-card" data-id="' + c.id + '" title="从下方创建分支">' + icon("i-branch") + "</button>" +
+    (c.chatThread ? "" :
+      '<button class="branch-knob top" data-action="branch-card" data-id="' + c.id + '" title="从上方创建分支">' + icon("i-branch") + "</button>" +
+      '<button class="branch-knob bottom" data-action="branch-card" data-id="' + c.id + '" title="从下方创建分支">' + icon("i-branch") + "</button>") +
     '<span class="port left" data-port="left" data-id="' + c.id + '"></span>' +
     '<span class="port right" data-port="right" data-id="' + c.id + '"></span>';
+  const fold = c.chatThread ? '<button class="thread-toggle" data-action="fold-thread" data-id="' + esc(c.id) +
+    '" aria-expanded="' + !c.threadClosed + '" aria-label="' + (c.threadClosed ? "展开对话" : "收起对话") + '">' +
+    icon(c.threadClosed ? "i-chevron-right" : "i-chevron-down") + "</button>" : "";
 
   return (
-    '<div class="card type-' + c.type + (c.mini ? " mini" : "") + (selected ? " selected" : "") + (c.thinking ? " thinking" : "") + '" ' +
+    '<div class="card type-' + c.type + (c.mini ? " mini" : "") + (selected ? " selected" : "") + (c.thinking ? " thinking" : "") +
+      (c.threadClosed ? " thread-closed" : "") + '" ' +
       'data-card-id="' + c.id + '" style="left:' + c.x + "px;top:" + c.y + "px;width:" + (c.w || 250) + "px;--i:" + idx + '">' +
       '<div class="card-head">' +
         '<span class="card-type-ico">' + icon(cardIcon(c)) + "</span>" +
         '<span class="card-kicker">' + esc(kicker) + "</span>" +
         '<span class="card-head-actions">' + headRight + "</span>" +
       "</div>" +
-      body + expandHTML + metaHTML + knobs +
+      body + expandHTML + metaHTML + knobs + fold +
     "</div>"
   );
 }
 
-function renderBoard() {
-  const p = Store.project();
-  if (!p) return;
-  const layer = $("#cards-layer");
-  const cards = p.board.cards || [];
-
-  // 画布提示
+function renderBoardTool() {
   let hint = $("#canvas-hint");
   if (!hint) {
     hint = document.createElement("div");
@@ -430,6 +628,7 @@ function renderBoard() {
   if (S.tool !== "select") {
     const tips = {
       chat: "点击画布任意位置，创建一张对话卡片",
+      result: "选择一张卡片生成成果",
       sticky: "点击画布，放下一张便签",
       text: "点击画布，开始写一段文本",
       frame: "点击画布，框住一组卡片",
@@ -442,10 +641,246 @@ function renderBoard() {
   } else {
     hint.classList.remove("show");
   }
-
-  layer.innerHTML = cards.map((c, i) => cardHTML(c, i)).join("");
-  $("#board-count").textContent = cards.length + " 张卡片";
   $("#board-canvas").className = "board-canvas tool-" + S.tool;
+}
+
+function composerCard() {
+  return Store.card(S.inputCardId);
+}
+
+function setComposerTarget(mode, cardId = null) {
+  S.inputMode = mode;
+  S.inputCardId = cardId;
+}
+
+function selectComposerCard(card) {
+  const mode = card?.messages?.length ? "continue" : card?.branchFrom ? "branch" : "new";
+  setComposerTarget(mode, card?.id);
+}
+
+function selectBoardComposerCard() {
+  if (S.mode !== "board") return;
+  selectComposerCard(S.selectedCardIds.length === 1 ? Store.card(S.selectedCardIds[0]) : null);
+}
+
+let boardDraftTarget;
+
+function selectedBoardComposer() {
+  const card = composerCard();
+  return card && S.selectedCardIds.length === 1 && S.selectedCardIds[0] === card.id ? card : null;
+}
+
+function updateBoardDraft(activate = false) {
+  const existing = $(".board-draft");
+  if (S.view !== "workspace" || S.mode === "chat") {
+    if (activate) boardDraftTarget = null;
+    existing?.remove();
+    return null;
+  }
+  const card = selectedBoardComposer();
+  const target = card && S.activeProjectId + ":" + card.id;
+  const root = card && getCardEl(card.id);
+  if (!root || root.hidden || !S.draft.trim() || (!activate && boardDraftTarget !== target)) {
+    boardDraftTarget = null;
+    existing?.remove();
+    return null;
+  }
+  const thread = boardThreadEl(card.id);
+  const parent = thread && !thread.hidden ? thread : $("#cards-layer");
+  const preview = existing || document.createElement("aside");
+  if (!existing) {
+    preview.className = "board-draft";
+    preview.innerHTML = '<strong>用户 · 草稿</strong><p></p>';
+  }
+  boardDraftTarget = target;
+  const body = $("p", preview);
+  if (body.textContent !== S.draft) body.textContent = S.draft;
+  if (parent === thread) {
+    preview.style.cssText = "";
+  } else {
+    preview.style.left = card.x + "px";
+    preview.style.top = (card.y + root.offsetHeight + 16) + "px";
+    preview.style.maxWidth = Math.round(root.offsetWidth * .9) + "px";
+  }
+  if (preview.parentNode !== parent) parent.append(preview);
+  return preview;
+}
+
+const INPUT_MODE_LABELS = { continue: "继续当前对话", new: "NewCHAT", branch: "新分支" };
+
+function boardMessageHTML(message) {
+  const user = message.role === "user";
+  const agent = user ? null : Store.agent(message.agent);
+  const author = user ? "用户" : message.agentName || agent.name;
+  const text = user ? message.text : stripMd(message.text).slice(0, 180);
+  const thinking = message.pending && !text && !!message.reasoning;
+  return '<article class="board-message ' + (user ? "user" : "ai") +
+    (S.selectedMessageId === message.id ? " selected" : "") + '" data-message-id="' + esc(message.id) + '"' +
+    (message.pending ? ' data-board-stream' : '') +
+    ' style="translate:' + (Number(message.boardX) || 0) + 'px ' + (Number(message.boardY) || 0) + 'px">' +
+    '<span class="board-message-avatar">' + icon(user ? "i-user" : message.agentIcon || agent.icon || "i-bot") + "</span>" +
+    '<strong>' + esc(author) + '</strong>' +
+    (message.pending ? "" :
+      '<button class="message-bookmark" data-action="mark-message" aria-label="' + (message.bookmarked ? "取消收藏" : "收藏") +
+      '" aria-pressed="' + !!message.bookmarked + '">' + icon("i-bookmark") + "</button>") +
+    (user ? "" : '<span class="board-message-model">' + esc(message.demo ? "演示回复" : Store.model(message.model).short) + "</span>") +
+    (message.pending ? '<span class="board-reason"' + (thinking ? "" : " hidden") + '>深度思考中</span>' : "") +
+    '<p>' + esc(text || (thinking ? stripMd(message.reasoning).slice(0, 180) :
+      message.pending ? "正在生成…" : message.error || "输入你的问题")) + "</p>" +
+    messageFilesHTML(message) +
+    (message.error ? '<button class="btn sm" data-action="retry-turn" data-id="' + esc(message.id) + '">重试</button>' : "") +
+    (user || message.pending || message.error ? "" : ["left", "right"].map(side =>
+      '<button class="message-branch ' + side + '" data-action="branch-message" aria-label="从此回复新建分支">' + icon("i-plus") + "</button>").join("")) +
+    "</article>";
+}
+
+function hiddenBoardMessages(card) {
+  const messages = card.messages || [];
+  if (card.threadClosed) return messages;
+  if (card.historyOpen) return [];
+  if (card.forceHistoryFold) return messages;
+  const starts = [];
+  messages.forEach((m, index) => { if (m.role === "user") starts.push(index); });
+  const start = starts.length > 2 ? starts.at(-2) : 0;
+  return messages.slice(0, start);
+}
+
+function boardBranches(card) {
+  return Store.project().board.cards.filter(c => c.branchFrom?.cardId === card.id)
+    .sort((a, b) => a.branchOrder - b.branchOrder);
+}
+
+function branchName(order) {
+  let suffix = "";
+  for (let n = order; n > 0; n = Math.floor((n - 1) / 26)) {
+    suffix = String.fromCharCode(65 + (n - 1) % 26) + suffix;
+  }
+  return "分支 " + suffix;
+}
+
+function branchIsFolded(branch, parent) {
+  if (branch.branchClosed != null) return branch.branchClosed;
+  return composerCard() !== branch && hiddenBoardMessages(parent).some(m => m.id === branch.branchFrom.messageId);
+}
+
+function foldedBoardBranches(card) {
+  return boardBranches(card).filter(branch => branchIsFolded(branch, card));
+}
+
+function boardThreadContents(card, folded) {
+  if (card.threadClosed) return "";
+  const messages = card.messages || [];
+  const hidden = hiddenBoardMessages(card);
+  const favorites = hidden.filter(m => m.bookmarked);
+  const hiddenRounds = Math.max(1, hidden.filter(m => m.role === "user").length);
+  const canToggleHistory = hidden.length || card.historyOpen;
+  return (favorites.length ? '<div class="board-favorites">' + favorites.map(m => boardMessageHTML(m)).join("") + "</div>" : "") +
+    (canToggleHistory ? '<button class="thread-fold" data-action="toggle-history" data-id="' + esc(card.id) + '" aria-expanded="' +
+      !!card.historyOpen + '">' + icon("i-layers") + (card.historyOpen ? "收起历史" : "已折叠 " + hiddenRounds + " 条对话") + "</button>" : "") +
+    messages.slice(hidden.length).map(m => boardMessageHTML(m)).join("") +
+    (card.branchFrom && !messages.length ? '<p class="branch-placeholder">在下方输入问题</p>' : "") +
+    (folded.length ? '<div class="branch-index">' + folded.map(branch => {
+      const prompt = branch.messages?.find(m => m.role === "user");
+      const preview = prompt?.text || prompt?.attachments?.[0]?.name || "";
+      return '<button class="thread-fold" data-action="toggle-branch" data-id="' + esc(branch.id) + '">' +
+        icon("i-branch") + '<span class="branch-fold-name">' + esc(branch.title) + "</span>" +
+        (preview ? '<span class="branch-fold-preview">' + esc(preview.slice(0, 38)) + "</span>" : "") + "</button>";
+    }).join("") + "</div>" : "");
+}
+
+function boardThreadEl(id) {
+  return $('#cards-layer [data-thread-id="' + CSS.escape(id) + '"]');
+}
+
+function positionBoardThread(card) {
+  const thread = boardThreadEl(card.id);
+  const root = getCardEl(card.id);
+  if (!thread || !root) return;
+  thread.style.left = card.x + "px";
+  thread.style.top = card.y + root.offsetHeight + 16 + "px";
+}
+
+function boardMessageEl(cardId, messageId) {
+  return boardThreadEl(cardId)?.querySelector('[data-message-id="' + CSS.escape(messageId || "") + '"]');
+}
+
+function placeBoardBranches(p) {
+  const stack = p.board.cards.filter(c => !c.branchFrom || !Store.card(c.branchFrom.cardId)).map(c => ({ card: c, visible: true }));
+  const visited = new Set();
+  while (stack.length) {
+    const { card, visible } = stack.shift();
+    if (visited.has(card.id)) continue;
+    visited.add(card.id);
+    const root = getCardEl(card.id);
+    const thread = boardThreadEl(card.id);
+    if (root) root.hidden = !visible;
+    if (thread) thread.hidden = !visible;
+    if (visible) positionBoardThread(card);
+    let nextY = -Infinity;
+    let branchIndexOffset = 24;
+    for (const branch of boardBranches(card)) {
+      const show = visible && !card.threadClosed && !branchIsFolded(branch, card);
+      if (show && !branch.branchManual) {
+        const source = boardMessageEl(card.id, branch.branchFrom.messageId);
+        branch.x = card.x + (card.w || 250) + 64;
+        const message = card.messages?.find(m => m.id === branch.branchFrom.messageId);
+        branch.y = Math.max(nextY, source ? thread.offsetTop + source.offsetTop + (Number(message?.boardY) || 0) : card.y + 36);
+        const el = getCardEl(branch.id);
+        const list = boardThreadEl(branch.id);
+        if (el) {
+          el.hidden = false;
+          el.style.left = branch.x + "px";
+          el.style.top = branch.y + "px";
+        }
+        if (list) list.hidden = false;
+        nextY = branch.y + (el?.offsetHeight || 100) + (list?.offsetHeight || 0) + 48;
+      }
+      if (show) branchIndexOffset = Math.max(branchIndexOffset, branch.x - card.x - (card.w || 250) + (branch.w || 250) + 24);
+      stack.push({ card: branch, visible: show });
+    }
+    const index = thread?.querySelector(".branch-index");
+    if (index) {
+      index.style.left = "calc(100% + " + branchIndexOffset + "px)";
+      index.style.top = (thread.querySelector('[data-action="toggle-history"]')?.offsetTop || 0) + "px";
+    }
+  }
+}
+
+function updateFoldedBranches() {
+  if (S.mode === "chat") return;
+  let layoutChanged = false;
+  for (const thread of $$("#cards-layer [data-thread-id]")) {
+    const card = Store.card(thread.dataset.threadId);
+    if (!card) continue;
+    const folded = foldedBoardBranches(card);
+    const signature = folded.map(c => c.id).join(",");
+    if (thread.dataset.folded !== signature) {
+      thread.innerHTML = boardThreadContents(card, folded);
+      thread.dataset.folded = signature;
+      layoutChanged = true;
+    }
+  }
+  if (layoutChanged) placeBoardBranches(Store.project());
+  updateLinks();
+}
+
+function renderBoard() {
+  const p = Store.project();
+  if (!p) return;
+  const layer = $("#cards-layer");
+  const cards = p.board.cards || [];
+  renderBoardTool();
+  layer.innerHTML = cards.map((c, i) => {
+    const root = cardHTML(c, i);
+    if (!c.chatThread) return root;
+    const folded = foldedBoardBranches(c);
+    return root + '<section class="board-thread" data-thread-id="' + esc(c.id) +
+      '" data-folded="' + esc(folded.map(branch => branch.id).join(",")) +
+      '" style="width:' + (c.w || 250) + 'px">' + boardThreadContents(c, folded) + "</section>";
+  }).join("");
+  placeBoardBranches(p);
+  updateBoardDraft();
+  $("#board-count").textContent = cards.length + " 张卡片";
 
   // 画布视图
   ensureBoardView(true);
@@ -497,7 +932,7 @@ function applyBoardTransform() {
 }
 
 function getCardEl(id) {
-  return $('#cards-layer .card[data-card-id="' + id + '"]');
+  return $('#cards-layer .card[data-card-id="' + CSS.escape(id) + '"]');
 }
 function cardHeight(c, el) {
   if (el) return el.offsetHeight || 150;
@@ -508,6 +943,12 @@ function updateLinks() {
   const p = Store.project();
   if (!p) return;
   const group = $("#links-group");
+  const origin = $("#board-world").getBoundingClientRect();
+  const scale = p.board.view?.scale || 1;
+  const bounds = (el) => {
+    const r = el.getBoundingClientRect();
+    return { x: (r.left - origin.left) / scale, y: (r.top - origin.top) / scale, w: r.width / scale, h: r.height / scale };
+  };
   let html = "";
   (p.board.links || []).forEach((l) => {
     const a = Store.card(l.from);
@@ -515,16 +956,49 @@ function updateLinks() {
     if (!a || !b) return;
     const aEl = getCardEl(a.id);
     const bEl = getCardEl(b.id);
+    if (aEl?.hidden || bEl?.hidden) return;
     const ah = cardHeight(a, aEl);
     const bh = cardHeight(b, bEl);
-    const x1 = a.x + (a.w || 250);
-    const y1 = a.y + ah / 2;
+    const message = b.branchFrom?.cardId === a.id && boardMessageEl(a.id, b.branchFrom.messageId);
+    const source = message ? bounds(message) : { x: a.x, y: a.y, w: a.w || 250, h: ah };
+    const x1 = source.x + source.w;
+    const y1 = source.y + source.h / 2;
     const x2 = b.x;
     const y2 = b.y + bh / 2;
     const dx = Math.max(40, Math.abs(x2 - x1) / 2);
     const path = "M" + x1 + " " + y1 + " C" + (x1 + dx) + " " + y1 + ", " + (x2 - dx) + " " + y2 + ", " + x2 + " " + y2;
-    html += '<path class="link-path" d="' + path + '" marker-end="url(#arrow-head)"></path>';
+    const selectedBranch = message && (message.classList.contains("selected") || bEl?.classList.contains("selected"));
+    html += '<path class="link-path' + (selectedBranch ? " thread-branch-selected" : "") + '" d="' + path +
+      '" marker-end="url(#arrow-head)"></path>';
   });
+  for (const list of $$("#cards-layer .board-thread:not([hidden])")) {
+    const root = getCardEl(list.dataset.threadId);
+    if (!root) continue;
+    const index = list.querySelector(".branch-index");
+    if (index) {
+      const anchor = bounds(list.querySelector('[data-action="toggle-history"]') || root);
+      const destination = bounds(index);
+      const x1 = anchor.x + anchor.w, y1 = anchor.y + anchor.h / 2;
+      const x2 = destination.x, y2 = destination.y + Math.min(destination.h / 2, 17);
+      const mid = (x1 + x2) / 2;
+      html += '<path class="link-path" data-branch-index-link d="M' + x1 + ' ' + y1 + ' C' + mid + ' ' + y1 + ',' +
+        mid + ' ' + y2 + ',' + x2 + ' ' + y2 + '"></path>';
+    }
+    let from = bounds(root);
+    let first = true;
+    for (const child of Array.from(list.children).filter(el => el.matches(".board-message,.thread-fold"))) {
+      const to = bounds(child);
+      if (!(first && child.matches(".thread-fold"))) {
+        const selected = child.classList.contains("selected");
+        const x1 = from.x + from.w / 2, x2 = to.x + to.w / 2, y1 = from.y + from.h, y2 = to.y;
+        const mid = (y1 + y2) / 2;
+        html += '<path class="link-path' + (selected ? " thread-selected" : "") + '" d="M' + x1 + ' ' + y1 +
+          ' C' + x1 + ' ' + mid + ',' + x2 + ' ' + mid + ',' + x2 + ' ' + y2 + '"></path>';
+      }
+      from = to;
+      first = false;
+    }
+  }
   group.innerHTML = html;
 }
 
@@ -570,10 +1044,16 @@ function updateMinimap() {
 function updateCardSelection() {
   paintSelection();
   renderDock();
+  updateFoldedBranches();
+  updateBoardDraft();
 }
 function paintSelection() {
   $$("#cards-layer .card").forEach((el) => {
     el.classList.toggle("selected", S.selectedCardIds.includes(el.dataset.cardId));
+  });
+  $$("#cards-layer .board-message[data-message-id]").forEach(el => {
+    el.classList.toggle("selected", el.dataset.messageId === S.selectedMessageId &&
+      S.selectedCardIds.includes(el.closest("[data-thread-id]").dataset.threadId));
   });
   renderSelectionBar();
 }
@@ -590,7 +1070,7 @@ function renderSelectionBar() {
   const hasChat = cards.some((c) => (c.messages || []).length || c.type === "result" || c.type === "folder" || c.type === "note");
   bar.innerHTML =
     '<span class="sel-count">已选 ' + n + " 张</span>" +
-    '<button class="sel-btn primary" data-action="generate">' + icon("i-sparkles") + "<span>生成成果</span></button>" +
+    '<button class="sel-btn primary" data-action="generate">' + icon("i-file-spark") + "<span>生成成果</span></button>" +
     '<button class="sel-btn" data-action="compare">' + icon("i-layers") + "<span>对比分析</span></button>" +
     '<button class="sel-btn" data-action="chat-from-selection">' + icon("i-message") + "<span>新对话</span></button>" +
     '<button class="sel-btn" data-action="delete-selected">' + icon("i-trash") + "<span>删除</span></button>" +
@@ -599,32 +1079,28 @@ function renderSelectionBar() {
 }
 
 /* ---------------- 底部输入区 ---------------- */
-function renderDock() {
+function renderDock(selection) {
+  const modeHadFocus = document.activeElement?.closest('.node-chip, .composer-mode-option');
+  if (popoverAnchor?.dataset.action === "node-mode") closePopover();
   const dockWrap = $("#dock-wrap");
-  const emptySlot = $("#empty-composer");
+  const emptySlot = S.view === "workspace" && S.mode !== "board" ? $("#empty-composer") : null;
   const dock = emptySlot || $("#dock");
   if (!dock) return;
   if (dockWrap) {
-    const homeMode = !!emptySlot && S.view === "workspace" && S.mode === "chat";
-    dockWrap.style.display = homeMode ? "none" : "";
+    dockWrap.style.display = emptySlot ? "none" : "";
   }
-  if (emptySlot) { const tail = $("#dock"); if (tail) tail.innerHTML = ""; }
   const oldInput = $("#dock-input");
   const hadFocus = oldInput && document.activeElement === oldInput;
-  const selStart = hadFocus ? oldInput.selectionStart : null;
-  const selEnd = hadFocus ? oldInput.selectionEnd : null;
+  if (!selection && hadFocus) selection = [oldInput.selectionStart, oldInput.selectionEnd];
+  const inactiveDock = emptySlot ? $("#dock") : $("#empty-composer");
+  if (inactiveDock) inactiveDock.replaceChildren();
 
   const model = Store.model(S.modelId);
   const agent = Store.agent(S.agentId);
   const selected = Store.selectedCards();
-  const chatCard = S.mode === "chat" && S.activeChatCardId ? Store.card(S.activeChatCardId) : null;
-  const nodeCard = (S.inputMode === "continue" || S.inputMode === "branch")
-    ? (selected.length ? selected[0] : null)
-    : null;
-
-  const modeLabel = S.inputMode === "new" ? "新对话"
-    : S.inputMode === "branch" ? "分支自：" + (nodeCard ? nodeCard.title : "未选择")
-    : "继续：" + (nodeCard ? nodeCard.title : (chatCard ? chatCard.title : "未选择"));
+  const chatCard = S.mode !== "board" && S.activeChatCardId ? Store.card(S.activeChatCardId) : null;
+  const nodeCard = composerCard();
+  const modeLabel = INPUT_MODE_LABELS[S.inputMode];
 
   const attachHTML = S.attachments.length
     ? '<div class="attach-row">' + S.attachments.map((a, i) =>
@@ -633,8 +1109,8 @@ function renderDock() {
       ).join("") + "</div>"
     : "";
 
-  const contextHTML = (S.inputMode !== "continue" && selected.length)
-    ? '<div class="context-strip"><span class="expand-label" style="font-size:9px">上下文</span>' +
+  const contextHTML = (!nodeCard && selected.length > 1)
+    ? '<div class="context-strip"><span class="expand-label">上下文</span>' +
       selected.slice(0, 4).map((c) => '<span class="context-chip">' + icon("i-message") + esc(c.title.slice(0, 14)) + "</span>").join("") +
       (selected.length > 4 ? '<span class="context-chip">+' + (selected.length - 4) + "</span>" : "") + "</div>"
     : "";
@@ -642,45 +1118,105 @@ function renderDock() {
   dock.innerHTML =
     attachHTML + contextHTML +
     '<div class="dock-top">' +
-      '<button class="dock-attach" data-action="attach" title="添加附件 / 图片">' + icon("i-plus") + "</button>" +
       '<textarea class="dock-input" id="dock-input" rows="1" placeholder="' +
-        (S.mode === "chat" && S.activeChatCardId ? "继续追问，或换一个模型验证…" : "今天我们要调研些什么？") +
-      '">' + esc(S.draft || "") + "</textarea>" +
+        (chatCard ? "继续追问，或换一个模型验证…" : "今天我们要调研些什么？") +
+        '"></textarea>' +
     "</div>" +
     '<div class="dock-bottom">' +
-      '<button class="newchat-toggle ' + (S.inputMode === "new" ? "on" : "") + '" data-action="toggle-newchat" title="新对话节点">' +
-        icon("i-plus") + "NewChat</button>" +
-      '<button class="node-chip ' + (nodeCard ? "" : "off") + '" data-action="node-mode" title="选择对话节点">' +
-        icon("i-branch") + '<span class="nc-text">' + esc(modeLabel) + "</span>" + icon("i-chevron-down") + "</button>" +
+      '<button class="dock-attach" data-action="attach" title="添加文本附件" aria-label="添加文本附件">' + icon("i-plus") + "</button>" +
+      '<button class="node-chip" data-action="node-mode" data-input-mode="' + S.inputMode +
+        '" aria-expanded="false" aria-controls="popover-root">' +
+        '<span class="mode-dot" aria-hidden="true"></span><span class="nc-text">' + modeLabel + "</span>" + icon("i-chevron-down") + "</button>" +
       '<span class="spacer"></span>' +
       '<button class="model-btn" data-action="pick-model" title="切换模型">' +
-        '<span class="m-dot" style="background:' + model.color + '"></span><span class="m-name">' + esc(model.short) + "</span>" + icon("i-chevron-down") + "</button>" +
+        '<span class="m-dot" style="background:' + model.color + '"></span><span class="m-name">' +
+        esc(S.availableModels.length ? model.short : S.modelStatus === "checking" ? "检测模型…" : "模型") + "</span>" + icon("i-chevron-down") + "</button>" +
       '<button class="model-btn" data-action="pick-agent" title="选择智能体">' + icon(agent.icon) + '<span class="m-name">' + esc(agent.name) + "</span></button>" +
       '<button class="send-btn ' + (S.generating ? "generating" : "") + '" data-action="send" title="' +
-        (S.generating ? "停止生成" : "发送 (Enter)") + '">' + icon(S.generating ? "i-stop" : "i-arrow-up") + "</button>" +
-    "</div>" +
-    '<div class="dock-hint">' + icon("i-lock") + "本地保存 · " +
-      (S.generating ? '<span class="caret" style="color:var(--accent-ink)">正在生成</span>' : "Enter 发送 · Shift+Enter 换行 · 数据不上传云端") +
+        (S.generating ? "停止生成" : "发送 (Enter)") + '"' +
+        (composerCanSend() ? "" : " disabled") + ">" +
+        icon(S.generating ? "i-stop" : "i-arrow-up") + "</button>" +
     "</div>";
 
   const input = $("#dock-input");
   if (input) {
+    input.value = S.draft;
     input.style.height = "auto";
     input.style.height = Math.min(132, input.scrollHeight || 28) + "px";
-    if (hadFocus) {
-      input.focus();
-      try { input.setSelectionRange(selStart, selEnd); } catch (e) { /* ignore */ }
+    if (selection && S.view === "workspace") {
+      input.focus({ preventScroll: true });
+      input.setSelectionRange(...selection);
     }
   }
+  if (modeHadFocus && S.view === "workspace") $(".node-chip", dock).focus({ preventScroll: true });
+}
+
+function composerCanSend() {
+  return S.generating || (!S.readingAttachments && !!(S.draft.trim() || S.attachments.length));
+}
+
+function updateSendAvailability() {
+  const send = $('[data-action="send"]');
+  if (send) send.disabled = !composerCanSend();
+}
+
+function messageFilesHTML(message) {
+  return message.attachments?.length
+    ? '<div class="message-files">' + message.attachments.map(file => '<span>' + icon("i-file") + esc(file.name) + "</span>").join("") + "</div>"
+    : "";
 }
 
 /* ---------------- 对话视图 ---------------- */
+function chatAtBottom(scroll) {
+  return scroll.scrollHeight - scroll.clientHeight - scroll.scrollTop < 32;
+}
+
+function readChatPosition() {
+  const scroll = $("#chat-scroll");
+  const thread = scroll.dataset.thread;
+  if (!thread || !scroll.clientHeight) return null;
+  if (chatAtBottom(scroll)) return { thread, bottom: true };
+  const top = scroll.getBoundingClientRect().top;
+  const header = $("#topbar").offsetHeight;
+  const message = $$("[data-message-id]", scroll).find(el => el.getBoundingClientRect().bottom > top + header);
+  return {
+    thread, messageId: message?.dataset.messageId, offset: message?.getBoundingClientRect().top - top,
+    scrollTop: scroll.scrollTop
+  };
+}
+
+function restoreChatPosition(position) {
+  const scroll = $("#chat-scroll");
+  if (!position || position.thread !== scroll.dataset.thread || !scroll.clientHeight) return;
+  if (position.alignEnd && position !== chatEndingPosition) return;
+  if (position.bottom) {
+    scroll.scrollTop = scroll.scrollHeight;
+    return;
+  }
+  const message = position.messageId && $('[data-message-id="' + CSS.escape(position.messageId) + '"]', scroll);
+  if (message && position.alignEnd) {
+    const dockTop = $("#dock-wrap").getBoundingClientRect().top;
+    const readingTop = Math.max(scroll.getBoundingClientRect().top, $("#topbar").getBoundingClientRect().bottom);
+    if (dockTop <= readingTop) return;
+    const endingLine = dockTop - (dockTop - readingTop) * 0.0225;
+    scroll.scrollTop += message.getBoundingClientRect().bottom - endingLine;
+  } else if (message) {
+    scroll.scrollTop += message.getBoundingClientRect().top - scroll.getBoundingClientRect().top - position.offset;
+  } else if (position.scrollTop != null) {
+    scroll.scrollTop = position.scrollTop;
+  }
+}
+
 function renderChat() {
   const scroll = $("#chat-scroll");
   if (!scroll) return;
   const p = Store.project();
   let card = S.activeChatCardId ? Store.card(S.activeChatCardId) : null;
   if (S.activeChatCardId && !card) S.activeChatCardId = null;
+  const threadKey = card ? p.id + ":" + card.id : "";
+  const follow = scroll.dataset.thread !== threadKey || chatAtBottom(scroll);
+  const previousTop = scroll.scrollTop;
+  scroll.dataset.thread = threadKey;
 
   if (!card) {
     scroll.innerHTML =
@@ -709,60 +1245,46 @@ function renderChat() {
         '<span class="cc-title">' + esc(card.title) + "</span>" +
         '<span class="msg-model">' + esc(model.short) + "</span>" +
         (agent ? '<span class="tag agent">' + icon(agent.icon) + esc(agent.name) + "</span>" : "") +
-        '<span style="margin-left:auto;font-size:10px;color:var(--ink-4)">' + msgs.length + " 条消息</span>" +
+        '<span class="text-meta" style="margin-left:auto;color:var(--ink-4)">' + msgs.length + " 条消息</span>" +
       "</div>" +
-      msgs.map((m, i) => messageHTML(m, i, msgs.length)).join("") +
-      (S.generating && S.generatingCardId === card.id
-        ? '<div class="msg ai"><span class="msg-avatar">' + icon("i-bot") + '</span><div class="msg-body"><div class="msg-meta"><b>' +
-          esc(agent ? agent.name : "Eggist") + "</b> 正在思考</div><div class=\"typing\"><i></i><i></i><i></i><span class=\"typing-label\">检索 · 阅读 · 归纳</span></div></div></div>"
-        : "") +
-      (card.thinking && !S.generating ? "" : "") +
+      msgs.map(m => messageHTML(m)).join("") +
     "</div>";
-  requestAnimationFrame(() => {
-    scroll.scrollTop = scroll.scrollHeight;
-  });
+  scroll.scrollTop = follow ? scroll.scrollHeight : previousTop;
 }
 
-function messageHTML(m, i, total) {
+function messageHTML(m) {
   if (m.role === "user") {
-    return '<div class="msg user"><div class="msg-body">' + esc(m.text) + "</div></div>";
+    return '<div class="msg user" data-message-id="' + esc(m.id || "") + '"><div class="msg-body">' + esc(m.text) + messageFilesHTML(m) + "</div></div>";
   }
   const model = Store.model(m.model || S.modelId);
-  const open = i === total - 1;
-  const steps = (m.steps && m.steps.length)
-    ? '<div class="steps ' + (open ? "" : "collapsed") + '" data-steps="1">' +
-        '<div class="steps-head" data-action="toggle-steps">' +
-          icon("i-layers") +
-          '<span class="sh-title">工作剪影 · ' + m.steps.length + " 步</span>" +
-          '<span class="sh-status">' + icon("i-check") + "已完成</span>" +
-          icon("i-chevron-down") +
-        "</div>" +
-        '<div class="steps-body">' +
-          m.steps.map((st) =>
-            '<div class="step-row ' + (st.done ? "done" : "") + '"><span class="st-ico">' + icon(st.icon || "i-check") + "</span><span><b>" +
-            esc(st.label) + "</b>" + (st.detail ? " · " + esc(st.detail) : "") + "</span></div>"
-          ).join("") +
-        "</div>" +
-      "</div>"
-    : "";
-  const sources = (m.sources && m.sources.length)
-    ? '<div class="source-row">' + m.sources.map((id) => {
-        const s = DB.webSources.find((x) => x.id === id);
-        if (!s) return "";
-        return '<button class="source-chip" data-action="open-web-source" data-id="' + s.id + '">' +
-          '<span class="fav" style="background:' + s.color + '">' + esc(s.fav) + "</span>" + esc(s.domain) +
-          icon("i-arrow-up-right") + "</button>";
-      }).join("") + "</div>"
-    : "";
+  const agent = Store.agent(m.agent);
+  const streaming = m.pending;
+  const sources = (m.sources || []).flatMap(source => {
+    const link = typeof source === "string" ? source : source?.url || source?.link;
+    if (typeof link !== "string" || !/^https?:\/\//i.test(link)) return [];
+    try {
+      const url = new URL(link);
+      return ['<a class="source-chip" href="' + esc(url.href) + '" target="_blank" rel="noopener noreferrer">' +
+        esc(source?.title || url.hostname) + icon("i-arrow-up-right") + "</a>"];
+    } catch (error) {
+      return [];
+    }
+  });
+  const thinking = '<details class="msg-reason"' + (m.reasoning ? "" : " hidden") + '><summary>模型思考</summary><div>' +
+    esc(m.reasoning || "") + "</div></details>";
+  const failure = m.error ? '<div class="reply-failure">' + esc(m.error) +
+    ' <button class="btn sm" data-action="retry-turn" data-id="' + esc(m.id) + '">重试</button></div>' : "";
   return (
-    '<div class="msg ai">' +
-      '<span class="msg-avatar">' + icon("i-bot") + "</span>" +
+    '<div class="msg ai" data-message-id="' + esc(m.id || "") + '"' + (streaming ? ' data-stream-reply' : '') + '>' +
+      '<span class="msg-avatar">' + icon(m.agentIcon || agent.icon || "i-bot") + "</span>" +
       '<div class="msg-body">' +
-        '<div class="msg-meta"><b>Eggist</b><span class="msg-model">' + esc(model.short) + "</span><span>" + esc(m.time || "") + "</span></div>" +
-        steps +
-        '<div class="msg-text">' + mdToHtml(m.text) + "</div>" +
-        sources +
-        (m.sticker ? '<div class="sticker">' + m.sticker + "</div>" : "") +
+        '<div class="msg-meta"><b>' + esc(m.agentName || agent.name) + '</b><span class="msg-model">' +
+        esc(m.demo ? "演示回复" : model.short) + "</span><span>" + esc(m.time || "") + "</span></div>" +
+        thinking +
+        '<div class="msg-text">' + (streaming && !m.text ? "正在生成…" : mdToHtml(m.text)) + "</div>" +
+        (sources.length ? '<div class="source-row">' + sources.join("") + "</div>" : "") +
+        failure +
+        (m.sticker ? '<div class="sticker">' + esc(m.sticker) + "</div>" : "") +
       "</div>" +
     "</div>"
   );
@@ -773,8 +1295,18 @@ function renderRightPanel() {
   const panel = $("#right-panel");
   const kind = S.rightPanel;
   panel.classList.toggle("open", !!kind);
+  panel.classList.toggle("web-preview", kind === "web-preview");
   panel.setAttribute("aria-hidden", kind ? "false" : "true");
+  panel.inert = !kind;
+  $('[data-action="open-web-preview"]').setAttribute("aria-expanded", String(kind === "web-preview"));
   if (!kind) return;
+
+  if (kind === "web-preview") {
+    $("#right-head").innerHTML = '<span class="rh-title">' + icon("i-globe") + '联网预览</span>' +
+      '<button class="icon-btn tiny" data-action="close-right" aria-label="关闭">' + icon("i-x") + "</button>";
+    $("#right-body").textContent = "链接网络模型";
+    return;
+  }
 
   if (kind === "web") {
     $("#right-head").innerHTML =
@@ -902,7 +1434,7 @@ function renderResults() {
       '<button class="btn" data-action="back-to-board">' + icon("i-grid") + "回到白板</button></div>" +
     '<div class="results-toolbar">' +
       filters.map((f) => '<button class="filter-chip ' + (S.resultFilter === f ? "active" : "") + '" data-filter="' + f + '">' + f + "</button>").join("") +
-      '<span style="margin-left:auto;font-size:10.5px;color:var(--ink-4)">共 ' + list.length + " 份</span>" +
+      '<span class="text-meta" style="margin-left:auto;color:var(--ink-4)">共 ' + list.length + " 份</span>" +
     "</div>" +
     (list.length
       ? '<div class="results-grid">' + list.map((r, i) =>
@@ -958,7 +1490,7 @@ function renderHistory() {
 function setTool(tool) {
   S.tool = tool;
   $$(".tool-btn[data-tool]").forEach((b) => b.classList.toggle("active", b.dataset.tool === tool));
-  renderBoard();
+  renderBoardTool();
 }
 
 function openNewProjectModal() {
@@ -981,21 +1513,25 @@ function openSettingsModal() {
   } catch (e) { /* ignore */ }
   openModal(modalShell(
     "设置",
-    "所有数据保存在这台设备上，不会上传云端。",
-    '<div class="field"><label>本地存储</label><div style="display:flex;align-items:center;gap:10px;font-size:11.5px;color:var(--ink-3)">' +
+    "项目保存在本机。发送时，对话内容和选中的附件会交给所选模型处理。",
+    '<div class="field"><label>本地存储</label><div class="text-meta" style="display:flex;align-items:center;gap:10px;color:var(--ink-3)">' +
       '<span class="tag live">' + icon("i-lock") + "已启用</span><span>当前占用 " + size + "</span>" +
       '</div></div>' +
-    '<div class="field"><label>AI 服务</label><div id="ai-status" style="display:flex;align-items:center;gap:10px;font-size:11.5px;color:var(--ink-3)">' +
+    '<div class="field"><label>AI 服务</label><div id="ai-status" class="model-status">' +
       icon("i-refresh") + "正在检测本地代理…" +
       '</div></div>' +
-    '<div class="field"><label>快捷键</label><div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;font-size:10.5px;color:var(--ink-3)">' +
+    '<div class="field"><label>智能体</label><div class="settings-agents">' +
+      Store.agents().map(agent => '<button class="btn sm" data-action="edit-agent" data-id="' + esc(agent.id) + '">' +
+        icon(agent.icon) + esc(agent.name) + "</button>").join("") +
+      '<button class="btn sm" data-action="new-agent">' + icon("i-plus") + "新建智能体</button></div></div>" +
+    '<div class="field"><label>快捷键</label><div class="text-meta" style="display:grid;grid-template-columns:1fr 1fr;gap:6px;color:var(--ink-3)">' +
       ["Ctrl F 搜索 IDEA", "Ctrl B 收起项目栏", "Ctrl Z 撤销", "V / H / S / A 工具", "Enter 发送", "Esc 关闭浮层"].map((k) => '<span style="display:flex;gap:6px"><kbd style="font-family:var(--font-mono);border:1px solid var(--line);border-radius:4px;padding:0 4px;background:var(--surface-soft)">' + k.split(" ")[0] + "</kbd>" + k.slice(k.indexOf(" ") + 1) + "</span>").join("") +
     "</div></div>" +
     '<div class="field"><label>数据</label><div style="display:flex;gap:8px;flex-wrap:wrap">' +
       '<button class="btn sm" data-action="export-snapshot">' + icon("i-download") + "导出本地快照</button>" +
       '<button class="btn sm" data-action="reset-data" style="color:var(--red)">' + icon("i-trash") + "清空并重置演示</button>" +
     "</div></div>" +
-    '<div style="display:flex;align-items:center;gap:8px;margin-top:18px;padding-top:14px;border-top:1px dashed var(--line);font-size:10px;color:var(--ink-4)">' +
+    '<div class="text-meta" style="display:flex;align-items:center;gap:8px;margin-top:18px;padding-top:14px;border-top:1px dashed var(--line);color:var(--ink-4)">' +
       '<svg viewBox="0 0 48 56" style="width:18px;height:21px"><path d="M24 2C13 2 4.5 18.5 4.5 33.5 4.5 45 13 54 24 54s19.5-9 19.5-20.5C43.5 18.5 35 2 24 2Z" fill="#fff" stroke="#1E1C18" stroke-width="3.4"/><circle cx="24" cy="35" r="12.5" fill="#F4B31C"/><path d="M20.2 33.5v6M27.8 33.5v6" stroke="#1E1C18" stroke-width="3.2" stroke-linecap="round"/></svg>' +
       "<span>先有蛋 Eggist · v0.9.4 · 本地优先</span></div>",
     '<span class="spacer"></span><button class="btn primary" data-action="close-modal">完成</button>'
@@ -1011,9 +1547,11 @@ function openSettingsModal() {
 
 function renderAiStatus(ok) {
   const btn = '<button class="btn sm" data-action="recheck-proxy" style="margin-left:auto">' + icon("i-refresh") + "重新检测</button>";
-  return ok
-    ? '<span class="tag live">' + icon("i-check") + "本地代理在线 · 真实 DeepSeek</span>" + btn
-    : '<span class="tag" style="color:var(--ink-3)">' + icon("i-x") + "代理未启动 · 使用本地演示模式</span>" + btn;
+  const label = S.availableModels.length ? "可用模型 " + S.availableModels.length :
+    S.modelStatus === "checking" ? "正在检测模型" : "未检测到可用模型";
+  const models = S.availableModels.length ? '<div class="model-status-list">' +
+    S.availableModels.map(model => '<span class="tag">' + esc(model.name) + "</span>").join("") + "</div>" : "";
+  return '<span class="tag ' + (ok ? "live" : "") + '">' + icon(ok ? "i-check" : "i-x") + esc(label) + "</span>" + btn + models;
 }
 
 function openUpdatesModal() {
@@ -1023,9 +1561,9 @@ function openUpdatesModal() {
     '<div style="display:flex;flex-direction:column;gap:10px">' +
       DB.updates.map((u) =>
         '<div style="border:1px solid var(--line);border-radius:11px;padding:12px 13px;background:var(--surface-soft)">' +
-          '<div style="display:flex;align-items:center;gap:8px;margin-bottom:4px"><b style="font-size:12px">' + esc(u.title) + '</b>' +
-          '<span class="tag blue">' + esc(u.version) + '</span><span style="margin-left:auto;font-size:9.5px;color:var(--ink-4);font-family:var(--font-mono)">' + esc(u.date) + "</span></div>" +
-          '<div style="font-size:10.5px;color:var(--ink-3);line-height:1.6">' + esc(u.desc) + "</div>" +
+          '<div class="text-meta" style="display:flex;align-items:center;gap:8px;margin-bottom:4px"><b>' + esc(u.title) + '</b>' +
+          '<span class="tag blue">' + esc(u.version) + '</span><span style="margin-left:auto;color:var(--ink-4);font-family:var(--font-mono)">' + esc(u.date) + "</span></div>" +
+          '<div class="text-meta" style="color:var(--ink-3);line-height:1.6">' + esc(u.desc) + "</div>" +
         "</div>"
       ).join("") +
     "</div>",
@@ -1038,6 +1576,7 @@ function openSearch() {
   const overlay = $("#search-overlay");
   overlay.classList.add("open");
   overlay.setAttribute("aria-hidden", "false");
+  $(".search-pill").setAttribute("aria-expanded", "true");
   overlay.innerHTML =
     '<div class="search-box">' +
       '<div class="search-input-row">' + icon("i-search") +
@@ -1054,6 +1593,7 @@ function closeSearch() {
   const overlay = $("#search-overlay");
   overlay.classList.remove("open");
   overlay.setAttribute("aria-hidden", "true");
+  $(".search-pill").setAttribute("aria-expanded", "false");
   overlay.innerHTML = "";
   overlay.onclick = null;
 }
@@ -1101,6 +1641,8 @@ function jumpTo(kind, id) {
     const card = Store.card(id);
     if (!card) { toast("这张卡片不在当前项目中"); return; }
     S.view = "workspace"; S.mode = "board"; S.selectedCardIds = [id];
+    S.selectedMessageId = null;
+    selectBoardComposerCard();
     renderAll();
     requestAnimationFrame(() => centerCard(id));
     toast("已定位到卡片「" + card.title + "」", "i-search");
@@ -1108,18 +1650,8 @@ function jumpTo(kind, id) {
     closeSearch();
     openResultPreview(id);
   } else if (kind === "chat") {
-    const p = Store.project();
-    const chat = (p.chats || []).find((h) => h.id === id);
-    if (chat && chat.cardId && Store.card(chat.cardId)) {
-      jumpTo("card", chat.cardId);
-      setTimeout(() => {
-        S.mode = "chat"; S.activeChatCardId = chat.cardId; S.inputMode = "continue";
-        renderAll();
-      }, 120);
-    } else {
-      closeSearch();
-      toast("这条对话只保留了历史摘要", "i-clock");
-    }
+    closeSearch();
+    openChatById(id);
   }
 }
 
@@ -1243,11 +1775,13 @@ function openGenerateModal() {
     "</div></div>" +
     '<div class="field"><label>成果标题</label><input type="text" id="gen-title" value="' + esc((cards[0].title || "未命名调研") + " · " + S.genType) + '" /></div>',
     '<span class="spacer"></span><button class="btn" data-action="close-modal">取消</button>' +
-    '<button class="btn primary" data-action="gen-confirm">' + icon("i-sparkles") + "开始生成</button>"
+    '<button class="btn primary" data-action="gen-confirm">' + icon("i-file-spark") + "开始生成</button>"
   ));
 }
 
 async function runGenerate() {
+  const p = Store.project();
+  const modelId = S.modelId;
   const titleEl = $("#gen-title");
   const title = titleEl ? titleEl.value.trim() : "";
   const type = S.genType || "调研文档";
@@ -1265,6 +1799,7 @@ async function runGenerate() {
   if (foot) foot.style.display = "none";
 
   const preview = $("#gs-preview");
+  const closePreview = () => { if (preview?.isConnected && $("#gs-preview") === preview) closeModal(); };
   let tick = 0;
   let pending = "";
   const flush = () => {
@@ -1284,35 +1819,38 @@ async function runGenerate() {
   } catch (e) { res = null; }
   flush();
 
-  if (!res) {
-    closeModal();
+  if (!res?.data) {
+    closePreview();
     toast("生成没有完成，请再试一次", "i-x");
     return;
   }
   const result = res.data;
-  const p = Store.project();
   const maxX = Math.max(...cards.map((c) => c.x + (c.w || 250)));
   const avgY = Math.round(cards.reduce((a, c) => a + c.y, 0) / cards.length);
-  Store.pushHistory();
+  const foreground = Store.project() === p;
+  if (foreground) Store.pushHistory();
   p.results.unshift(result);
 
   const card = {
     id: uid("c"), type: "result", x: maxX + 52, y: avgY, w: 252, expand: 0,
     kicker: "成果", title: result.title, desc: result.summary,
-    meta: { rounds: 0, branches: 0 }, model: S.modelId,
+    meta: { rounds: 0, branches: 0 }, model: modelId,
     result: { type: result.type, refId: result.id, words: result.words, updated: "刚刚" },
     tokens: res.tokens || 0,
     messages: []
   };
   p.board.cards.push(card);
-  cards.forEach((c) => p.board.links.push({ id: uid("l"), from: c.id, to: card.id }));
-  S.selectedCardIds = [card.id];
+  const sourceIds = new Set(cards.map(c => c.id));
+  for (const source of p.board.cards) {
+    if (sourceIds.has(source.id)) p.board.links.push({ id: uid("l"), from: source.id, to: card.id });
+  }
+  if (foreground) S.selectedCardIds = [card.id];
   S.usage.today.results += 1;
   const wk = S.usage.week[S.usage.week.length - 1];
-  wk.results += 1;
+  if (wk) wk.results += 1;
   p.updated = "刚刚";
   Store.save();
-  closeModal();
+  closePreview();
   renderAll();
   toast("成果已生成，并归档到成果库", "i-sparkles");
 }
@@ -1338,10 +1876,13 @@ function canvasPoint(clientX, clientY) {
 function canvasCenterWorld() {
   const p = Store.project();
   const v = (p && p.board.view) || { x: 0, y: 0, scale: 1 };
-  const rect = $("#board-canvas").getBoundingClientRect();
+  const canvas = $("#board-canvas").getBoundingClientRect();
+  const workspace = $("#view-workspace").getBoundingClientRect();
+  const width = canvas.width || workspace.width * (window.innerWidth <= 650 ? 0.4 : 0.45);
+  const height = canvas.height || workspace.height;
   return {
-    x: (rect.width * 0.5 - v.x) / v.scale,
-    y: (rect.height * 0.46 - v.y) / v.scale
+    x: (width * 0.5 - v.x) / v.scale,
+    y: (height * 0.33 - v.y) / v.scale
   };
 }
 function focusDock() {
@@ -1352,8 +1893,7 @@ function focusDock() {
 }
 
 /* ---------------- 卡片增删改 ---------------- */
-function syncChatEntry(card) {
-  const p = Store.project();
+function syncChatEntry(card, p = Store.project()) {
   if (!p) return;
   p.chats = p.chats || [];
   let h = p.chats.find((x) => x.cardId === card.id);
@@ -1376,20 +1916,28 @@ function createChatCard(opts = {}) {
   const agent = Store.agent(S.agentId);
   const w = 268;
   let x, y;
-  if (opts.from) {
+  if (opts.point) {
+    ({ x, y } = opts.point);
+  } else if (opts.from) {
     x = opts.from.x + (opts.from.w || 250) + 96;
     y = opts.from.y + (opts.dir === "top" ? -300 : 300);
   } else {
     const c = canvasCenterWorld();
-    const n = p.board.cards.length;
-    x = c.x - w / 2 + ((n % 3) - 1) * 34;
-    y = c.y - 70 + ((n % 2) * 26);
+    const gap = 56;
+    x = c.x - w / 2;
+    y = c.y - 70;
+    for (const other of p.board.cards.slice().sort((a, b) => a.x - b.x)) {
+      const right = other.x + (other.w || 250);
+      const height = (getCardEl(other.id)?.offsetHeight || 150) + (boardThreadEl(other.id)?.offsetHeight || 0);
+      if (y < other.y + height + gap && y + 150 + gap > other.y &&
+          x < right + gap && x + w + gap > other.x) x = right + gap;
+    }
   }
   const card = {
     id: uid("c"), type: "chat", x: Math.round(x), y: Math.round(y), w: w, expand: 0,
-    kicker: agent.name, title: opts.title || "新的对话", desc: "", tags: [],
+    kicker: agent.name, title: opts.title || "新的对话", desc: opts.title ? "" : "选中卡片，在下方开始对话", tags: [],
     meta: { rounds: 0, branches: 0 }, model: S.modelId, agent: S.agentId,
-    messages: [], excerpt: { branchTitles: [] }
+    messages: [], chatThread: true, excerpt: { branchTitles: [] }
   };
   p.board.cards.push(card);
   if (opts.from) {
@@ -1400,20 +1948,38 @@ function createChatCard(opts = {}) {
     opts.from.excerpt.branchTitles = (opts.from.excerpt.branchTitles || []).concat(card.title);
   }
   S.selectedCardIds = [card.id];
+  S.selectedMessageId = null;
+  setComposerTarget("new", card.id);
+  syncChatEntry(card, p);
   p.updated = "刚刚";
   return card;
 }
 
-function createBranchFrom(card, dir) {
+function isBranchReply(message) {
+  return (message.role === "ai" || message.role === "assistant") && !message.pending && !message.error;
+}
+
+function createBranchFrom(card, dir, messageId) {
   if (!card) return;
+  const source = messageId
+    ? (card.messages || []).find(m => m.id === messageId && isBranchReply(m))
+    : (card.messages || []).findLast(isBranchReply);
+  if (messageId && !source) return;
   Store.pushHistory();
-  const nc = createChatCard({ from: card, dir: dir, title: "分支：" + (card.title || "未命名") });
+  const order = (boardBranches(card).at(-1)?.branchOrder || 0) + 1;
+  const nc = createChatCard({ from: card, dir, title: source ? branchName(order) : "分支：" + (card.title || "未命名") });
   if (!nc) return;
+  if (source) {
+    card.chatThread = true;
+    nc.branchFrom = { cardId: card.id, messageId: source.id };
+    nc.branchOrder = order;
+  }
   nc.desc = "从「" + card.title + "」长出的新分支，可以换一个模型继续验证。";
   nc.tags = [{ text: "分支", tone: "blue" }];
   nc.agent = card.agent || S.agentId;
   nc.kicker = Store.agent(nc.agent).name;
-  S.inputMode = "continue";
+  selectComposerCard(nc);
+  if (S.mode !== "board") S.activeChatCardId = nc.id;
   Store.save();
   renderAll();
   toast("已创建分支，可以直接在下方继续提问", "i-branch");
@@ -1424,14 +1990,14 @@ function createToolCard(tool, clientX, clientY) {
   const p = Store.project();
   if (!p) return;
   const pt = toWorld(clientX, clientY);
-  const agent = Store.agent(S.agentId);
   const base = {
     id: uid("c"), x: Math.round(pt.x), y: Math.round(pt.y), expand: 0,
     meta: { rounds: 0, branches: 0 }, model: S.modelId, messages: []
   };
   let card;
+  Store.pushHistory();
   if (tool === "chat") {
-    card = Object.assign(base, { type: "chat", w: 268, kicker: agent.name, agent: S.agentId, title: "新的对话", desc: "在下方输入框提问，AI 的回答会挂在这个节点上。" });
+    card = createChatCard({ point: pt });
   } else if (tool === "sticky") {
     card = Object.assign(base, { type: "note", w: 210, kicker: "便签", title: "新便签", desc: "记下此刻的想法，稍后可以框选它生成成果。" });
   } else if (tool === "text") {
@@ -1441,10 +2007,11 @@ function createToolCard(tool, clientX, clientY) {
   } else {
     card = Object.assign(base, { type: "shape", w: 190, kicker: "形状", title: "想法" });
   }
-  Store.pushHistory();
-  p.board.cards.push(card);
+  if (tool !== "chat") p.board.cards.push(card);
   p.updated = "刚刚";
   S.selectedCardIds = [card.id];
+  if (tool === "chat" && S.mode !== "board") S.activeChatCardId = card.id;
+  else if (tool !== "chat") selectBoardComposerCard();
   Store.save();
   S.tool = "select";
   $$(".tool-btn[data-tool]").forEach((b) => b.classList.toggle("active", b.dataset.tool === "select"));
@@ -1458,14 +2025,7 @@ function deleteById(id) {
   const p = Store.project();
   const c = Store.card(id);
   if (!p || !c) return;
-  Store.pushHistory();
-  p.board.cards = p.board.cards.filter((x) => x.id !== id);
-  p.board.links = (p.board.links || []).filter((l) => l.from !== id && l.to !== id);
-  S.selectedCardIds = S.selectedCardIds.filter((x) => x !== id);
-  if (!S.selectedCardIds.length) S.inputMode = "new";
-  p.updated = "刚刚";
-  Store.save();
-  renderAll();
+  removeBoardCards(p, [id]);
   toast("已删除卡片「" + c.title + "」", "i-trash");
 }
 function deleteSelected() {
@@ -1473,15 +2033,25 @@ function deleteSelected() {
   if (!ids.length) return;
   const p = Store.project();
   if (!p) return;
+  const count = removeBoardCards(p, ids);
+  toast("已删除 " + count + " 张卡片", "i-trash");
+}
+function removeBoardCards(p, ids) {
+  const group = new Set(chatGroupIds(ids));
   Store.pushHistory();
-  p.board.cards = p.board.cards.filter((c) => !ids.includes(c.id));
-  p.board.links = (p.board.links || []).filter((l) => !ids.includes(l.from) && !ids.includes(l.to));
-  S.selectedCardIds = [];
-  S.inputMode = "new";
+  p.board.cards = p.board.cards.filter(c => !group.has(c.id));
+  p.board.links = (p.board.links || []).filter(l => !group.has(l.from) && !group.has(l.to));
+  p.chats = (p.chats || []).filter(h => !group.has(h.cardId));
+  if (activeTurn?.p === p && group.has(activeTurn.card.id)) stopTurn();
+  S.selectedCardIds = S.selectedCardIds.filter(id => !group.has(id));
+  if (group.has(S.activeChatCardId)) S.activeChatCardId = null;
+  if (!S.selectedCardIds.length) {
+    S.selectedMessageId = null;
+  }
   p.updated = "刚刚";
   Store.save();
   renderAll();
-  toast("已删除 " + ids.length + " 张卡片", "i-trash");
+  return group.size;
 }
 function duplicateCard(id) {
   const p = Store.project();
@@ -1490,12 +2060,24 @@ function duplicateCard(id) {
   Store.pushHistory();
   const copy = JSON.parse(JSON.stringify(c));
   copy.id = uid("c");
+  const copiedIds = new Map((copy.messages || []).map(m => [m.id, uid("m")]));
+  for (const message of copy.messages || []) {
+    message.id = copiedIds.get(message.id);
+    if (message.replyTo) message.replyTo = copiedIds.get(message.replyTo);
+  }
+  Store.recoverInterruptedReplies(copy);
+  delete copy.branchFrom;
+  delete copy.branchClosed;
+  delete copy.branchOrder;
+  delete copy.branchManual;
   copy.x = c.x + 34;
   copy.y = c.y + 34;
   copy.expand = 0;
   copy.title = c.title + "（副本）";
   p.board.cards.push(copy);
   S.selectedCardIds = [copy.id];
+  S.selectedMessageId = null;
+  selectBoardComposerCard();
   p.updated = "刚刚";
   Store.save();
   renderAll();
@@ -1520,159 +2102,269 @@ function cycleExpand(id) {
   requestAnimationFrame(() => { updateLinks(); updateMinimap(); });
 }
 
+function markBoardMessage(cardId, messageId) {
+  const message = Store.card(cardId)?.messages?.find(m => m.id === messageId);
+  if (!message) return;
+  Store.pushHistory();
+  message.bookmarked = !message.bookmarked;
+  Store.save();
+  renderBoard();
+}
+
+function chatGroupIds(ids) {
+  const group = new Set(ids);
+  const queue = [...ids];
+  while (queue.length) {
+    const card = Store.card(queue.shift());
+    if (!card) continue;
+    for (const branch of boardBranches(card)) {
+      if (group.has(branch.id)) continue;
+      group.add(branch.id);
+      queue.push(branch.id);
+    }
+  }
+  return [...group];
+}
+
+function isConversationCard(card) {
+  return card.type === "chat" || card.chatThread || !!card.messages?.length;
+}
+
+function openBoardCard(cardId, messageId = null) {
+  const card = Store.card(cardId);
+  if (!card) return;
+  if (!isConversationCard(card)) {
+    openCardDetails(card);
+    return;
+  }
+
+  const messages = card.messages || [];
+  const index = messageId ? messages.findIndex(message => message.id === messageId) : -1;
+  if (messageId && index < 0) return;
+  let ending = index < 0 ? messages.at(-1) : messages[index];
+  if (ending?.role === "user" && index >= 0) {
+    for (let i = index + 1; i < messages.length; i++) {
+      const reply = messages[i];
+      if (reply.role === "user") break;
+      if ((reply.role === "ai" || reply.role === "assistant") && (!reply.replyTo || reply.replyTo === messageId)) {
+        ending = reply;
+      }
+    }
+  }
+  S.selectedCardIds = [cardId];
+  S.selectedMessageId = messageId;
+  S.activeChatCardId = cardId;
+  selectComposerCard(card);
+  setMode("split", ending?.id);
+  if (!workspaceMotion) correctBoardView();
+}
+
+let boardFocusAnimation;
+function correctBoardView(animate = true, preview = null) {
+  if (S.mode === "chat" || S.view !== "workspace") return;
+  const card = selectedBoardComposer();
+  const view = Store.project()?.board.view;
+  const el = card && (boardMessageEl(card.id, S.selectedMessageId) || getCardEl(card.id));
+  if (!view || !el || !el.getClientRects().length) return;
+  if (workspaceMotion?.animations.length) {
+    workspaceMotion.correctDraft = true;
+    return;
+  }
+  const area = $("#board-canvas").getBoundingClientRect();
+  const bounds = el.getBoundingClientRect();
+  const draft = preview?.getClientRects().length ? preview.getBoundingClientRect() : bounds;
+  const world = $("#board-world");
+  const from = getComputedStyle(world).transform;
+  const visual = new DOMMatrixReadOnly(from);
+  const shift = (lo, hi, draftLo, draftHi, min, max, ratio, offset) => {
+    const size = max - min;
+    const red = Math.min(64 * ratio, size / 4);
+    const green = Math.min(108 * ratio, size / 3);
+    let start = Math.min(lo, draftLo) + offset;
+    let end = Math.max(hi, draftHi) + offset;
+    if (start >= min + red && end <= max - red) return 0;
+    if (end - start > size - green * 2) {
+      start = draftLo + offset;
+      end = draftHi + offset;
+      if (end - start > size - green * 2) {
+        const margin = Math.min(green, Math.max(0, (size - (end - start)) / 2));
+        if (start < min || end > max) return min + margin - start;
+        return 0;
+      }
+    }
+    if (start < min + red) return min + green - start;
+    if (end > max - red) return max - green - end;
+    return 0;
+  };
+  const dx = shift(bounds.left, bounds.right, draft.left, draft.right, area.left, area.right,
+    window.innerWidth / 1440, view.x - visual.e);
+  const dy = shift(bounds.top, bounds.bottom, draft.top, draft.bottom, area.top, area.bottom,
+    window.innerHeight / 900, view.y - visual.f);
+  if (!dx && !dy) return;
+  boardFocusAnimation?.cancel();
+  view.x += dx;
+  view.y += dy;
+  applyBoardTransform();
+  if (animate && !matchMedia("(prefers-reduced-motion: reduce)").matches) {
+    boardFocusAnimation = world.animate([{ transform: from }, { transform: world.style.transform }], { duration: 220, easing: "ease-out" });
+  }
+  Store.scheduleSave();
+}
+
 /* ---------------- 发送与生成 ---------------- */
 function sendMessage(override) {
   const input = $("#dock-input");
-  const text = String(override != null ? override : (input ? input.value : S.draft || "") || "").trim();
+  const useDraft = override == null;
+  const text = String(useDraft ? (input?.value ?? S.draft) : override).trim();
+  const attachments = useDraft ? S.attachments.slice() : [];
 
-  if (S.generating) {
-    S.cancelGeneration = true;
-    S.generating = false;
-    S.genSeq = (S.genSeq || 0) + 1;
-    const gc = S.generatingCardId ? Store.card(S.generatingCardId) : null;
-    if (gc) gc.thinking = false;
-    renderAll();
-    toast("已停止生成", "i-stop");
-    return;
-  }
-  if (!text) {
+  if (activeTurn || S.generating || (useDraft && S.readingAttachments)) return;
+  if (!text && !attachments.length) {
     toast("先写点什么，再发给 AI", "i-edit");
     if (input) input.focus();
     return;
   }
   if (!Store.project()) return;
-
-  let target = null;
-
-  if (S.mode === "chat") {
-    target = S.activeChatCardId ? Store.card(S.activeChatCardId) : null;
-    if (!target) {
-      S.mode = "chat";
-      target = createChatCard({ title: text.slice(0, 18) });
-      S.activeChatCardId = target.id;
-    }
-  } else {
-    const sel = Store.selectedCards();
-    if ((S.inputMode === "continue" || S.inputMode === "branch") && sel.length) {
-      if (S.inputMode === "branch") {
-        Store.pushHistory();
-        target = createChatCard({ from: sel[0], dir: "bottom", title: "分支：" + text.slice(0, 12) });
-      } else {
-        target = sel[0];
-      }
-    } else {
-      target = createChatCard({ title: text.slice(0, 18) });
-    }
+  const title = (text || attachments[0]?.name || "新的对话").slice(0, 20);
+  let target = useDraft ? composerCard() : null;
+  if (!target && useDraft && S.inputMode !== "new") {
+    toast("当前发送目标不可用，请重新选择", "i-message");
+    return;
+  }
+  if (!target) {
+    Store.pushHistory();
+    target = createChatCard({ title });
   }
   if (!target) return;
 
-  S.draft = "";
-  S.attachments = [];
-  S.newChatMode = false;
-  S.inputMode = "continue";
+  setComposerTarget("continue", target.id);
   S.selectedCardIds = [target.id];
-  if (S.mode === "chat") S.activeChatCardId = target.id;
+  if (S.mode !== "board") S.activeChatCardId = target.id;
 
-  renderAll();
-  runTurn(target, text);
+  runTurn(target, text, null, attachments, useDraft);
 }
 
-async function runTurn(card, text) {
+let activeTurn = null;
+
+function messageContent(message) {
+  return [message.text, ...(message.attachments || []).map(file => "附件「" + file.name + "」\n" + file.text)]
+    .filter(Boolean).join("\n\n");
+}
+
+function chatHistory(p, card, before) {
+  const sections = [card.messages.slice(0, before)];
+  const visited = new Set([card.id]);
+  let branch = card.branchFrom;
+  while (branch && !visited.has(branch.cardId)) {
+    const parent = p.board.cards.find(c => c.id === branch.cardId);
+    const end = parent?.messages?.findIndex(m => m.id === branch.messageId) ?? -1;
+    if (end < 0) break;
+    sections.unshift(parent.messages.slice(0, end + 1));
+    visited.add(parent.id);
+    branch = parent.branchFrom;
+  }
+  return sections.flat()
+    .filter(m => !m.pending && !m.error && ["user", "ai", "assistant"].includes(m.role))
+    .map(m => ({ role: m.role === "user" ? "user" : "assistant", content: messageContent(m) }))
+    .filter(m => m.content);
+}
+
+async function runTurn(card, text, retry, attachments = [], consumeDraft = false) {
   const p = Store.project();
-  if (!p || !card) return;
-
-  Store.pushHistory();
-  S.generating = true;
-  S.cancelGeneration = false;
-  S.genSeq = (S.genSeq || 0) + 1;
-  const seq = S.genSeq;
-  S.generatingCardId = card.id;
-  card.thinking = true;
-  card.messages = card.messages || [];
-  card.messages.push({ role: "user", text: text, time: nowTime() });
-  if (!card.title || card.title === "新的对话") card.title = text.slice(0, 20);
-  syncChatEntry(card);
-  Store.save();
-  renderAll();
-  scrollChatBottom();
-
+  if (!p || !card || activeTurn) return;
   const model = Store.model(S.modelId);
   const agent = Store.agent(S.agentId);
-  /* 先推入一条占位 AI 消息，用于流式渲染 */
-  const aiMsg = {
-    role: "ai", text: "", steps: [], sources: [], sticker: null,
-    model: model.id, time: nowTime()
-  };
-  card.messages.push(aiMsg);
+  const controller = new AbortController();
+  const user = retry
+    ? card.messages.find(m => m.id === retry.replyTo && m.role === "user")
+    : { id: uid("m"), role: "user", text, attachments, time: nowTime() };
+  if (!user) return;
 
-  let streamTick = 0;
-  let res = null;
+  chatEndingPosition = null;
+  card.chatThread = true;
+  delete card.forceHistoryFold;
+  card.messages = card.messages || [];
+  const before = retry ? card.messages.indexOf(user) : card.messages.length;
+  const history = chatHistory(p, card, before);
+  const ai = retry || { id: uid("m"), role: "ai", replyTo: user.id };
+  if (!retry) card.messages.push(user, ai);
+  if (consumeDraft) {
+    S.draft = "";
+    S.attachments = [];
+  }
+  Object.assign(ai, {
+    text: "", reasoning: "", sources: [], sticker: null, pending: true,
+    agent: agent.id, agentName: agent.name, agentIcon: agent.icon, model: model.id, time: nowTime()
+  });
+  delete ai.error;
+
+  const job = { p, card, ai, controller, model, agent };
+  activeTurn = job;
+  S.generating = true;
+  card.thinking = true;
+  if (S.mode !== "chat") S.selectedMessageId = ai.id;
+  if (!card.title || card.title === "新的对话") card.title = (text || user.attachments?.[0]?.name || "新的对话").slice(0, 20);
+  syncChatEntry(card, p);
+  const saved = Store.save();
+  if (consumeDraft && saved) Store.saveDraft();
+  job.draftNeedsSave = consumeDraft && !saved;
+  renderAll();
+  if (text && !retry) correctBoardView();
+
+  let frame = 0;
   try {
-    res = await Api.askAI({
-      prompt: text, model: model, agent: agent, contextCard: card,
-      onDelta: (fullText) => {
-        if (seq !== S.genSeq || S.cancelGeneration) return;
-        aiMsg.text = fullText;
-        /* 节流：每 3 帧刷一次，避免流式过程中卡顿 */
-        streamTick++;
-        if (streamTick % 3 === 0) {
-          if (S.mode === "chat") renderChat();
-          else { card.desc = stripMd(fullText).slice(0, 90); renderBoard(); }
-          scrollChatBottom();
-        }
+    const result = await Api.askAI({
+      prompt: messageContent(user), model: S.availableModels.find(m => m.id === model.id), agent, history, signal: controller.signal,
+      onDelta: (fullText, reasoning) => {
+        if (activeTurn !== job) return;
+        ai.text = fullText;
+        ai.reasoning = reasoning || "";
+        if (!frame) frame = requestAnimationFrame(() => {
+          frame = 0;
+          if (activeTurn === job && Store.project() === p) updateStreamingReply(card, ai);
+        });
       }
     });
-  } catch (e) {
-    res = null;
+    finishTurn(job, result);
+  } catch (error) {
+    finishTurn(job, null, error.message || "这次生成未完成，可重试");
+  } finally {
+    if (frame) cancelAnimationFrame(frame);
   }
+}
 
-  if (seq !== S.genSeq) return;
-  if (S.cancelGeneration) {
-    S.cancelGeneration = false;
-    S.generating = false;
-    card.thinking = false;
-    /* 保留已生成的部分文本 */
-    if (aiMsg.text) {
-      aiMsg.steps = [{ icon: "i-stop", label: "已中断生成", detail: "用户停止", done: true }];
-      aiMsg.sources = [];
-      aiMsg.sticker = "⏸";
-      card.desc = stripMd(aiMsg.text).slice(0, 90);
-    } else {
-      card.messages = card.messages.filter((m) => m !== aiMsg);
-    }
-    Store.save();
-    renderAll();
-    toast("已停止生成", "i-stop");
-    return;
-  }
-  if (!res) {
-    S.generating = false;
-    card.thinking = false;
-    card.messages = card.messages.filter((m) => m !== aiMsg);
-    Store.save();
-    renderAll();
-    toast("这次生成没有完成，请再试一次", "i-x");
-    return;
-  }
-
-  aiMsg.text = res.text;
-  aiMsg.steps = res.steps;
-  aiMsg.sources = res.sources;
-  aiMsg.sticker = res.sticker;
-  aiMsg.model = res.model;
+function finishTurn(job, result, error) {
+  if (activeTurn !== job) return;
+  activeTurn = null;
+  S.generating = false;
+  const { p, card, ai, model, agent } = job;
+  if (!p.board.cards.includes(card)) { renderAll(); return; }
   card.thinking = false;
-  card.model = res.model || S.modelId;
-  card.agent = res.agent || S.agentId;
+  delete ai.pending;
+  if (!result) {
+    ai.error = error;
+    if (Store.save() && job.draftNeedsSave) Store.saveDraft();
+    renderAll();
+    toast(error, "i-stop");
+    return;
+  }
+  Object.assign(ai, {
+    text: result.text, reasoning: result.reasoning || "", sources: result.sources || [],
+    sticker: result.sticker || null, model: result.model || model.id, agent: result.agent || agent.id,
+    demo: !!result.demo
+  });
+  card.model = ai.model;
+  card.agent = ai.agent;
   card.meta = card.meta || { rounds: 0, branches: 0 };
   card.meta.rounds = (card.meta.rounds || 0) + 1;
-  card.tokens = (card.tokens || 0) + (res.tokens || 0);
+  const tokens = result.tokens || Math.round(String(result.text || "").length * 1.8);
+  card.tokens = (card.tokens || 0) + tokens;
   card.kicker = Store.agent(card.agent).name;
-  card.desc = stripMd(res.text).slice(0, 90);
+  card.desc = stripMd(result.text).slice(0, 90);
 
-  const tokens = res.tokens || Math.round(String(res.text || "").length * 1.8);
   S.usage.today.rounds += 1;
   S.usage.today.tokens += tokens;
-  const wk = S.usage.week[S.usage.week.length - 1];
+  const wk = S.usage.week.at(-1);
   if (wk) { wk.rounds += 1; wk.tokens += tokens; }
   S.usage.activities.unshift({
     icon: "i-message", tone: "blue",
@@ -1681,20 +2373,61 @@ async function runTurn(card, text) {
   });
   if (S.usage.activities.length > 9) S.usage.activities.length = 9;
 
-  S.generating = false;
-  S.generatingCardId = null;
-  syncChatEntry(card);
+  syncChatEntry(card, p);
   p.updated = "刚刚";
-  Store.save();
+  if (Store.save() && job.draftNeedsSave) Store.saveDraft();
   renderAll();
-  scrollChatBottom();
-  flashSticker(res.sticker);
-  toast("回复已生成，并挂回白板节点", "i-sparkles");
+  if (Store.project() === p) {
+    flashSticker(result.sticker);
+  }
 }
 
-function scrollChatBottom() {
-  const sc = $("#chat-scroll");
-  if (sc) requestAnimationFrame(() => { sc.scrollTop = sc.scrollHeight; });
+function stopTurn() {
+  const job = activeTurn;
+  if (!job) return;
+  job.controller.abort();
+  finishTurn(job, null, "已停止生成，可重试");
+}
+
+function applyBoardHistory(action) {
+  if (!Store[action]()) return false;
+  if (activeTurn?.p === Store.project() && !activeTurn.p.board.cards.includes(activeTurn.card)) stopTurn();
+  Store.save();
+  renderAll();
+  return true;
+}
+
+function updateStreamingReply(card, message) {
+  const scroll = $("#chat-scroll");
+  const reply = S.activeChatCardId === card.id && scroll.querySelector("[data-stream-reply] .msg-text");
+  if (reply) {
+    const follow = chatAtBottom(scroll);
+    reply.innerHTML = message.text ? mdToHtml(message.text) : "正在生成…";
+    const thinking = reply.parentElement.querySelector(".msg-reason");
+    if (thinking && message.reasoning) {
+      thinking.hidden = false;
+      thinking.querySelector("div").textContent = message.reasoning;
+    }
+    if (chatEndingPosition) restoreChatPosition(chatEndingPosition);
+    else if (follow) scroll.scrollTop = scroll.scrollHeight;
+  }
+  const streamingCard = boardThreadEl(card.id)?.querySelector("[data-board-stream]");
+  if (streamingCard) {
+    streamingCard.querySelector("p").textContent = stripMd(message.text || message.reasoning).slice(0, 180) || "正在生成…";
+    streamingCard.querySelector(".board-reason").hidden = !!message.text || !message.reasoning;
+    updateLinks();
+  }
+  const body = !card.chatThread && getCardEl(card.id)?.querySelector(".card-body");
+  if (body) {
+    let desc = body.querySelector(".card-desc");
+    if (!desc) {
+      desc = document.createElement("p");
+      desc.className = "card-desc";
+      body.querySelector(".card-title").after(desc);
+    }
+    desc.textContent = stripMd(message.text).slice(0, 90);
+    updateLinks();
+  }
 }
 function flashSticker(ch) {
   if (!ch) return;
@@ -1714,19 +2447,42 @@ function onCanvasPointerDown(e) {
   const portEl = e.target.closest(".port");
   const actionEl = e.target.closest("[data-action]");
 
-  if (portEl && cardEl) {
-    e.preventDefault();
-    startLinkDrag(cardEl.dataset.cardId, e);
-    return;
-  }
+  finishWorkspaceMotion();
+  boardFocusAnimation?.cancel();
   if (S.tool === "hand" || e.button === 1) {
     e.preventDefault();
     startPan(e);
     return;
   }
+  if (portEl && cardEl) {
+    e.preventDefault();
+    startLinkDrag(cardEl.dataset.cardId, e);
+    return;
+  }
+  if (actionEl) return;
+  if (S.tool === "result") {
+    if (cardEl) {
+      S.selectedCardIds = [cardEl.dataset.cardId];
+      S.selectedMessageId = null;
+      selectBoardComposerCard();
+      updateCardSelection();
+    }
+    openGenerateModal();
+    return;
+  }
+  const messageEl = e.target.closest(".board-message");
+  if (messageEl) {
+    S.selectedCardIds = [messageEl.closest("[data-thread-id]").dataset.threadId];
+    S.selectedMessageId = messageEl.dataset.messageId || null;
+    selectBoardComposerCard();
+    updateCardSelection();
+    const message = Store.card(S.selectedCardIds[0])?.messages?.find(m => m.id === S.selectedMessageId);
+    if (message) startMessageDrag(e, message, messageEl);
+    return;
+  }
   if (cardEl) {
-    if (actionEl) return;
     const id = cardEl.dataset.cardId;
+    S.selectedMessageId = null;
     if (S.tool === "arrow") {
       e.preventDefault();
       startLinkDrag(id, e);
@@ -1738,7 +2494,7 @@ function onCanvasPointerDown(e) {
     } else if (e.shiftKey) {
       S.selectedCardIds = S.selectedCardIds.filter((x) => x !== id);
     }
-    if (!e.shiftKey && S.selectedCardIds.length === 1) S.inputMode = "continue";
+    selectBoardComposerCard();
     updateCardSelection();
     if (!e.shiftKey) startCardDrag(e);
     return;
@@ -1752,7 +2508,8 @@ function onCanvasPointerDown(e) {
   if (S.tool === "select") {
     if (!e.shiftKey) {
       S.selectedCardIds = [];
-      S.inputMode = "new";
+      S.selectedMessageId = null;
+      selectBoardComposerCard();
       updateCardSelection();
     }
     startMarquee(e);
@@ -1765,7 +2522,7 @@ function startCardDrag(e) {
   const p = Store.project();
   const v = p.board.view || { x: 0, y: 0, scale: 1 };
   const startX = e.clientX, startY = e.clientY;
-  const items = S.selectedCardIds.map((id) => {
+  const items = chatGroupIds(S.selectedCardIds).map((id) => {
     const c = Store.card(id);
     return c ? { c: c, el: getCardEl(id), x: c.x, y: c.y } : null;
   }).filter(Boolean);
@@ -1786,7 +2543,9 @@ function startCardDrag(e) {
       const ny = Math.round(it.y + dy);
       it.c.x = nx;
       it.c.y = ny;
+      if (it.c.branchFrom && S.selectedCardIds.includes(it.c.id)) it.c.branchManual = true;
       if (it.el) { it.el.style.left = nx + "px"; it.el.style.top = ny + "px"; }
+      positionBoardThread(it.c);
     });
     updateLinks();
     updateMinimap();
@@ -1804,6 +2563,33 @@ function startCardDrag(e) {
   };
   document.addEventListener("pointermove", move);
   document.addEventListener("pointerup", up);
+}
+
+function startMessageDrag(e, message, el) {
+  const scale = Store.project().board.view?.scale || 1;
+  const ox = Number(message.boardX) || 0, oy = Number(message.boardY) || 0;
+  let moved = false;
+  const move = (ev) => {
+    const dx = ev.clientX - e.clientX, dy = ev.clientY - e.clientY;
+    if (!moved) {
+      if (Math.hypot(dx, dy) <= 3) return;
+      Store.pushHistory();
+      moved = true;
+    }
+    message.boardX = Math.round(ox + dx / scale);
+    message.boardY = Math.round(oy + dy / scale);
+    el.style.translate = message.boardX + "px " + message.boardY + "px";
+    updateLinks();
+  };
+  const end = () => {
+    document.removeEventListener("pointermove", move);
+    document.removeEventListener("pointerup", end);
+    document.removeEventListener("pointercancel", end);
+    if (moved) Store.scheduleSave();
+  };
+  document.addEventListener("pointermove", move);
+  document.addEventListener("pointerup", end);
+  document.addEventListener("pointercancel", end);
 }
 
 function startPan(e) {
@@ -1868,11 +2654,9 @@ function startMarquee(e) {
     document.removeEventListener("pointermove", move);
     document.removeEventListener("pointerup", up);
     el.remove();
-    if (!moved) { S.selectedCardIds = []; updateCardSelection(); }
-    else {
-      S.inputMode = S.selectedCardIds.length === 1 ? "continue" : "new";
-      renderDock();
-    }
+    if (!moved) S.selectedCardIds = [];
+    selectBoardComposerCard();
+    updateCardSelection();
   };
   document.addEventListener("pointermove", move);
   document.addEventListener("pointerup", up);
@@ -1954,10 +2738,12 @@ function resetZoom() {
 }
 
 function onWheel(e) {
-  if (S.view !== "workspace" || S.mode !== "board") return;
+  if (S.view !== "workspace" || S.mode === "chat") return;
   if (e.target.closest && e.target.closest(".tree-list, .modal, .popover, .dock")) return;
   const p = Store.project();
   if (!p || !p.board.view) return;
+  finishWorkspaceMotion();
+  boardFocusAnimation?.cancel();
   e.preventDefault();
   if (e.ctrlKey || e.metaKey) {
     zoomAt(e.clientX, e.clientY, Math.exp(-e.deltaY * 0.0016));
@@ -1982,88 +2768,169 @@ function openCardMenu(id, anchor) {
   if (!c) return;
   showPopover(anchor,
     '<div class="popover-label">卡片</div>' +
-    popItem("open-card", id, "i-maximize", "打开卡片", "查看完整对话与工作剪影") +
+    (c.branchFrom ? popItem("collapse-branch", id, "i-layers", "收起分支", "放回分支列表") : "") +
+    popItem("open-card", id, "i-maximize", "打开卡片", isConversationCard(c) ? "在双栏查看对话" : "查看卡片详情") +
     popItem("continue-card", id, "i-message", "继续对话", "在对话视图中继续追问") +
     popItem("branch-card", id, "i-branch", "创建分支", "从这张卡片长出新节点") +
     popItem("duplicate-card", id, "i-copy", "复制卡片", "保留一份副本") +
     popItem("mark-card", id, "i-bookmark", c.marked ? "取消标记" : "标记重点", c.marked ? "已标记" : "展开卡片时可见") +
     '<div class="popover-sep"></div>' +
-    popItem("generate-one", id, "i-sparkles", "生成成果", "以这张卡片生成一份成果") +
+    popItem("generate-one", id, "i-file-spark", "生成成果", "以这张卡片生成一份成果") +
     popItem("delete-card", id, "i-trash", "删除卡片", "可用 Ctrl+Z 撤销"),
     248
   );
 }
 
 function openModelPopover(anchor) {
+  const options = S.availableModels;
+  const empty = S.modelStatus === "checking" ? "正在检测模型…" :
+    S.modelStatus === "offline" ? "模型代理离线，当前可使用演示回复" :
+    S.modelStatus === "error" ? "模型检测失败，可在设置中重试" : "上游未返回可用模型";
   showPopover(anchor,
     '<div class="popover-label">模型</div>' +
-    DB.models.map((m) =>
-      '<button class="popover-item ' + (m.id === S.modelId ? "active" : "") + '" data-action="set-model" data-id="' + m.id + '">' +
+    (options.length ? options.map((m) =>
+      '<button class="popover-item ' + (m.id === S.modelId ? "active" : "") + '" data-action="set-model" data-id="' + esc(m.id) + '">' +
         '<span class="pi-ico" style="background:' + m.color + '1f;color:' + m.color + '">' + esc(m.provider) + "</span>" +
         '<span class="pi-main"><b>' + esc(m.name) + "</b><i>" + esc(m.note) + "</i></span>" +
         (m.id === S.modelId ? icon("i-check", "pi-check") : "") +
       "</button>"
-    ).join(""),
+    ).join("") : '<div class="popover-label">' + esc(empty) + "</div>"),
     258
   );
+}
+
+let modelRequest = 0;
+async function refreshAvailableModels() {
+  const request = ++modelRequest;
+  const result = await Api.listModels();
+  if (request !== modelRequest) return;
+  S.modelStatus = result.status;
+  const seen = new Set();
+  S.availableModels = result.data.flatMap(entry => {
+    if (typeof entry?.id !== "string" || !entry.id || seen.has(entry.id)) return [];
+    seen.add(entry.id);
+    const known = Store.DB.models.find(m => m.id === entry.id);
+    const name = typeof entry.name === "string" ? entry.name : entry.id;
+    return [{ color: "#4848f3", provider: "AI", ...known, id: entry.id, short: name, name, note: "上游可用" }];
+  });
+  if (S.availableModels.length && !S.availableModels.some(m => m.id === S.modelId)) {
+    S.modelId = S.availableModels.find(m => m.id === result.model)?.id || S.availableModels[0].id;
+  }
+  const label = $('[data-action="pick-model"] .m-name');
+  if (label) label.textContent = S.availableModels.length ? Store.model().short : "模型";
+  const status = $("#ai-status");
+  if (status) status.innerHTML = renderAiStatus(S.availableModels.length > 0);
 }
 
 function openAgentPopover(anchor) {
   showPopover(anchor,
     '<div class="popover-label">智能体</div>' +
-    DB.agents.map((a) =>
+    Store.agents().map((a) =>
       '<button class="popover-item ' + (a.id === S.agentId ? "active" : "") + '" data-action="set-agent" data-id="' + a.id + '">' +
         '<span class="pi-ico" style="background:' + a.color + '1f;color:' + a.color + '">' + icon(a.icon) + "</span>" +
         '<span class="pi-main"><b>' + esc(a.name) + "</b><i>" + esc(a.note) + "</i></span>" +
         (a.id === S.agentId ? icon("i-check", "pi-check") : "") +
       "</button>"
-    ).join(""),
+    ).join("") + popItem("new-agent", "", "i-plus", "新建智能体", "设置系统提示词与温度"),
     258
   );
 }
 
+function openAgentEditor(id) {
+  const agent = id ? Store.agents().find(a => a.id === id) : null;
+  openModal(modalShell(
+    agent ? "编辑智能体" : "新建智能体",
+    "设置该智能体发送给模型的系统提示词和温度。",
+    '<div class="field"><label for="agent-name">名称</label><input id="agent-name" maxlength="40" value="' + esc(agent?.name || "") + '"></div>' +
+    '<div class="field"><label for="agent-temperature">温度</label><input id="agent-temperature" type="number" min="0" max="2" step="0.01" value="' +
+    esc(agent?.temperature ?? 0.6) + '"></div>' +
+    '<div class="field"><label for="agent-prompt">系统提示词</label><textarea id="agent-prompt" rows="6">' +
+    esc(agent ? Api.agentPrompt(agent) : "") + '</textarea></div><p id="agent-error" class="reply-failure" role="alert"></p>',
+    '<button class="btn" data-action="open-settings">设置</button><span class="spacer"></span>' +
+    '<button class="btn primary" data-action="save-agent" data-id="' + esc(agent?.id || "") + '">保存</button>'
+  ));
+  $("#agent-name").focus();
+}
+
+function saveAgent(id) {
+  const name = $("#agent-name").value.trim();
+  const temperature = $("#agent-temperature").valueAsNumber;
+  const systemPrompt = $("#agent-prompt").value.trim();
+  const error = $("#agent-error");
+  if (!name || !systemPrompt) {
+    error.textContent = "请填写名称和系统提示词";
+    return;
+  }
+  if (!Number.isFinite(temperature) || temperature < 0 || temperature > 2) {
+    error.textContent = "温度须在 0 到 2 之间";
+    return;
+  }
+  const previous = S.agentOverrides;
+  const previousId = S.agentId;
+  const key = id || uid("agent");
+  const base = id ? Store.agent(id) : { icon: "i-bot", color: "#4848f3", note: "自定义智能体" };
+  S.agentOverrides = [...previous.filter(a => a.id !== key), { ...base, id: key, name, temperature, systemPrompt }];
+  if (!id) S.agentId = key;
+  if (!Store.save()) {
+    S.agentOverrides = previous;
+    S.agentId = previousId;
+    error.textContent = "保存失败，请检查本地存储";
+    return;
+  }
+  closeModal();
+  renderDock();
+  toast("已保存智能体：" + name, "i-check");
+}
+
 function openNodeModePopover(anchor) {
-  const p = Store.project();
-  const sel = Store.selectedCards();
-  const cards = (p.board.cards || []).filter((c) => (c.messages || []).length).slice(0, 6);
-  showPopover(anchor,
-    '<div class="popover-label">对话节点</div>' +
-    popItem("set-input-mode", "new", "i-plus", "新对话", "在白板上新建一个独立节点") +
-    popItem("set-input-mode", "continue", "i-message", "继续当前节点", sel.length ? "接在「" + sel[0].title + "」之后" : "先在白板上点选一张卡片") +
-    popItem("set-input-mode", "branch", "i-branch", "新建分支", sel.length ? "从「" + sel[0].title + "」长出来" : "先在白板上点选一张卡片") +
-    '<div class="popover-sep"></div><div class="popover-label">白板节点</div>' +
-    (cards.length
-      ? cards.map((c) =>
-          '<button class="popover-item" data-action="pick-node" data-id="' + c.id + '">' +
-            '<span class="pi-ico">' + icon(cardIcon(c)) + "</span>" +
-            '<span class="pi-main"><b>' + esc(c.title) + "</b><i>" + esc((c.kicker || "节点") + " · " + ((c.messages || []).length) + " 条消息") + "</i></span>" +
-          "</button>"
-        ).join("")
-      : '<div class="popover-label" style="text-transform:none;letter-spacing:0">白板上还没有对话节点</div>'),
-    262
-  );
+  const target = composerCard();
+  const preparedBranch = S.inputMode === "branch" ? target : null;
+  const origin = preparedBranch?.branchFrom;
+  const visibleCard = S.mode === "board"
+    ? (S.selectedCardIds.length === 1 ? Store.card(S.selectedCardIds[0]) : null)
+    : Store.card(S.activeChatCardId);
+  const current = origin ? Store.card(origin.cardId) : target?.messages?.length ? target : visibleCard;
+  const replies = current?.messages?.filter(isBranchReply) || [];
+  const selectedReplyId = origin?.messageId || S.selectedMessageId;
+  const selectedReply = replies.find(reply => reply.id === selectedReplyId);
+  const reply = selectedReply || (origin ? null : replies.at(-1));
+  const resumeCard = S.inputMode === "continue" ? target : current?.messages?.length ? current : null;
+  const replyLabel = reply ? `「${current.title}」的第 ${replies.indexOf(reply) + 1} 条 AI 回复` : "";
+  const options = [
+    { mode: "continue", cardId: resumeCard?.id, enabled: !!resumeCard,
+      description: resumeCard ? "继续「" + resumeCard.title + "」的对话" : "先打开或选中已有对话" },
+    { mode: "new", enabled: true, description: "开启一段独立对话" },
+    { mode: "branch", cardId: reply ? current.id : null, messageId: reply?.id, enabled: !!reply || !!preparedBranch,
+      description: reply ? "从" + replyLabel + "创建分支" : preparedBranch ? "开始「" + preparedBranch.title + "」" : "当前对话需要一条已完成的 AI 回复" }
+  ];
+  const items = options.map(({ mode, cardId, messageId, enabled, description }) =>
+    '<button type="button" class="popover-item composer-mode-option" data-action="set-input-mode" data-id="' + mode +
+    '" data-input-mode="' + mode + '" data-card-id="' + esc(cardId || "") + '" data-message-id="' + esc(messageId || "") +
+    '" aria-pressed="' + (S.inputMode === mode) + '"' + (enabled ? "" : " disabled") + '>' +
+    '<span class="mode-dot" aria-hidden="true"></span><span class="pi-main"><b>' + INPUT_MODE_LABELS[mode] +
+    '</b><i>' + esc(description) + '</i></span></button>').join("");
+  showPopover(anchor, '<div role="group" aria-label="发送方式">' + items + '</div>', 254);
+  anchor.setAttribute("aria-expanded", "true");
+  $('#popover-root [aria-pressed="true"]')?.focus({ preventScroll: true });
 }
 
 /* ---------------- 卡片聚焦 / 对比 ---------------- */
-function openCardFocus(id) {
-  const c = Store.card(id);
-  if (!c) return;
-  S.selectedCardIds = [id];
+function openCardDetails(c) {
+  S.selectedCardIds = [c.id];
+  S.selectedMessageId = null;
+  selectBoardComposerCard();
   updateCardSelection();
-  const msgs = c.messages || [];
-  const body = msgs.length
-    ? '<div class="chat-thread" style="gap:18px">' + msgs.map((m, i) => messageHTML(m, i, msgs.length)).join("") + "</div>"
-    : '<div class="empty-state" style="border:0;background:transparent"><span class="es-ico">' + icon(cardIcon(c)) + "</span><b>" + esc(c.title) + "</b><p>" + esc(c.desc || "这张卡片还没有对话。") + "</p></div>";
+  const body = '<div class="empty-state" style="border:0;background:transparent"><span class="es-ico">' + icon(cardIcon(c)) + "</span><b>" + esc(c.title) + "</b><p>" + esc(c.desc || "这张卡片还没有对话。") + "</p></div>";
   openModal(modalShell(
     esc(c.title),
-    esc((c.kicker || (TYPE_META[c.type] || {}).label || "卡片") + " · " + (msgs.length ? msgs.length + " 条消息" : "暂无对话")),
+    esc((c.kicker || (TYPE_META[c.type] || {}).label || "卡片") + " · 暂无对话"),
     body,
     '<button class="btn sm" data-action="duplicate-card" data-id="' + c.id + '">' + icon("i-copy") + "复制</button>" +
-    '<button class="btn sm" data-action="generate-one" data-id="' + c.id + '">' + icon("i-sparkles") + "生成成果</button>" +
+    '<button class="btn sm" data-action="generate-one" data-id="' + c.id + '">' + icon("i-file-spark") + "生成成果</button>" +
     '<span class="spacer"></span>' +
     '<button class="btn sm" data-action="branch-card" data-id="' + c.id + '">' + icon("i-branch") + "分支</button>" +
     '<button class="btn sm primary" data-action="continue-card" data-id="' + c.id + '">' + icon("i-message") + "继续对话</button>",
-    "wide tall"
+    "wide"
   ));
 }
 
@@ -2079,7 +2946,7 @@ async function compareSelection() {
     '<div class="selected-summary">' + cards.map((c) => '<span class="ss-chip">' + icon(cardIcon(c)) + esc(c.title) + "</span>").join("") + "</div>" +
     '<div id="compare-body"><div class="gen-loading"><span class="gl-ring"></span><b>正在交叉验证</b><i>对齐结论 · 找出冲突 · 给出判断</i></div></div>',
     '<span class="spacer"></span><button class="btn" data-action="close-modal">关闭</button>' +
-    '<button class="btn primary" data-action="compare-to-result">' + icon("i-sparkles") + "生成对比成果</button>",
+    '<button class="btn primary" data-action="compare-to-result">' + icon("i-file-spark") + "生成对比成果</button>",
     "wide"
   ));
 
@@ -2107,7 +2974,7 @@ function openUsageModal() {
     '<div class="s-num">' + num + "<small>" + unit + "</small></div>" +
     '<div class="s-label">' + label + "</div></div>";
   const rows = u.week.map((w) =>
-    '<div class="usage-row" style="display:flex;align-items:center;gap:10px;padding:8px 4px;border-bottom:1px dashed var(--line);font-size:11px">' +
+    '<div class="usage-row text-meta" style="display:flex;align-items:center;gap:10px;padding:8px 4px;border-bottom:1px dashed var(--line)">' +
       '<span style="flex:0 0 52px;color:var(--ink-3)">' + esc(w.day) + "</span>" +
       '<span style="flex:0 0 40px;color:var(--ink-4)">' + esc(w.label) + "</span>" +
       '<span style="flex:1;display:flex;align-items:center;gap:6px"><i style="display:block;height:5px;border-radius:99px;background:var(--accent);width:' + Math.max(6, Math.round(w.rounds / 24 * 100)) + '%"></i></span>' +
@@ -2196,12 +3063,41 @@ function exportSnapshot() {
 }
 
 /* ---------------- 文件附件 ---------------- */
-function onFilesPicked(e) {
+const ATTACHMENT_LIMIT = 128 * 1024;
+async function onFilesPicked(e) {
   const files = Array.from(e.target.files || []);
-  files.forEach((f) => S.attachments.push({ name: f.name, size: f.size }));
   e.target.value = "";
-  renderDock();
-  if (files.length) toast("已添加 " + files.length + " 个附件（演示版不解析内容）", "i-paperclip");
+  if (!files.length || S.readingAttachments) return;
+  let total = S.attachments.reduce((sum, file) => sum + file.size, 0);
+  const additions = [];
+  const rejected = [];
+  S.readingAttachments = true;
+  updateSendAvailability();
+  try {
+    for (const file of files) {
+      if (!/\.(txt|md|markdown|csv|json)$/i.test(file.name) || total + file.size > ATTACHMENT_LIMIT) {
+        rejected.push(file.name);
+        continue;
+      }
+      try {
+        const text = new TextDecoder("utf-8", { fatal: true }).decode(await file.arrayBuffer());
+        if (!text.trim()) { rejected.push(file.name); continue; }
+        additions.push({ name: file.name, size: file.size, text });
+        total += file.size;
+      } catch (error) {
+        rejected.push(file.name);
+      }
+    }
+    if (additions.length) {
+      S.attachments.push(...additions);
+      Store.saveDraft();
+      toast("已添加 " + additions.length + " 个附件", "i-file");
+    }
+    if (rejected.length) toast("附件需为非空 UTF-8 文本，总计最多 128 KB：" + rejected.join("、"), "i-x");
+  } finally {
+    S.readingAttachments = false;
+    renderDock();
+  }
 }
 
 /* ---------------- 动作分发 ---------------- */
@@ -2227,10 +3123,16 @@ function onClick(e) {
     return;
   }
   const modeEl = e.target.closest(".mode-btn[data-mode]");
-  if (modeEl) { setMode(modeEl.dataset.mode); return; }
+  if (modeEl) {
+    const mode = modeEl.dataset.mode;
+    if (mode !== S.mode && !(S.mode === "split" && modeEl.classList.contains("active"))) setMode(mode);
+    return;
+  }
   const sectionEl = e.target.closest("[data-section]");
   if (sectionEl) {
     S.sidebarOpen = false;
+    const projectId = sectionEl.closest("[data-project]")?.dataset.project;
+    if (projectId && projectId !== S.activeProjectId) openProject(projectId);
     openSection(sectionEl.dataset.section);
     return;
   }
@@ -2273,14 +3175,22 @@ function handleAction(el) {
   switch (action) {
     /* 侧栏与导航 */
     case "toggle-sidebar":
-      S.sidebarCollapsed = !S.sidebarCollapsed;
-      S.sidebarOpen = false;
-      renderSidebar();
-      Store.save();
+      toggleSidebar();
       break;
     case "new-project":
       openNewProjectModal();
       break;
+    case "new-chat": {
+      if (id !== S.activeProjectId) openProject(id, { mode: "chat" });
+      Store.pushHistory();
+      const card = createChatCard();
+      if (!card) break;
+      S.activeChatCardId = card.id;
+      Store.save();
+      setMode("chat");
+      focusDock();
+      break;
+    }
     case "toggle-project":
       toggleProject(id);
       break;
@@ -2293,12 +3203,21 @@ function handleAction(el) {
     case "open-settings":
       openSettingsModal();
       break;
+    case "new-agent":
+    case "edit-agent":
+      closePopover();
+      openAgentEditor(id);
+      break;
+    case "save-agent":
+      saveAgent(id);
+      break;
     case "recheck-proxy":
       Api.setProxyStatus(null);
+      refreshAvailableModels();
       Api.checkProxy(true).then((ok) => {
         const el = $("#ai-status");
         if (el) el.innerHTML = renderAiStatus(ok);
-        toast(ok ? "已连接真实 DeepSeek" : "代理未启动，已切换演示模式", ok ? "i-check" : "i-x");
+        toast(ok ? "模型代理可用" : "未检测到模型服务，当前可使用演示模式", ok ? "i-check" : "i-x");
       });
       break;
 
@@ -2306,6 +3225,20 @@ function handleAction(el) {
     case "open-search":
       closePopover();
       openSearch();
+      break;
+    case "toggle-split":
+      setMode("split");
+      break;
+    case "exit-split-board":
+      setMode("board");
+      break;
+    case "exit-split-chat":
+      setMode("chat");
+      break;
+    case "open-web-preview":
+      closePopover();
+      S.rightPanel = S.rightPanel === "web-preview" ? null : "web-preview";
+      renderRightPanel();
       break;
     case "open-web":
       closePopover();
@@ -2342,7 +3275,6 @@ function handleAction(el) {
       break;
     case "read-all-notify":
       S.notifications.forEach((n) => { n.unread = false; });
-      updateNotifyDot();
       renderRightPanel();
       Store.save();
       toast("通知已全部标记为已读", "i-check");
@@ -2359,11 +3291,11 @@ function handleAction(el) {
       resetZoom();
       break;
     case "undo":
-      if (Store.undo()) { Store.save(); renderAll(); toast("已撤销", "i-undo"); }
+      if (applyBoardHistory("undo")) toast("已撤销", "i-undo");
       else toast("没有可撤销的操作", "i-undo");
       break;
     case "redo":
-      if (Store.redo()) { Store.save(); renderAll(); toast("已重做", "i-redo"); }
+      if (applyBoardHistory("redo")) toast("已重做", "i-redo");
       else toast("没有可重做的操作", "i-redo");
       break;
     case "toggle-more-tools":
@@ -2372,10 +3304,16 @@ function handleAction(el) {
         popItem("tool-insert", "sticky", "i-sticky", "便签", "快速记下一句话") +
         popItem("tool-insert", "text", "i-type", "文本", "在白板上写一段说明") +
         popItem("tool-insert", "frame", "i-frame", "画框", "框住一组相关卡片") +
+        popItem("tool-insert", "shape", "i-square", "形状", "放置一张形状卡片") +
+        popItem("tool-select", "arrow", "i-arrow-up-right", "连线", "在两张卡片之间建立连线") +
         '<div class="popover-sep"></div>' +
         popItem("open-web", "", "i-globe", "联网预览", "让 AI 读取网页并整理"),
         220
       );
+      break;
+    case "tool-select":
+      closePopover();
+      setTool(id);
       break;
     case "tool-insert": {
       const rect = $("#board-canvas").getBoundingClientRect();
@@ -2392,6 +3330,58 @@ function handleAction(el) {
     case "cycle-expand":
       cycleExpand(id);
       break;
+    case "fold-thread": {
+      const card = Store.card(id);
+      if (!card) break;
+      Store.pushHistory();
+      card.threadClosed = !card.threadClosed;
+      if (!card.threadClosed) {
+        const group = chatGroupIds([id]);
+        for (const memberId of group) {
+          const member = Store.card(memberId);
+          member.historyOpen = false;
+          member.forceHistoryFold = true;
+          for (const m of member.messages || []) { delete m.boardX; delete m.boardY; }
+          if (member !== card) {
+            member.branchManual = false;
+            member.branchClosed = true;
+          }
+        }
+      }
+      Store.save();
+      renderBoard();
+      break;
+    }
+    case "toggle-history":
+    case "toggle-branch": {
+      const card = Store.card(id);
+      if (!card) break;
+      Store.pushHistory();
+      if (action === "toggle-history") card.historyOpen = !card.historyOpen;
+      else card.branchClosed = false;
+      Store.save();
+      renderBoard();
+      break;
+    }
+    case "collapse-branch": {
+      const card = Store.card(id);
+      if (!card?.branchFrom) break;
+      closePopover();
+      Store.pushHistory();
+      card.branchClosed = true;
+      Store.save();
+      renderBoard();
+      break;
+    }
+    case "branch-message":
+    case "mark-message": {
+      const message = el.closest("[data-message-id]");
+      const cardId = message?.closest("[data-thread-id]")?.dataset.threadId;
+      if (!cardId) break;
+      if (action === "branch-message") createBranchFrom(Store.card(cardId), "right", message.dataset.messageId);
+      else markBoardMessage(cardId, message.dataset.messageId);
+      break;
+    }
     case "branch-card": {
       const c = Store.card(id);
       const dir = el.classList.contains("top") ? "top" : "bottom";
@@ -2400,19 +3390,18 @@ function handleAction(el) {
     }
     case "open-card":
       closePopover();
-      openCardFocus(id);
+      openBoardCard(id);
       break;
     case "continue-card": {
       const c = Store.card(id);
       if (!c) break;
       closePopover();
       S.selectedCardIds = [id];
+      S.selectedMessageId = null;
       S.activeChatCardId = c.id;
-      S.inputMode = "continue";
-      S.mode = "chat";
-      S.view = "workspace";
+      selectComposerCard(c);
       closeModal();
-      renderAll();
+      setMode("chat");
       focusDock();
       break;
     }
@@ -2429,7 +3418,11 @@ function handleAction(el) {
       break;
     case "generate-one":
       closePopover();
-      S.selectedCardIds = id ? [id] : S.selectedCardIds;
+      if (id) {
+        S.selectedCardIds = [id];
+        S.selectedMessageId = null;
+        selectBoardComposerCard();
+      }
       updateCardSelection();
       openGenerateModal();
       break;
@@ -2451,18 +3444,16 @@ function handleAction(el) {
       if (!cards.length) { toast("先点选几张卡片作为上下文", "i-pointer"); break; }
       const nc = createChatCard({ title: "关于「" + cards[0].title + "」的新对话" });
       S.activeChatCardId = nc.id;
-      S.mode = "chat";
-      S.view = "workspace";
-      S.inputMode = "continue";
       Store.save();
-      renderAll();
+      setMode("chat");
       focusDock();
       toast("已带着 " + cards.length + " 张卡片的上下文开始新对话", "i-message");
       break;
     }
     case "clear-selection":
       S.selectedCardIds = [];
-      S.inputMode = "new";
+      S.selectedMessageId = null;
+      selectBoardComposerCard();
       updateCardSelection();
       break;
     case "delete-selected":
@@ -2471,44 +3462,57 @@ function handleAction(el) {
 
     /* 输入区 */
     case "send":
-      sendMessage();
+      if (S.generating) stopTurn();
+      else sendMessage();
       break;
+    case "retry-turn": {
+      const threadId = el.closest("[data-thread-id]")?.dataset.threadId || S.activeChatCardId;
+      const card = Store.card(threadId);
+      const reply = card?.messages?.find(m => m.id === id && m.error);
+      const question = reply && card.messages.find(m => m.id === reply.replyTo);
+      if (question) {
+        runTurn(card, question.text, reply);
+      }
+      break;
+    }
     case "attach":
       $("#file-input").click();
       break;
     case "remove-attach": {
       const idx = Number(el.dataset.idx != null ? el.dataset.idx : id);
-      if (!isNaN(idx)) S.attachments.splice(idx, 1);
+      if (Number.isInteger(idx) && idx >= 0 && idx < S.attachments.length) {
+        S.attachments.splice(idx, 1);
+        Store.saveDraft();
+      }
       renderDock();
       break;
     }
-    case "toggle-newchat":
-      S.inputMode = S.inputMode === "new" ? (Store.selectedCards().length ? "continue" : "new") : "new";
-      S.newChatMode = S.inputMode === "new";
-      renderDock();
-      break;
     case "node-mode":
-      closePopover();
-      openNodeModePopover(el);
+      if (popoverAnchor === el) closePopover(true);
+      else {
+        closePopover();
+        openNodeModePopover(el);
+      }
       break;
     case "set-input-mode": {
-      if ((id === "continue" || id === "branch") && !Store.selectedCards().length) {
-        toast("先在白板上点选一张卡片，再接上对话", "i-pointer");
-        closePopover();
+      const target = Store.card(el.dataset.cardId);
+      closePopover(true);
+      if (id === S.inputMode || el.disabled) break;
+      if (id === "new") {
+        if (S.mode === "board" && composerCard()) S.activeChatCardId = S.inputCardId;
+        setComposerTarget("new");
+      } else if (!target) {
         break;
+      } else if (id === "branch") {
+        createBranchFrom(target, "right", el.dataset.messageId);
+        break;
+      } else {
+        setComposerTarget("continue", target.id);
+        S.selectedCardIds = [target.id];
+        S.selectedMessageId = null;
+        if (S.mode !== "board") S.activeChatCardId = target.id;
       }
-      S.inputMode = id;
-      closePopover();
-      renderDock();
-      focusDock();
-      break;
-    }
-    case "pick-node": {
-      S.selectedCardIds = [id];
-      S.inputMode = "continue";
-      closePopover();
-      updateCardSelection();
-      toast("已选择节点「" + (Store.card(id) || {}).title + "」", "i-message");
+      renderAll();
       focusDock();
       break;
     }
@@ -2521,6 +3525,7 @@ function handleAction(el) {
       openAgentPopover(el);
       break;
     case "set-model": {
+      if (!S.availableModels.some(m => m.id === id)) break;
       S.modelId = id;
       Store.save();
       closePopover();
@@ -2530,6 +3535,7 @@ function handleAction(el) {
       break;
     }
     case "set-agent": {
+      if (!Store.agents().some(a => a.id === id)) break;
       S.agentId = id;
       Store.save();
       closePopover();
@@ -2557,13 +3563,16 @@ function handleAction(el) {
     }
     case "to-board":
     case "back-to-board":
-      S.view = "workspace";
-      S.mode = "board";
-      renderAll();
-      requestAnimationFrame(() => { applyBoardTransform(); updateLinks(); updateMinimap(); });
+      setMode("board");
       break;
     case "open-chat":
       openChatById(id);
+      break;
+    case "select-chat":
+      if (!el.classList.contains("active") || S.view !== "workspace" || S.inputCardId !== S.activeChatCardId ||
+          (S.mode === "board" && !S.selectedCardIds.includes(S.activeChatCardId))) {
+        openChatById(id, S.view === "workspace" ? S.mode : "chat");
+      }
       break;
 
     /* 结果 */
@@ -2615,30 +3624,23 @@ function dupAndRefresh(id) {
 }
 
 function quickStart(text) {
-  if (!text) return;
-  const p = Store.project();
-  if (!p) return;
+  if (!text || activeTurn || S.generating || !Store.project()) return;
   S.mode = "chat";
   S.view = "workspace";
-  const nc = createChatCard({ title: text.slice(0, 18) });
-  S.activeChatCardId = nc.id;
-  S.draft = text;
-  renderAll();
   sendMessage(text);
 }
 
-function openChatById(id) {
+function openChatById(id, mode = "chat") {
   const p = Store.project();
   if (!p) return;
   const chat = (p.chats || []).find((h) => h.id === id);
   if (!chat) return;
   if (chat.cardId && Store.card(chat.cardId)) {
-    S.view = "workspace";
-    S.mode = "chat";
     S.activeChatCardId = chat.cardId;
-    S.inputMode = "continue";
+    selectComposerCard(Store.card(chat.cardId));
     S.selectedCardIds = [chat.cardId];
-    renderAll();
+    S.selectedMessageId = null;
+    setMode(mode);
     focusDock();
   } else {
     toast("这条对话只保留了历史摘要", "i-clock");
@@ -2667,11 +3669,10 @@ async function createProjectFromModal() {
   np.chats = np.chats || [];
   np.results = np.results || [];
   S.projects.push(np);
-  S.activeProjectId = np.id;
   openProjects[np.id] = true;
   closeModal();
-  Store.save();
   openProject(np.id);
+  Store.save();
   toast("项目「" + np.name + "」已创建", "i-check");
 }
 
@@ -2681,8 +3682,12 @@ function onInput(e) {
   if (!el) return;
   if (el.id === "dock-input") {
     S.draft = el.value;
+    Store.saveDraft();
     el.style.height = "auto";
     el.style.height = Math.min(132, el.scrollHeight || 28) + "px";
+    updateSendAvailability();
+    const preview = updateBoardDraft(true);
+    if (preview) correctBoardView(true, preview);
     return;
   }
   if (el.id === "search-input") {
@@ -2699,8 +3704,14 @@ function onKeyDown(e) {
   if (e.key === "Escape") {
     if ($("#search-overlay").classList.contains("open")) { closeSearch(); return; }
     if ($("#modal-root").classList.contains("open")) { closeModal(); return; }
+    if (popoverAnchor?.dataset.action === "node-mode") { closePopover(true); return; }
     closePopover();
-    if (S.selectedCardIds.length) { S.selectedCardIds = []; updateCardSelection(); }
+    if (S.selectedCardIds.length) {
+      S.selectedCardIds = [];
+      S.selectedMessageId = null;
+      selectBoardComposerCard();
+      updateCardSelection();
+    }
     return;
   }
   if (mod && e.key.toLowerCase() === "f") {
@@ -2710,30 +3721,27 @@ function onKeyDown(e) {
   }
   if (mod && e.key.toLowerCase() === "b") {
     e.preventDefault();
-    S.sidebarCollapsed = !S.sidebarCollapsed;
-    renderSidebar();
-    Store.save();
+    toggleSidebar();
     return;
   }
   if (!typing && mod && e.key.toLowerCase() === "z") {
     e.preventDefault();
     if (e.shiftKey) {
-      if (Store.redo()) { Store.save(); renderAll(); toast("已重做", "i-redo"); }
-    } else if (Store.undo()) {
-      Store.save();
-      renderAll();
+      if (applyBoardHistory("redo")) toast("已重做", "i-redo");
+    } else if (applyBoardHistory("undo")) {
       toast("已撤销", "i-undo");
     }
     return;
   }
   if (!typing && mod && e.key.toLowerCase() === "y") {
     e.preventDefault();
-    if (Store.redo()) { Store.save(); renderAll(); toast("已重做", "i-redo"); }
+    if (applyBoardHistory("redo")) toast("已重做", "i-redo");
     return;
   }
 
   if (typing) {
     if (e.key === "Enter" && !e.shiftKey && e.target.id === "dock-input") {
+      if (e.isComposing || e.keyCode === 229) return;
       e.preventDefault();
       sendMessage();
       return;
@@ -2751,13 +3759,13 @@ function onKeyDown(e) {
   }
 
   if (e.key === "Delete" || e.key === "Backspace") {
-    if (S.view === "workspace" && S.mode === "board" && S.selectedCardIds.length) {
+    if (S.view === "workspace" && S.mode !== "chat" && S.selectedCardIds.length) {
       e.preventDefault();
       deleteSelected();
     }
     return;
   }
-  if (S.view !== "workspace" || S.mode !== "board") return;
+  if (S.view !== "workspace" || S.mode === "chat") return;
   const key = e.key.toLowerCase();
   if (key === "v") setTool("select");
   else if (key === "h") setTool("hand");
@@ -2772,8 +3780,40 @@ function onKeyDown(e) {
 /* ---------------- 启动 ---------------- */
 function bindEvents() {
   document.addEventListener("click", onClick);
+  document.addEventListener("dblclick", e => {
+    const tab = e.target.closest(".mode-btn.active");
+    if (S.mode === "split" && tab) setMode(tab.dataset.mode);
+  });
   document.addEventListener("input", onInput);
   document.addEventListener("keydown", onKeyDown);
+  $("#project-list").addEventListener("dblclick", e => {
+    const row = e.target.closest('[data-action="select-chat"]');
+    if (row?.classList.contains("active") && S.activeChatCardId === selectedBoardComposer()?.id) correctBoardView();
+  });
+  const dockWrap = $("#dock-wrap");
+  const scroll = $("#chat-scroll");
+  const releaseChatPosition = () => {
+    chatEndingPosition = null;
+    if (workspaceMotion) workspaceMotion.position = null;
+  };
+  scroll.addEventListener("wheel", releaseChatPosition, { passive: true });
+  scroll.addEventListener("touchmove", releaseChatPosition, { passive: true });
+  scroll.addEventListener("pointerdown", e => {
+    if (e.target === scroll) releaseChatPosition();
+  });
+  scroll.addEventListener("keydown", e => {
+    if (["ArrowDown", "ArrowUp", "PageDown", "PageUp", "Home", "End", " "].includes(e.key)) releaseChatPosition();
+  });
+  new ResizeObserver(() => {
+    if (workspaceMotion && S.mode !== "board") restoreChatPosition(workspaceMotion.position);
+    else restoreChatPosition(chatEndingPosition);
+  }).observe(scroll);
+  new ResizeObserver(() => {
+    const follow = chatAtBottom(scroll);
+    $("#view-workspace").style.setProperty("--composer-reserve", dockWrap.offsetHeight + 38 + "px");
+    if (chatEndingPosition) restoreChatPosition(chatEndingPosition);
+    else if (follow) scroll.scrollTop = scroll.scrollHeight;
+  }).observe(dockWrap);
 
   const canvas = $("#board-canvas");
   if (canvas) {
@@ -2784,16 +3824,27 @@ function bindEvents() {
       if (cardEl) { e.preventDefault(); openCardMenu(cardEl.dataset.cardId, cardEl); }
     });
     canvas.addEventListener("dblclick", (e) => {
-      if (e.target.closest("[data-action]")) return;
+      if (S.tool === "hand" || S.tool === "arrow" || S.tool === "result" ||
+          e.target.closest("[data-action], .port")) return;
+      const message = e.target.closest(".board-message[data-message-id]");
+      if (message) {
+        openBoardCard(message.closest("[data-thread-id]").dataset.threadId, message.dataset.messageId);
+        return;
+      }
       const cardEl = e.target.closest(".card");
-      if (cardEl) openCardFocus(cardEl.dataset.cardId);
+      if (cardEl) openBoardCard(cardEl.dataset.cardId);
     });
   }
   const fileInput = $("#file-input");
   if (fileInput) fileInput.addEventListener("change", onFilesPicked);
 
   window.addEventListener("resize", () => {
-    requestAnimationFrame(() => { updateLinks(); updateMinimap(); });
+    requestAnimationFrame(() => {
+      finishWorkspaceMotion();
+      if (S.mode === "split") correctBoardView(false, $(".board-draft"));
+      updateLinks();
+      updateMinimap();
+    });
   });
 
   window.__onSaved = () => {
@@ -2805,11 +3856,12 @@ function bindEvents() {
 function boot() {
   // 清理上次未完成的生成状态
   (S.projects || []).forEach((p) => {
-    ((p.board && p.board.cards) || []).forEach((c) => { c.thinking = false; });
+    ((p.board && p.board.cards) || []).forEach(Store.recoverInterruptedReplies);
   });
   S.generating = false;
   bindEvents();
   renderAll();
+  refreshAvailableModels();
   if (S.view === "workspace" && S.mode === "board") {
     requestAnimationFrame(() => {
       ensureBoardView();

@@ -10,6 +10,7 @@ const http = require("http");
 const https = require("https");
 const fs = require("fs");
 const path = require("path");
+const { StringDecoder } = require("string_decoder");
 
 /* ---------- 读取 .env ---------- */
 function loadEnv() {
@@ -31,7 +32,9 @@ loadEnv();
 const PORT = parseInt(process.env.PORT || "3001", 10);
 const API_KEY = process.env.DEEPSEEK_API_KEY || "";
 const BASE_URL = process.env.DEEPSEEK_BASE_URL || "https://api.deepseek.com/v1";
-const DEFAULT_MODEL = process.env.DEEPSEEK_MODEL || "deepseek-chat";
+const DEFAULT_MODEL = process.env.DEEPSEEK_MODEL ||
+  (/^https:\/\/api\.deepseek\.com(?:[/:]|$)/i.test(BASE_URL) ? "deepseek-flash" : "deepseek-chat");
+let preferredModel = DEFAULT_MODEL;
 const SERPAPI_KEY = process.env.SERPAPI_KEY || "";
 
 /* ---------- 工具 ---------- */
@@ -55,37 +58,26 @@ function sendJson(res, status, data) {
 
 /* ---------- 静态文件服务（托管前端，便于公网同源访问） ---------- */
 const STATIC_ROOT = path.join(__dirname, "..");
-const MIME = {
-  ".html": "text/html; charset=utf-8",
-  ".css": "text/css; charset=utf-8",
-  ".js": "application/javascript; charset=utf-8",
-  ".json": "application/json; charset=utf-8",
-  ".svg": "image/svg+xml",
-  ".png": "image/png",
-  ".jpg": "image/jpeg",
-  ".jpeg": "image/jpeg",
-  ".gif": "image/gif",
-  ".ico": "image/x-icon",
-  ".woff": "font/woff",
-  ".woff2": "font/woff2",
-  ".map": "application/json"
-};
+const PUBLIC_FILES = new Map([
+  ["/index.html", "text/html; charset=utf-8"],
+  ["/styles.css", "text/css; charset=utf-8"],
+  ...["/app.js", "/state.js", "/api.js", "/mock.js"].map(file => [file, "application/javascript; charset=utf-8"])
+]);
 
 function serveStatic(res, pathname) {
-  let rel = pathname === "/" ? "/index.html" : pathname;
-  /* 防止路径穿越 */
-  rel = rel.replace(/\0/g, "").replace(/\.\./g, "");
-  const filePath = path.join(STATIC_ROOT, rel);
-  fs.readFile(filePath, (err, data) => {
+  const file = pathname === "/" ? "/index.html" : pathname;
+  if (!PUBLIC_FILES.has(file)) {
+    sendJson(res, 404, { code: 404, message: "Not Found" });
+    return;
+  }
+  fs.readFile(path.join(STATIC_ROOT, file.slice(1)), (err, data) => {
     if (err) {
       sendJson(res, 404, { code: 404, message: "Not Found" });
       return;
     }
-    const ext = path.extname(filePath).toLowerCase();
-    const noCache = [".html", ".js", ".css"].includes(ext);
     res.writeHead(200, {
-      "Content-Type": MIME[ext] || "application/octet-stream",
-      "Cache-Control": noCache ? "no-cache, no-store, must-revalidate" : "public, max-age=3600"
+      "Content-Type": PUBLIC_FILES.get(file),
+      "Cache-Control": "no-cache, no-store, must-revalidate"
     });
     res.end(data);
   });
@@ -108,74 +100,84 @@ function readBody(req) {
 }
 
 /* ---------- 转发到 DeepSeek ---------- */
-function callDeepSeek(payload, stream, onChunk) {
+function upstreamRequest(resource, { payload, onChunk, signal, timeout = 120000 } = {}) {
   return new Promise((resolve, reject) => {
-    const url = new URL(BASE_URL + "/chat/completions");
-    const data = JSON.stringify(payload);
-    const req = https.request(
-      {
-        hostname: url.hostname,
-        port: url.port || 443,
-        path: url.pathname,
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "Authorization": "Bearer " + API_KEY,
-          "Content-Length": Buffer.byteLength(data)
-        },
-        timeout: 120000
-      },
-      (resp) => {
-        if (resp.statusCode !== 200) {
-          let errBody = "";
-          resp.on("data", (c) => (errBody += c));
-          resp.on("end", () => {
-            const err = new Error("DeepSeek " + resp.statusCode);
-            err.status = resp.statusCode;
-            err.body = errBody;
-            reject(err);
-          });
-          return;
-        }
-        if (!stream) {
-          const chunks = [];
-          resp.on("data", (c) => chunks.push(c));
-          resp.on("end", () => {
-            try {
-              resolve(JSON.parse(Buffer.concat(chunks).toString("utf8")));
-            } catch (e) {
-              reject(e);
-            }
-          });
-        } else {
-          let buf = "";
-          resp.on("data", (chunk) => {
-            buf += chunk.toString("utf8");
-            let nl;
-            while ((nl = buf.indexOf("\n")) >= 0) {
-              const line = buf.slice(0, nl).trim();
-              buf = buf.slice(nl + 1);
-              if (!line.startsWith("data:")) continue;
-              const payload = line.slice(5).trim();
-              if (payload === "[DONE]") {
-                onChunk && onChunk(null);
-                return;
-              }
-              try {
-                const obj = JSON.parse(payload);
-                const delta = obj.choices && obj.choices[0] && obj.choices[0].delta;
-                if (delta && delta.content) onChunk && onChunk(delta.content);
-              } catch (e) { /* 忽略不完整片段 */ }
-            }
-          });
-          resp.on("end", () => resolve(null));
-        }
+    const url = new URL(BASE_URL.replace(/\/+$/, "") + resource);
+    const transport = url.protocol === "http:" ? http : https;
+    const data = payload ? JSON.stringify(payload) : undefined;
+    const headers = { Authorization: "Bearer " + API_KEY };
+    if (data) {
+      headers["Content-Type"] = "application/json";
+      headers["Content-Length"] = Buffer.byteLength(data);
+    }
+    const request = transport.request(url, { method: payload ? "POST" : "GET", headers, signal, timeout }, response => {
+      response.on("error", reject);
+      response.on("aborted", () => reject(new Error("上游连接中断")));
+      if (response.statusCode !== 200 || !onChunk) {
+        const chunks = [];
+        response.on("data", chunk => chunks.push(chunk));
+        response.on("end", () => {
+          const text = Buffer.concat(chunks).toString("utf8");
+          if (response.statusCode !== 200) {
+            const error = new Error("上游请求失败：" + response.statusCode);
+            error.status = response.statusCode;
+            reject(error);
+            return;
+          }
+          try { resolve(JSON.parse(text)); }
+          catch (error) { reject(error); }
+        });
+        return;
       }
-    );
-    req.on("error", reject);
-    req.on("timeout", () => { req.destroy(new Error("上游超时")); });
-    req.write(data);
-    req.end();
+
+      const decoder = new StringDecoder("utf8");
+      let buffer = "", terminal = false, finishReason, model, usage, sources;
+      const readLine = line => {
+        if (!line.startsWith("data:") || terminal) return;
+        const text = line.slice(5).trim();
+        if (text === "[DONE]") { terminal = true; return; }
+        if (!text) return;
+        const event = JSON.parse(text);
+        if (event.error) throw new Error("上游返回生成错误");
+        const choice = event.choices?.[0];
+        if (choice?.finish_reason) finishReason = choice.finish_reason;
+        model = event.model || model;
+        usage = event.usage || usage;
+        sources = event.citations || choice?.delta?.citations || sources;
+        const delta = choice?.delta;
+        if (delta && (delta.content || delta.reasoning_content)) {
+          onChunk({ delta: delta.content, reasoning: delta.reasoning_content });
+        }
+      };
+      response.on("data", chunk => {
+        buffer += decoder.write(chunk);
+        let newline;
+        try {
+          while ((newline = buffer.indexOf("\n")) >= 0) {
+            const line = buffer.slice(0, newline).trim();
+            buffer = buffer.slice(newline + 1);
+            readLine(line);
+          }
+        } catch (error) {
+          request.destroy(error);
+        }
+      });
+      response.on("end", () => {
+        try {
+          readLine((buffer + decoder.end()).trim());
+          if (!terminal && !finishReason) throw new Error("上游回复连接提前结束");
+          if (["aborted", "content_filter", "insufficient_system_resource", "tool_calls"].includes(finishReason)) {
+            throw new Error("上游未完成回复，可重试");
+          }
+          resolve({ model: model || payload.model, usage, sources });
+        } catch (error) {
+          reject(error);
+        }
+      });
+    });
+    request.on("error", reject);
+    request.on("timeout", () => request.destroy(new Error("上游请求超时")));
+    request.end(data);
   });
 }
 
@@ -243,12 +245,29 @@ const server = http.createServer(async (req, res) => {
   if (req.method === "GET" && pathname === "/health") {
     sendJson(res, 200, {
       ok: !!API_KEY,
-      model: DEFAULT_MODEL,
-      base: BASE_URL,
-      keyMasked: API_KEY ? API_KEY.slice(0, 4) + "…" + API_KEY.slice(-4) : null,
-      search: !!SERPAPI_KEY,
-      searchKeyMasked: SERPAPI_KEY ? SERPAPI_KEY.slice(0, 4) + "…" + SERPAPI_KEY.slice(-4) : null
+      model: preferredModel,
+      search: !!SERPAPI_KEY
     });
+    return;
+  }
+
+  if (req.method === "GET" && pathname === "/models") {
+    if (!API_KEY) {
+      sendJson(res, 503, { message: "代理未配置模型" });
+      return;
+    }
+    try {
+      const models = await upstreamRequest("/models", { timeout: 4500 });
+      if (!Array.isArray(models.data)) throw new Error("上游模型列表无效");
+      const data = models.data.filter(m => typeof m?.id === "string" && m.id &&
+        (!m.input_modalities || m.input_modalities.includes("text")) &&
+        (!m.output_modalities || m.output_modalities.includes("text")))
+        .map(m => ({ id: m.id, name: m.name || m.id }));
+      preferredModel = data.find(m => m.id === DEFAULT_MODEL)?.id || data[0]?.id || DEFAULT_MODEL;
+      sendJson(res, 200, { model: preferredModel, data });
+    } catch (error) {
+      sendJson(res, 502, { message: "无法检测上游模型" });
+    }
     return;
   }
 
@@ -260,7 +279,7 @@ const server = http.createServer(async (req, res) => {
     let body;
     try { body = await readBody(req); }
     catch (e) { sendJson(res, 400, { code: 400, message: e.message }); return; }
-    const query = (body.query || "").trim();
+    const query = typeof body?.query === "string" ? body.query.trim() : "";
     if (!query) { sendJson(res, 400, { code: 400, message: "缺少 query 参数" }); return; }
     try {
       const data = await callSerpAPI(query, body.num || 6);
@@ -311,8 +330,12 @@ const server = http.createServer(async (req, res) => {
     return;
   }
 
-  const model = body.model || DEFAULT_MODEL;
-  const messages = body.messages || [];
+  if (!body || !Array.isArray(body.messages)) {
+    sendJson(res, 400, { code: 400, message: "缺少有效的 messages 参数" });
+    return;
+  }
+  const model = typeof body.model === "string" && body.model ? body.model : preferredModel;
+  const messages = body.messages;
   const stream = pathname === "/chat/stream";
   const jsonMode = pathname === "/chat/json";
 
@@ -334,16 +357,20 @@ const server = http.createServer(async (req, res) => {
         ...corsHeaders(req.headers.origin)
       });
       res.write("event: start\ndata: {}\n\n");
-      await callDeepSeek(payload, true, (chunk) => {
-        if (chunk === null) {
-          res.write("event: done\ndata: {}\n\n");
-        } else {
-          res.write("data: " + JSON.stringify({ delta: chunk }) + "\n\n");
-        }
-      });
-      res.end();
+      const controller = new AbortController();
+      const abort = () => { if (!res.writableEnded) controller.abort(); };
+      res.once("close", abort);
+      try {
+        const result = await upstreamRequest("/chat/completions", {
+          payload, signal: controller.signal,
+          onChunk: chunk => { if (!res.destroyed) res.write("data: " + JSON.stringify(chunk) + "\n\n"); }
+        });
+        if (!res.destroyed) res.end("event: done\ndata: " + JSON.stringify(result) + "\n\n");
+      } finally {
+        res.off("close", abort);
+      }
     } else {
-      const result = await callDeepSeek(payload, false);
+      const result = await upstreamRequest("/chat/completions", { payload });
       const choice = result.choices && result.choices[0];
       const content = choice ? choice.message.content : "";
       sendJson(res, 200, {
@@ -357,13 +384,15 @@ const server = http.createServer(async (req, res) => {
     let message = e.message;
     if (status === 401 || status === 403) message = "API Key 无效或无权限";
     else if (status === 429) message = "请求过于频繁，请稍后再试";
-    else if (status === 400) message = "请求参数错误：" + (e.body || "").slice(0, 200);
-    sendJson(res, status, { code: status, message });
+    else if (status === 400) message = "模型请求参数错误";
+    if (res.destroyed) return;
+    if (res.headersSent) res.end("event: error\ndata: " + JSON.stringify({ code: status, message }) + "\n\n");
+    else sendJson(res, status, { code: status, message });
   }
 });
 
 server.listen(PORT, () => {
   console.log("[Eggist Proxy] listening on http://localhost:" + PORT);
   console.log("[Eggist Proxy] model:", DEFAULT_MODEL);
-  console.log("[Eggist Proxy] key:", API_KEY ? API_KEY.slice(0, 4) + "…" + API_KEY.slice(-4) : "MISSING");
+  console.log("[Eggist Proxy] configured:", !!API_KEY);
 });
