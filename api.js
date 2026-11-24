@@ -73,7 +73,7 @@ const Api = (() => {
     return Math.round(cn / 1.5 + other / 4);
   }
 
-  async function readReplyStream(response, onDelta) {
+  async function readReplyStream(response, onDelta, onStatus) {
     if (!response.ok || !response.body) {
       const info = await response.json().catch(() => ({}));
       throw new Error(info.message || "代理请求失败：" + response.status);
@@ -96,6 +96,7 @@ const Api = (() => {
           if (!data) continue;
           const message = JSON.parse(data);
           if (type === "error") throw new Error(message.message || "生成失败");
+          if (type === "status") { onStatus?.(message); continue; }
           if (type === "done") return { ...message, text, reasoning };
           if (typeof message.delta === "string" || typeof message.reasoning === "string") {
             text += message.delta || "";
@@ -117,26 +118,27 @@ const Api = (() => {
       headers: { "Content-Type": "application/json" },
       signal: opts.signal,
       body: JSON.stringify({
+        ...(opts.purpose ? { purpose: opts.purpose } : {}),
         model: opts.model,
         messages,
         temperature: opts.temperature ?? 0.6,
         max_tokens: opts.max_tokens ?? 4096
       })
     });
-    return readReplyStream(response, onDelta);
+    return readReplyStream(response, onDelta, opts.onStatus);
   }
 
   function agentPrompt(agent) {
     return agent?.systemPrompt ?? AGENT_PROMPTS[agent?.id] ?? AGENT_PROMPTS.explorer;
   }
 
-  async function realChat({ prompt, model, agent, history, signal, onDelta }) {
+  async function realChat({ prompt, model, agent, history, signal, onDelta, onStatus }) {
     const messages = [
       { role: "system", content: agentPrompt(agent) },
       ...history,
       { role: "user", content: prompt }
     ];
-    const result = await requestReply(messages, { model: model?.id, temperature: agent?.temperature, signal }, onDelta);
+    const result = await requestReply(messages, { model: model?.id, temperature: agent?.temperature, signal, purpose: "agent-chat", onStatus }, onDelta);
     const text = result.text.trim();
     if (!text) throw new Error("模型未返回正文，可重试");
     return {
@@ -232,10 +234,10 @@ const Api = (() => {
     listModels,
     agentPrompt,
 
-    async askAI({ prompt, model, agent, history = [], signal, onDelta }) {
-      const ok = await checkProxy();
+    async askAI({ prompt, model, agent, history = [], signal, onDelta, onStatus }) {
+      const ok = await checkProxy(true);
       signal?.throwIfAborted();
-      if (ok) return realChat({ prompt, model, agent, history, signal, onDelta });
+      if (ok) return realChat({ prompt, model, agent, history, signal, onDelta, onStatus });
       await wait(700 + Math.random() * 400);
       signal?.throwIfAborted();
       const reply = mockReply(prompt, model ? model.short : "DeepSeek", agent ? agent.name : "");

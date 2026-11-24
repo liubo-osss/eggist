@@ -10,6 +10,8 @@ tunnel*.log
 # 依赖与缓存
 node_modules/
 .cache/
+server/eggHarness/.runtime/
+server/eggHarness/.data/
 
 # 系统
 .DS_Store

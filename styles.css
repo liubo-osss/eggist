@@ -1744,3 +1744,13 @@ body[data-mode=split] .dock-bottom .model-btn{max-width:45%}
   #board-pane:not(.split-board) .board-tool-group{flex-direction:row}
 }
 
+.native-harness-surface{position:absolute;inset:var(--topbar-h) 0 0;z-index:5;background:#fff}
+.native-harness-surface[hidden]{display:none}
+.native-harness-frame{display:block;width:100%;height:100%;border:0;background:#fff}
+.native-harness-loading{position:absolute;inset:0;display:grid;place-items:center;background:#fff;color:#68717c;z-index:2;font-size:14px}
+.native-harness-loading[hidden]{display:none}
+.native-harness-error{display:flex;align-items:center;flex-direction:column;gap:16px;max-width:440px;padding:24px;text-align:center;line-height:1.6}
+body.native-harness #chat-scroll{visibility:hidden}
+body.native-harness[data-mode="chat"] #dock-wrap{display:none}
+body.native-harness[data-mode="split"] #dock-wrap{left:calc(100% - var(--board-width) / 2);width:calc(var(--board-width) - 32px)}
+body:not(.native-harness) [data-native-panel]{display:none}

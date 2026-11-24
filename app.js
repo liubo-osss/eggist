@@ -312,6 +312,7 @@ function animateWorkspace(before, previous) {
   });
 }
 function openSection(section) {
+  if (section === "chat") window.EggHarness?.openChat();
   if (section === "results") { S.view = "results"; renderAll(); return; }
   if (section === "chat" && !S.activeChatCardId) {
     const p = Store.project();
@@ -325,6 +326,7 @@ function openSection(section) {
 }
 const projectSessions = new Map();
 function openProject(id, opts = {}) {
+  window.EggHarness?.openChat();
   finishWorkspaceMotion();
   if (id !== S.activeProjectId) {
     projectSessions.set(S.activeProjectId, {
@@ -342,6 +344,11 @@ function openProject(id, opts = {}) {
     Store.clearHistory();
   }
   S.view = "workspace";
+  if (opts.cardId && Store.card(opts.cardId)) {
+    S.activeChatCardId = opts.cardId;
+    S.selectedCardIds = [opts.cardId];
+    setComposerTarget("continue", opts.cardId);
+  }
   if (!opts.keepMode) S.mode = opts.mode || "board";
   renderAll();
   if (S.mode === "board") requestAnimationFrame(ensureBoardView);
@@ -475,6 +482,7 @@ function renderAll({ keepChat = false } = {}) {
   if (S.view === "home") renderHome();
   if (S.view === "results") renderResults();
   if (S.view === "history") renderHistory();
+  window.EggHarness?.render();
 }
 
 /* ---------------- 白板：卡片 ---------------- */
@@ -1281,7 +1289,7 @@ function messageHTML(m) {
         '<div class="msg-meta"><b>' + esc(m.agentName || agent.name) + '</b><span class="msg-model">' +
         esc(m.demo ? "演示回复" : model.short) + "</span><span>" + esc(m.time || "") + "</span></div>" +
         thinking +
-        '<div class="msg-text">' + (streaming && !m.text ? "正在生成…" : mdToHtml(m.text)) + "</div>" +
+        '<div class="msg-text">' + (streaming && !m.text ? esc(m.runStatus || "正在生成…") : mdToHtml(m.text)) + "</div>" +
         (sources.length ? '<div class="source-row">' + sources.join("") + "</div>" : "") +
         failure +
         (m.sticker ? '<div class="sticker">' + esc(m.sticker) + "</div>" : "") +
@@ -1934,7 +1942,7 @@ function createChatCard(opts = {}) {
     }
   }
   const card = {
-    id: uid("c"), type: "chat", x: Math.round(x), y: Math.round(y), w: w, expand: 0,
+    id: opts.id || uid("c"), type: "chat", x: Math.round(x), y: Math.round(y), w: w, expand: 0,
     kicker: agent.name, title: opts.title || "新的对话", desc: opts.title ? "" : "选中卡片，在下方开始对话", tags: [],
     meta: { rounds: 0, branches: 0 }, model: S.modelId, agent: S.agentId,
     messages: [], chatThread: true, excerpt: { branchTitles: [] }
@@ -2039,6 +2047,7 @@ function deleteSelected() {
 function removeBoardCards(p, ids) {
   const group = new Set(chatGroupIds(ids));
   Store.pushHistory();
+  window.EggHarness?.detachCards(p, p.board.cards.filter(card => group.has(card.id)));
   p.board.cards = p.board.cards.filter(c => !group.has(c.id));
   p.board.links = (p.board.links || []).filter(l => !group.has(l.from) && !group.has(l.to));
   p.chats = (p.chats || []).filter(h => !group.has(h.cardId));
@@ -2059,9 +2068,12 @@ function duplicateCard(id) {
   if (!p || !c) return;
   Store.pushHistory();
   const copy = JSON.parse(JSON.stringify(c));
+  delete copy.harnessSessionId;
+  delete copy.harnessMessageMap;
   copy.id = uid("c");
   const copiedIds = new Map((copy.messages || []).map(m => [m.id, uid("m")]));
   for (const message of copy.messages || []) {
+    delete message.harnessMessageId;
     message.id = copiedIds.get(message.id);
     if (message.replyTo) message.replyTo = copiedIds.get(message.replyTo);
   }
@@ -2131,6 +2143,7 @@ function isConversationCard(card) {
 }
 
 function openBoardCard(cardId, messageId = null) {
+  window.EggHarness?.openChat();
   const card = Store.card(cardId);
   if (!card) return;
   if (!isConversationCard(card)) {
@@ -2270,6 +2283,7 @@ function chatHistory(p, card, before) {
 }
 
 async function runTurn(card, text, retry, attachments = [], consumeDraft = false) {
+  if (window.EggHarness?.enabled) return window.EggHarness.runTurn(card, text, retry, attachments, consumeDraft);
   const p = Store.project();
   if (!p || !card || activeTurn) return;
   const model = Store.model(S.modelId);
@@ -2315,6 +2329,11 @@ async function runTurn(card, text, retry, attachments = [], consumeDraft = false
   try {
     const result = await Api.askAI({
       prompt: messageContent(user), model: S.availableModels.find(m => m.id === model.id), agent, history, signal: controller.signal,
+      onStatus: (status) => {
+        if (activeTurn !== job) return;
+        ai.runStatus = status.phase === "search" ? "正在检索…" : "正在整理…";
+        updateStreamingReply(card, ai);
+      },
       onDelta: (fullText, reasoning) => {
         if (activeTurn !== job) return;
         ai.text = fullText;
@@ -2341,6 +2360,7 @@ function finishTurn(job, result, error) {
   if (!p.board.cards.includes(card)) { renderAll(); return; }
   card.thinking = false;
   delete ai.pending;
+  delete ai.runStatus;
   if (!result) {
     ai.error = error;
     if (Store.save() && job.draftNeedsSave) Store.saveDraft();
@@ -2383,6 +2403,7 @@ function finishTurn(job, result, error) {
 }
 
 function stopTurn() {
+  if (window.EggHarness?.enabled) { window.EggHarness.stopTurn(); return; }
   const job = activeTurn;
   if (!job) return;
   job.controller.abort();
@@ -2402,7 +2423,7 @@ function updateStreamingReply(card, message) {
   const reply = S.activeChatCardId === card.id && scroll.querySelector("[data-stream-reply] .msg-text");
   if (reply) {
     const follow = chatAtBottom(scroll);
-    reply.innerHTML = message.text ? mdToHtml(message.text) : "正在生成…";
+    reply.innerHTML = message.text ? mdToHtml(message.text) : esc(message.runStatus || "正在生成…");
     const thinking = reply.parentElement.querySelector(".msg-reason");
     if (thinking && message.reasoning) {
       thinking.hidden = false;
@@ -2813,9 +2834,7 @@ async function refreshAvailableModels() {
     const name = typeof entry.name === "string" ? entry.name : entry.id;
     return [{ color: "#4848f3", provider: "AI", ...known, id: entry.id, short: name, name, note: "上游可用" }];
   });
-  if (S.availableModels.length && !S.availableModels.some(m => m.id === S.modelId)) {
-    S.modelId = S.availableModels.find(m => m.id === result.model)?.id || S.availableModels[0].id;
-  }
+  Store.resolveDefaultModel(result.model);
   const label = $('[data-action="pick-model"] .m-name');
   if (label) label.textContent = S.availableModels.length ? Store.model().short : "模型";
   const status = $("#ai-status");
@@ -3181,6 +3200,7 @@ function handleAction(el) {
       openNewProjectModal();
       break;
     case "new-chat": {
+      window.EggHarness?.openChat();
       if (id !== S.activeProjectId) openProject(id, { mode: "chat" });
       Store.pushHistory();
       const card = createChatCard();
@@ -3201,6 +3221,7 @@ function handleAction(el) {
       openUpdatesModal();
       break;
     case "open-settings":
+      if (window.EggHarness?.enabled) { window.EggHarness.openPanel("settings"); break; }
       openSettingsModal();
       break;
     case "new-agent":
@@ -3527,6 +3548,7 @@ function handleAction(el) {
     case "set-model": {
       if (!S.availableModels.some(m => m.id === id)) break;
       S.modelId = id;
+      S.preferredModelId = id;
       Store.save();
       closePopover();
       renderDock();
@@ -3569,7 +3591,7 @@ function handleAction(el) {
       openChatById(id);
       break;
     case "select-chat":
-      if (!el.classList.contains("active") || S.view !== "workspace" || S.inputCardId !== S.activeChatCardId ||
+      if (window.EggHarness?.managerOpen || !el.classList.contains("active") || S.view !== "workspace" || S.inputCardId !== S.activeChatCardId ||
           (S.mode === "board" && !S.selectedCardIds.includes(S.activeChatCardId))) {
         openChatById(id, S.view === "workspace" ? S.mode : "chat");
       }
@@ -3631,6 +3653,7 @@ function quickStart(text) {
 }
 
 function openChatById(id, mode = "chat") {
+  window.EggHarness?.openChat();
   const p = Store.project();
   if (!p) return;
   const chat = (p.chats || []).find((h) => h.id === id);

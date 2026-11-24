@@ -18,6 +18,7 @@ const Store = (() => {
     activeResultId: null,
     tool: "select",
     modelId: "deepseek-v4-flash",
+    preferredModelId: null,
     availableModels: [],
     modelStatus: "checking",
     agentId: "explorer",
@@ -52,6 +53,12 @@ const Store = (() => {
     const key = id || state.modelId;
     return state.availableModels.find(m => m.id === key) || DB.models.find(m => m.id === key) ||
       { id: key, name: key, short: key, color: "#4848f3", provider: "AI" };
+  }
+  function resolveDefaultModel(defaultId) {
+    const available = new Set(state.availableModels.map(item => item.id));
+    if (!available.size) return;
+    if (!available.has(state.preferredModelId)) state.preferredModelId = null;
+    state.modelId = state.preferredModelId || (available.has(defaultId) ? defaultId : state.availableModels[0].id);
   }
   function agent(id) {
     const key = id || state.agentId;
@@ -110,6 +117,8 @@ const Store = (() => {
         state.activeProjectId = data.activeProjectId;
       }
       if (data.modelId) state.modelId = data.modelId;
+      state.preferredModelId = Object.hasOwn(data, "preferredModelId") ? data.preferredModelId :
+        (data.modelId && data.modelId !== "deepseek-v4-flash" ? data.modelId : null);
       if (data.agentId) state.agentId = data.agentId;
       if (Array.isArray(data.agentOverrides)) state.agentOverrides = data.agentOverrides.filter(a =>
         typeof a?.id === "string" && typeof a.name === "string" && typeof a.systemPrompt === "string");
@@ -127,6 +136,7 @@ const Store = (() => {
         projects: state.projects,
         activeProjectId: state.activeProjectId,
         modelId: state.modelId,
+        preferredModelId: state.preferredModelId,
         agentId: state.agentId,
         agentOverrides: state.agentOverrides,
         sidebarCollapsed: state.sidebarCollapsed,
@@ -203,6 +213,8 @@ const Store = (() => {
       const data = JSON.parse(snap);
       const liveCards = new Map(p.board.cards.map(c => [c.id, c]));
       const liveChats = p.chats || [];
+      const restoredIds = new Set((data.cards || []).map(card => card.id));
+      window.EggHarness?.detachCards(p, p.board.cards.filter(card => !restoredIds.has(card.id)));
       p.board.cards = (data.cards || []).map(snapshot => {
         const current = liveCards.get(snapshot.id);
         if (!current) {
@@ -224,6 +236,9 @@ const Store = (() => {
             if (Object.hasOwn(current, key)) snapshot[key] = current[key];
           }
           if (current.meta?.rounds != null) snapshot.meta = { ...snapshot.meta, rounds: current.meta.rounds };
+        }
+        for (const key of ["harnessSessionId", "harnessMessageMap"]) {
+          if (Object.hasOwn(current, key)) snapshot[key] = current[key];
         }
         for (const key of Object.keys(current)) {
           if (key !== "messages" && !Object.hasOwn(snapshot, key)) delete current[key];
@@ -267,7 +282,7 @@ const Store = (() => {
 
   return {
     state, DB, KEY,
-    project, card, model, agent, agents, selectedCards, result,
+    project, card, model, agent, agents, selectedCards, result, resolveDefaultModel,
     snapshotProjects, recoverInterruptedReplies, save, scheduleSave, saveDraft, reset,
     pushHistory, undo, redo, clearHistory
   };

@@ -36,6 +36,7 @@ const DEFAULT_MODEL = process.env.DEEPSEEK_MODEL ||
   (/^https:\/\/api\.deepseek\.com(?:[/:]|$)/i.test(BASE_URL) ? "deepseek-flash" : "deepseek-chat");
 let preferredModel = DEFAULT_MODEL;
 const SERPAPI_KEY = process.env.SERPAPI_KEY || "";
+const CHAT_ENGINE = process.env.EGGIST_CHAT_ENGINE || "harness";
 
 /* ---------- 工具 ---------- */
 function corsHeaders(origin) {
@@ -61,7 +62,7 @@ const STATIC_ROOT = path.join(__dirname, "..");
 const PUBLIC_FILES = new Map([
   ["/index.html", "text/html; charset=utf-8"],
   ["/styles.css", "text/css; charset=utf-8"],
-  ...["/app.js", "/state.js", "/api.js", "/mock.js"].map(file => [file, "application/javascript; charset=utf-8"])
+   ...["/app.js", "/state.js", "/api.js", "/mock.js", "/native.js"].map(file => [file, "application/javascript; charset=utf-8"])
 ]);
 
 function serveStatic(res, pathname) {
@@ -182,7 +183,7 @@ function upstreamRequest(resource, { payload, onChunk, signal, timeout = 120000 
 }
 
 /* ---------- 转发到 SerpAPI（Google 搜索） ---------- */
-function callSerpAPI(query, num) {
+function callSerpAPI(query, num, signal) {
   return new Promise((resolve, reject) => {
     const params = new URLSearchParams({
       engine: "google",
@@ -200,7 +201,8 @@ function callSerpAPI(query, num) {
         path: url.pathname + url.search,
         method: "GET",
         headers: { "Accept": "application/json" },
-        timeout: 20000
+        timeout: 20000,
+        signal
       },
       (resp) => {
         if (resp.statusCode !== 200) {
@@ -241,11 +243,16 @@ const server = http.createServer(async (req, res) => {
 
   const url = new URL(req.url, "http://localhost");
   const pathname = url.pathname;
+  if (pathname === "/favicon.ico") { res.writeHead(204); res.end(); return; }
+
+  if (await require("./eggHarness/gateway.cjs").handle(req, res, pathname)) return;
 
   if (req.method === "GET" && pathname === "/health") {
     sendJson(res, 200, {
       ok: !!API_KEY,
       model: preferredModel,
+      chatEngine: CHAT_ENGINE,
+      nativeHost: CHAT_ENGINE === "harness",
       search: !!SERPAPI_KEY
     });
     return;
@@ -263,9 +270,14 @@ const server = http.createServer(async (req, res) => {
         (!m.input_modalities || m.input_modalities.includes("text")) &&
         (!m.output_modalities || m.output_modalities.includes("text")))
         .map(m => ({ id: m.id, name: m.name || m.id }));
-      preferredModel = data.find(m => m.id === DEFAULT_MODEL)?.id || data[0]?.id || DEFAULT_MODEL;
+      if (!data.some(m => m.id === DEFAULT_MODEL)) data.unshift({ id: DEFAULT_MODEL, name: DEFAULT_MODEL });
+      preferredModel = DEFAULT_MODEL;
       sendJson(res, 200, { model: preferredModel, data });
     } catch (error) {
+      if (error.status === 404 || error.status === 405) {
+        sendJson(res, 200, { model: DEFAULT_MODEL, data: [{ id: DEFAULT_MODEL, name: DEFAULT_MODEL }] });
+        return;
+      }
       sendJson(res, 502, { message: "无法检测上游模型" });
     }
     return;
@@ -334,6 +346,11 @@ const server = http.createServer(async (req, res) => {
     sendJson(res, 400, { code: 400, message: "缺少有效的 messages 参数" });
     return;
   }
+  if (body.purpose === "agent-chat" && (body.messages.at(-1)?.role !== "user" ||
+      body.messages.some(m => !m || !["system", "user", "assistant"].includes(m.role) || typeof m.content !== "string"))) {
+    sendJson(res, 400, { message: "对话历史无效，请重新发送" });
+    return;
+  }
   const model = typeof body.model === "string" && body.model ? body.model : preferredModel;
   const messages = body.messages;
   const stream = pathname === "/chat/stream";
@@ -361,10 +378,29 @@ const server = http.createServer(async (req, res) => {
       const abort = () => { if (!res.writableEnded) controller.abort(); };
       res.once("close", abort);
       try {
-        const result = await upstreamRequest("/chat/completions", {
+        let result;
+        if (body.purpose === "agent-chat" && CHAT_ENGINE === "harness") {
+          const { askHarness } = require("./eggHarness/client.cjs");
+          result = await askHarness(payload, {
+            baseURL: BASE_URL, apiKey: API_KEY, signal: controller.signal,
+            onChunk: chunk => { if (!res.destroyed) res.write("data: " + JSON.stringify(chunk) + "\n\n"); },
+            onStatus: status => { if (!res.destroyed) res.write("event: status\ndata: " + JSON.stringify(status) + "\n\n"); },
+            search: SERPAPI_KEY ? async (query, signal) => {
+              const data = await callSerpAPI(query, 6, signal);
+              if (data.error) throw new Error("搜索服务未返回结果");
+              return (data.organic_results || []).filter(r => /^https?:\/\//i.test(r.link)).map(r => ({
+                title: r.title || r.link, url: r.link, snippet: r.snippet || ""
+              }));
+            } : undefined
+          });
+        } else if (body.purpose === "agent-chat" && CHAT_ENGINE !== "proxy") {
+          throw new Error("EGGIST_CHAT_ENGINE 须为 harness 或 proxy");
+        } else {
+          result = await upstreamRequest("/chat/completions", {
           payload, signal: controller.signal,
           onChunk: chunk => { if (!res.destroyed) res.write("data: " + JSON.stringify(chunk) + "\n\n"); }
-        });
+          });
+        }
         if (!res.destroyed) res.end("event: done\ndata: " + JSON.stringify(result) + "\n\n");
       } finally {
         res.off("close", abort);
@@ -391,7 +427,8 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
-server.listen(PORT, () => {
+server.on("upgrade", require("./eggHarness/gateway.cjs").upgrade);
+server.listen(PORT, "127.0.0.1", () => {
   console.log("[Eggist Proxy] listening on http://localhost:" + PORT);
   console.log("[Eggist Proxy] model:", DEFAULT_MODEL);
   console.log("[Eggist Proxy] configured:", !!API_KEY);
