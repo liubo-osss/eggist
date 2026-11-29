@@ -15,6 +15,7 @@ const Store = (() => {
     sidebarOpen: false,
     activeChatCardId: null,
     selectedCardIds: [],
+    selectedMessageRefs: [],
     activeResultId: null,
     tool: "select",
     modelId: "deepseek-v4-flash",
@@ -121,10 +122,10 @@ const Store = (() => {
       console.warn("[Eggist] 本地数据读取失败，使用初始数据", e);
     }
   }
-  function save() {
+  function save(projects = state.projects) {
     try {
       const payload = {
-        projects: state.projects,
+        projects,
         activeProjectId: state.activeProjectId,
         modelId: state.modelId,
         agentId: state.agentId,
@@ -140,6 +141,7 @@ const Store = (() => {
       return true;
     } catch (e) {
       console.warn("[Eggist] 本地保存失败", e);
+      if (typeof window !== "undefined" && typeof window.__onSaveFailed === "function") window.__onSaveFailed();
       return false;
     }
   }
@@ -148,7 +150,6 @@ const Store = (() => {
     clearTimeout(saveTimer);
     saveTimer = setTimeout(() => {
       save();
-      if (typeof window.__onSaved === "function") window.__onSaved();
     }, 320);
   }
   function loadDraft() {
@@ -261,14 +262,56 @@ const Store = (() => {
   }
   function clearHistory() { history.undo.length = 0; history.redo.length = 0; }
 
+  // Reconcile successful board transactions in place so live streamed replies
+  // retain their card/message identities. Failed writes never touch live data.
+  function reconcile(current, next) {
+    if (Array.isArray(next)) {
+      const list = Array.isArray(current) ? current : [];
+      const byId = new Map(list.filter(v => v && typeof v === "object" && v.id).map(v => [v.id, v]));
+      const values = next.map((value, index) => reconcile(value?.id ? byId.get(value.id) : list[index], value));
+      list.splice(0, list.length, ...values);
+      return list;
+    }
+    if (next && typeof next === "object") {
+      const obj = current && typeof current === "object" && !Array.isArray(current) ? current : {};
+      for (const key of Object.keys(obj)) if (!Object.hasOwn(next, key)) delete obj[key];
+      for (const key of Object.keys(next)) {
+        if (["__proto__", "constructor", "prototype"].includes(key)) continue;
+        obj[key] = reconcile(obj[key], next[key]);
+      }
+      return obj;
+    }
+    return next;
+  }
+  function commitBoard(change, projectId = state.activeProjectId) {
+    const p = state.projects.find(p => p.id === projectId);
+    if (!p) return false;
+    clearTimeout(saveTimer);
+    const before = snapshotBoard(p);
+    const draft = JSON.parse(JSON.stringify(p));
+    change(draft);
+    draft.updated = "刚刚";
+    if (!save(state.projects.map(project => project === p ? draft : project))) return false;
+    reconcile(p.board, draft.board);
+    p.chats = reconcile(p.chats, draft.chats);
+    p.updated = draft.updated;
+    if (p === project()) {
+      if (history.undo.at(-1) !== before) history.undo.push(before);
+      if (history.undo.length > MAX_HISTORY) history.undo.shift();
+      history.redo.length = 0;
+    }
+    return true;
+  }
+
   load();
   loadDraft();
   state.projects.forEach(ensureMessageIds);
+  state.projects.forEach(p => p.board.cards.forEach(c => WhiteboardObjects.normalize(c)));
 
   return {
     state, DB, KEY,
     project, card, model, agent, agents, selectedCards, result,
     snapshotProjects, recoverInterruptedReplies, save, scheduleSave, saveDraft, reset,
-    pushHistory, undo, redo, clearHistory
+    pushHistory, undo, redo, clearHistory, commitBoard
   };
 })();

@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
 <title>先有蛋 Eggist · 快速发散，快速验证，快速找回</title>
 <meta name="description" content="Eggist 先有蛋 —— 面向项目前期调研的 AI 对话 + 无限白板工作台。" />
-<link rel="stylesheet" href="./styles.css?v=20261118a" />
+<link rel="stylesheet" href="./styles.css?v=20261129a" />
 </head>
 <body data-view="workspace" data-mode="chat">
 
@@ -110,6 +110,14 @@ SOFTWARE.
   <symbol id="i-eye" viewBox="0 0 24 24"><path d="M10 12a2 2 0 1 0 4 0a2 2 0 0 0 -4 0"/><path d="M21 12c-2.4 4 -5.4 6 -9 6c-3.6 0 -6.6 -2 -9 -6c2.4 -4 5.4 -6 9 -6c3.6 0 6.6 2 9 6"/></symbol>
   <symbol id="i-send" viewBox="0 0 24 24"><path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/></symbol>
   <symbol id="i-telescope" viewBox="0 0 24 24"><path d="m10.1 9.9 8.9-8.9"/><path d="M2 12 9.5 4.5"/><path d="m11 10-9 11 9-2"/><circle cx="17" cy="7" r="3"/></symbol>
+
+  <symbol id="i-bold" viewBox="0 0 24 24"><path d="M7 5h6a3.5 3.5 0 0 1 0 7h-6l0 -7" />
+  <path d="M13 12h1a3.5 3.5 0 0 1 0 7h-7v-7" /></symbol>
+  <symbol id="i-italic" viewBox="0 0 24 24"><path d="M11 5l6 0" />
+  <path d="M7 19l6 0" />
+  <path d="M14 5l-4 14" /></symbol>
+  <symbol id="i-strikethrough" viewBox="0 0 24 24"><path d="M5 12l14 0" />
+  <path d="M16 6.5a4 2 0 0 0 -4 -1.5h-1a3.5 3.5 0 0 0 0 7h2a3.5 3.5 0 0 1 0 7h-1.5a4 2 0 0 1 -4 -1.5" /></symbol>
 </svg>
 
 <div class="app" id="app">
@@ -208,7 +216,7 @@ SOFTWARE.
                   <stop offset="0%" stop-color="#dddddd"/>
                   <stop offset="100%" stop-color="#4848f3"/>
                 </linearGradient>
-              </defs>
+</defs>
               <g id="links-group"></g>
             </svg>
             <div class="cards-layer" id="cards-layer"></div>
@@ -233,6 +241,7 @@ SOFTWARE.
               <button class="tool-btn" data-tool="chat" title="对话卡片 (C)"><svg><use href="#i-message"/></svg></button>
               <button class="tool-btn" data-tool="result" title="生成成果"><svg><use href="#i-egg-cracked"/></svg></button>
               <button class="tool-btn" data-tool="sticky" title="便签 (S)"><svg><use href="#i-sticky"/></svg></button>
+              <button class="tool-btn" data-tool="text" title="文字 (T)"><svg><use href="#i-type"/></svg></button>
               <button class="tool-btn" data-action="open-search" title="查找 IDEA"><svg><use href="#i-search"/></svg></button>
               <button class="tool-btn" data-action="toggle-more-tools" title="更多"><svg><use href="#i-more-v"/></svg></button>
             </div>
@@ -305,7 +314,512 @@ SOFTWARE.
 
 <script src="./mock.js?v=20261109b"></script>
 <script src="./api.js?v=20261109b"></script>
-<script src="./state.js?v=20261109b"></script>
-<script src="./app.js?v=20261118a"></script>
+<script id="whiteboard-objects">
+/* Whiteboard objects share the board coordinates and history, but never the
+   conversation card shell. Loaded before Store; DOM work starts after boot. */
+const WhiteboardObjects = (() => {
+  const isObject = c => !!c && ["note", "text", "image"].includes(c.type);
+  const clamp = (n, min, max, fallback) => Number.isFinite(Number(n)) ? Math.max(min, Math.min(max, Number(n))) : fallback;
+  const color = (v, fallback) => /^#[0-9a-f]{6}$/i.test(v || "") ? v : fallback;
+  function normalize(c) {
+    if (!isObject(c)) return c;
+    if (c.type !== "image" && typeof c.body !== "string") {
+      c.body = [c.title, c.desc].filter(Boolean).join("\n");
+    }
+    c.w = clamp(c.w, c.type === "image" ? 1 : 40, 8000, c.type === "note" ? 220 : 280);
+    c.h = clamp(c.h, c.type === "image" ? 1 : 24, 8000, c.type === "note" ? 220 : 40);
+    c.fontSize = clamp(c.fontSize, 8, 144, c.type === "note" ? 20 : 24);
+    c.color = color(c.color, "#252535");
+    c.background = color(c.background, "#fff2a8");
+    c.align = ["left", "center", "right"].includes(c.align) ? c.align : "left";
+    // Legacy notes retain their geometry until the first explicit resize.
+    if (c.type === "note" && c.noteSize != null) {
+      c.noteSize = clamp(c.noteSize, 40, 8000, 220);
+      c.noteLayout = c.noteLayout === 2 ? 2 : 1;
+      c.notePadding = clamp(c.notePadding, 1, 1000, 20);
+    }
+    return c;
+  }
+  let editing = null, composing = false, deferredRender = false, lastPointer = null, boardFocused = false;
+  let resizeGesture = null;
+  let workspaceVersion = 0, workspaceKey = "";
+  function trackWorkspace() {
+    const key = [S.activeProjectId,S.view,S.mode].join(":");
+    if (key !== workspaceKey) {cancelResize();workspaceKey=key;workspaceVersion++;}
+    return workspaceVersion;
+  }
+  const imagePattern = /^data:image\/(png|jpeg|webp|gif);base64,[a-z0-9+/=\s]+$/i;
+  const plainHTML = text => esc(text).replace(/\n/g, "<br>");
+  const typing = el => !!el?.closest?.('input,textarea,select,[contenteditable="true"]');
+  const activeBoard = () => S.view === "workspace" && S.mode !== "chat" &&
+    !document.querySelector('#modal-root.open,#search-overlay.open');
+
+  // Stored/pasted HTML is data, never trusted markup. Reconstruct only text
+  // formatting and explicitly allowed links; strip event handlers and CSS URLs.
+  function cleanHTML(html) {
+    const template = document.createElement("template");
+    template.innerHTML = html;
+    const allowed = new Set(["B","STRONG","I","EM","U","S","STRIKE","BR","DIV","P","UL","OL","LI","A","SPAN","FONT"]);
+    const visit = node => {
+      if (node.nodeType === 3) return esc(node.textContent);
+      if (node.nodeType !== 1 || ["SCRIPT","STYLE","IFRAME","OBJECT","SVG","MATH"].includes(node.tagName)) return "";
+      const children = [...node.childNodes].map(visit).join("");
+      if (!allowed.has(node.tagName)) return children;
+      const tag = node.tagName === "FONT" ? "span" : node.tagName.toLowerCase();
+      if (tag === "br") return "<br>";
+      let attrs = "";
+      if (tag === "a") {
+        const href = node.getAttribute("href") || "";
+        if (!/^(https?:\/\/|mailto:)/i.test(href)) return children;
+        attrs += ' href="' + esc(href) + '" target="_blank" rel="noopener noreferrer" title="Ctrl+点击打开链接"';
+      }
+      const styles = [];
+      const ink = node.getAttribute("color") || node.style.color;
+      if (/^(#[0-9a-f]{3,8}|rgba?\([\d\s.,%]+\))$/i.test(ink || "")) styles.push("color:" + ink);
+      if (["bold","700"].includes(node.style.fontWeight)) styles.push("font-weight:700");
+      if (node.style.fontStyle === "italic") styles.push("font-style:italic");
+      if (node.style.textDecoration.includes("line-through")) styles.push("text-decoration:line-through");
+      if (styles.length) attrs += ' style="' + esc(styles.join(";")) + '"';
+      return "<" + tag + attrs + ">" + children + "</" + tag + ">";
+    };
+    return [...template.content.childNodes].map(visit).join("");
+  }
+  function html(c) {
+    normalize(c);
+    const selected = S.selectedCardIds.includes(c.id);
+    const isImage = c.type === "image";
+    const body = isImage ? (imagePattern.test(c.src || "") ? '<img draggable="false" alt="' + esc(c.title || "图片") +
+      '" src="' + esc(c.src) + '">' : '<span class="wb-image-error">图片不可用</span>') :
+      '<div class="wb-content" role="textbox" aria-label="' + (c.type === "note" ? "便签内容" : "文字内容") +
+      '" aria-multiline="true" contenteditable="false" spellcheck="false" style="font-size:' + c.fontSize +
+      'px;color:' + c.color + ';text-align:' + c.align + ';font-weight:' + (c.bold ? 700 : 400) +
+      ';font-style:' + (c.italic ? "italic" : "normal") + ';text-decoration:' + (c.strike ? "line-through" : "none") +
+      '">' + (c.richHTML ? cleanHTML(c.richHTML) : plainHTML(c.body)) + '</div>';
+    const handles = (isImage ? ["nw","ne","sw","se"] : c.type === "text" ? ["w","e","se"] : ["nw","n","ne","w","e","sw","s","se"])
+      .map(dir => '<button type="button" class="wb-resize wb-' + dir + '" data-wb-resize="' + dir +
+        '" aria-label="' + (c.type === "note" && ["w","e"].includes(dir) ? "切换宽窄 " : "调整尺寸 ") + dir + '"></button>').join("");
+    const adjacent = c.type === "note" ? ["n","e","s","w"].map(dir =>
+      '<button type="button" class="wb-adjacent wb-' + dir + '" data-wb-adjacent="' + dir +
+      '" aria-label="新建相邻便签 ' + dir + '" title="新建相邻便签"></button>').join("") : "";
+    return '<div tabindex="0" class="card wb-object wb-' + c.type + ' type-' + c.type + (selected ? " selected" : "") +
+      '" data-auto-width="' + !!c.autoWidth + '" data-card-id="' + esc(c.id) + '" style="left:' + (Number(c.x) || 0) + 'px;top:' + (Number(c.y) || 0) +
+      'px;width:' + c.w + 'px;' + (isImage ? 'height:' + c.h : 'min-height:' + c.h) + 'px;' +
+      (c.type === "note" ? 'background:' + c.background + ';padding:' + (c.notePadding ?? 20) + 'px;' : '') + '">' + body + handles + adjacent + '</div>';
+  }
+  function create(type, point, opts = {}) {
+    if (!finishEdit()) return null;
+    const card = normalize({id: uid("o"), type, x: point.x, y: point.y,
+      title: type === "note" ? "便签" : "文字", body: "", autoWidth: type === "text",
+      ...(type === "note" ? {noteSize:220,noteLayout:1,notePadding:20} : {}), ...opts});
+    if (!Store.commitBoard(p => p.board.cards.push(card))) return null;
+    setCardSelection([card.id]); S.selectedMessageId = null;
+    setTool("select"); selectBoardComposerCard(); renderAll();
+    boardFocused = true;
+    if (type !== "image") requestAnimationFrame(() => beginEdit(card.id));
+    return card;
+  }
+  function beginEdit(id) {
+    const card = Store.card(id);
+    if (!isObject(card) || card.type === "image") return;
+    if (editing?.id === id) return;
+    if (!finishEdit()) return;
+    const el = getCardEl(id)?.querySelector(".wb-content");
+    if (!el) return;
+    setCardSelection([id]); S.selectedMessageId = null;
+    selectBoardComposerCard(); paintSelection();
+    editing = {id, projectId: S.activeProjectId, el};
+    el.contentEditable = "true";
+    el.closest(".wb-object").classList.add("wb-editing");
+    el.focus({preventScroll:true});
+    const range = document.createRange(); range.selectNodeContents(el); range.collapse(false);
+    const sel = window.getSelection(); sel.removeAllRanges(); sel.addRange(range);
+    boardFocused = true;
+  }
+  function finishEdit(refresh = true, force = false) {
+    if (!editing) return true;
+    if (composing && !force) {deferredRender=true;return false;}
+    const {id, projectId, el} = editing;
+    const p = S.projects.find(p => p.id === projectId);
+    const c = p?.board.cards.find(c => c.id === id);
+    if (!c) {editing = null; return true;}
+    const body = el.innerText.replace(/\r/g, "");
+    const richHTML = cleanHTML(el.innerHTML);
+    if (body !== c.body || richHTML !== (c.richHTML || plainHTML(c.body))) {
+      const height = c.type === "note" && c.noteSize != null ? c.noteSize :
+        Math.max(c.h, el.offsetHeight + (c.type === "note" ? 2*(c.notePadding ?? 20) : 0));
+      const width = c.autoWidth ? el.closest('.wb-object').offsetWidth : c.w;
+      const saved = Store.commitBoard(project => {
+        const target = project.board.cards.find(o => o.id === id);
+        Object.assign(target, {body, richHTML, h:height, w:width, title:body.split("\n")[0] || (c.type === "note" ? "便签" : "文字"),
+          desc:body.split("\n").slice(1).join("\n")});
+      }, projectId);
+      if (!saved) {
+        el.focus({preventScroll:true});
+        return false;
+      }
+    }
+    editing = null; composing = false; deferredRender = false;
+    el.contentEditable = "false"; el.closest(".wb-object")?.classList.remove("wb-editing");
+    if (refresh) { renderBoard(); getCardEl(id)?.focus({preventScroll:true}); }
+    return true;
+  }
+  function closeToolbarMenus() {
+    const bar=$('#object-toolbar');if(!bar)return;
+    bar.querySelectorAll('.wb-toolbar-menu').forEach(menu=>{if(menu.matches(':popover-open'))menu.hidePopover();menu.hidden=true;});
+    bar.querySelectorAll('[aria-expanded="true"]').forEach(button=>button.setAttribute('aria-expanded','false'));
+  }
+  function renderToolbar() {
+    const bar = document.querySelector("#object-toolbar");
+    if (!bar) return;
+    const c = S.selectedCardIds.length === 1 && !S.selectedMessageRefs?.length && Store.card(S.selectedCardIds[0]);
+    bar.hidden = !activeBoard() || !isObject(c) || S.tool !== "select";
+    if (bar.hidden) return;
+    const renderKey=JSON.stringify([c.id,c.type,c.background,c.fontSize,c.bold,c.italic,c.strike]);
+    if(bar.dataset.renderKey===renderKey){scheduleSelectionToolbar();return;}
+    const focusedField=bar.contains(document.activeElement)&&document.activeElement.dataset.objectField;
+    bar.dataset.renderKey=renderKey;
+    bar.dataset.objectId = c.id;
+    const button = (cmd,label,symbol,pressed=false,menu=false) => '<button type="button" data-object-command="' + cmd +
+      '" aria-label="' + label + '" title="' + label + '"' + (menu ? ' aria-expanded="false"' : ' aria-pressed="' + pressed + '"') + '>' + icon(symbol) + '</button>';
+    const sizes=[[16,"小号"],[24,"中号"],[32,"大号"],[48,"特大号"]];
+    if(!sizes.some(([n])=>n===c.fontSize))sizes.push([c.fontSize,"自定 "+Number(c.fontSize.toFixed(2))]);
+    const palette=[['#ffffff','白色'],['#f0f0f3','浅灰'],['#ffd6d6','浅红'],['#ffe2bd','浅橙'],['#fff2a8','浅黄'],
+      ['#d9f0ce','浅绿'],['#ccf1ee','浅青'],['#d7eaff','浅蓝'],['#e7dcff','浅紫'],['#f8dced','浅粉']];
+    const ai = (action,label,symbol)=>'<button type="button" data-action="'+action+'" aria-label="'+label+'" title="'+
+      (c.type==='image'?'当前不支持将白板图片发送给模型':label)+'"'+(c.type==='image'?' disabled':'')+'>'+icon(symbol)+'</button>';
+    bar.innerHTML = '<div class="wb-toolbar-main">' + (c.type === "image" ? '<span class="wb-toolbar-label">图片</span>' +
+      button("duplicate","复制图片","i-copy")+button("delete","删除图片","i-trash") :
+      (c.type === "note" ? '<button type="button" data-object-command="palette" aria-label="便签底色" title="便签底色" aria-expanded="false">'+
+        '<span class="wb-current-color" style="background:'+c.background+'"></span>'+icon("i-chevron-down")+'</button><span class="wb-toolbar-divider"></span>' : '') +
+      '<select data-object-field="fontSize" aria-label="字号">' + sizes.map(([n,label])=>
+        '<option value="'+n+'"'+(n===c.fontSize?' selected':'')+'>'+label+'</option>').join('')+'</select>'+
+      '<span class="wb-toolbar-divider"></span>'+button("bold","粗体","i-bold",!!c.bold)+button("italic","斜体","i-italic",!!c.italic)+
+      button("strike","删除线","i-strikethrough",!!c.strike)+
+      (c.type==='text'?button("more","更多文字格式","i-more",false,true):''))+
+      '<span class="wb-toolbar-divider"></span>'+ai("generate","生成成果","i-file-spark")+ai("chat-from-selection","新对话","i-message")+'</div>'+
+      (c.type==='note'?'<div class="wb-toolbar-menu wb-palette" popover="manual" data-object-menu="palette" role="group" aria-label="预设底色" hidden>'+palette.map(([value,label])=>
+        '<button type="button" data-object-color="'+value+'" aria-label="'+label+'" title="'+label+'" aria-pressed="'+(value===c.background.toLowerCase())+'" style="--swatch-color:'+value+'"></button>').join('')+'</div>':'')+
+      (c.type==='text'?'<div class="wb-toolbar-menu wb-more-format" popover="manual" data-object-menu="more" role="group" aria-label="更多文字格式" hidden>'+
+        ['bullet','number','link'].map((cmd,i)=>'<button type="button" data-object-command="'+cmd+'">'+['项目符号','编号列表','链接'][i]+'</button>').join('')+'</div>':'');
+    scheduleSelectionToolbar();
+    if(focusedField)bar.querySelector('[data-object-field="'+focusedField+'"]')?.focus({preventScroll:true});
+  }
+  function fieldChange(el) {
+    const id = S.selectedCardIds[0], field = el.dataset.objectField;
+    const value = el.value;
+    if (!finishEdit(false)) return;
+    const c = Store.card(id); if (!isObject(c)) return;
+    Store.commitBoard(p => {
+      const item = p.board.cards.find(o=>o.id===id);
+      if (field === "fontSize") item.fontSize = clamp(value,8,144,20);
+      else if (field === "align") item.align = ["left","center","right"].includes(value) ? value : "left";
+      else if (["background","color"].includes(field)) item[field] = color(value,item[field]);
+    });
+    renderBoard();
+  }
+  function command(cmd) {
+    const c = Store.card(S.selectedCardIds[0]); if (!isObject(c)) return;
+    if(cmd==='palette'||cmd==='more'){
+      const bar=$('#object-toolbar'),menu=bar.querySelector('[data-object-menu="'+cmd+'"]'),open=menu?.hidden;
+      closeToolbarMenus();
+      if(menu&&open){menu.hidden=false;menu.showPopover?.();bar.querySelector('[data-object-command="'+cmd+'"]').setAttribute('aria-expanded','true');}
+      scheduleSelectionToolbar();return;
+    }
+    if (cmd === "duplicate") { if(finishEdit(false)) duplicateCard(c.id); return; }
+    if (cmd === "delete") { if(finishEdit(false)) deleteSelected(); return; }
+    const selection = window.getSelection();
+    if (editing && ["bold","italic","strike"].includes(cmd) && editing.el.contains(selection.anchorNode)) {
+      document.execCommand(cmd === "strike" ? "strikeThrough" : cmd); return;
+    }
+    if (["bullet","number","link"].includes(cmd)) {
+      closeToolbarMenus();
+      if (!editing) beginEdit(c.id);
+      if (cmd === "link") {
+        const href = window.prompt("输入链接地址（https://、http:// 或 mailto:）");
+        if (!href) return;
+        if (!/^(https?:\/\/|mailto:)/i.test(href)) { toast("请输入有效的网页或邮件链接", "i-link"); return; }
+        document.execCommand("createLink",false,href);
+      } else document.execCommand(cmd === "bullet" ? "insertUnorderedList" : "insertOrderedList");
+      return;
+    }
+    if (!finishEdit(false)) return;
+    Store.commitBoard(p => { const item=p.board.cards.find(o=>o.id===c.id); item[cmd]=!item[cmd]; });
+    renderBoard(); getCardEl(c.id)?.focus({preventScroll:true});
+  }
+  function cancelResize() { resizeGesture?.cancel(); }
+  function resize(e, c, dir) {
+    e.preventDefault(); cancelResize(); if(!finishEdit(false))return;
+    c=Store.card(c.id);
+    const el=getCardEl(c.id), content=el.querySelector('.wb-content');
+    const projectId=S.activeProjectId, mode=S.mode, view=S.view, scale=Store.project().board.view?.scale || 1;
+    const start={x:c.x,y:c.y,w:el.offsetWidth,h:c.h,actualH:el.offsetHeight,fontSize:c.fontSize};
+    const originalStyle=el.style.cssText, originalContentStyle=content?.style.cssText, savedAuto=el.dataset.autoWidth;
+    const sx=e.clientX, sy=e.clientY, note=c.type==='note', image=c.type==='image';
+    const base=note ? (c.noteSize ?? c.h) : null, padding=c.notePadding ?? 20;
+    let layout=note ? (c.noteSize != null ? c.noteLayout : (c.w/c.h>=1.5 ? 2 : 1)) : 1;
+    let next=null, ended=false;
+    const valid=()=>S.activeProjectId===projectId&&S.mode===mode&&S.view===view&&Store.card(c.id)===c&&el.isConnected;
+    const restore=()=>{el.style.cssText=originalStyle;el.dataset.autoWidth=savedAuto;if(content)content.style.cssText=originalContentStyle;};
+    const cleanup=()=>{
+      document.removeEventListener('pointermove',move);document.removeEventListener('pointerup',up);
+      document.removeEventListener('pointercancel',cancel);window.removeEventListener('blur',cancel);
+      $('#board-canvas').removeEventListener('lostpointercapture',lost);
+      document.removeEventListener('keydown',key,true);resizeGesture=null;
+      delete el.dataset.resizing;
+      try { if($('#board-canvas').hasPointerCapture(e.pointerId))$('#board-canvas').releasePointerCapture(e.pointerId); } catch {}
+    };
+    const finish=commit=>{
+      if(ended)return;ended=true;const canCommit=commit&&valid();cleanup();restore();
+      if(canCommit&&next&&Object.keys(next).some(k=>Math.abs(Number(next[k])-Number(c[k]))>0.001 || next[k]!==c[k])) {
+        Store.commitBoard(p=>{const item=p.board.cards.find(o=>o.id===c.id);if(item)Object.assign(item,next);},projectId);
+      }
+      // No nested render: workspace changes already own their subsequent render.
+      if(canCommit)renderBoard();else {scheduleSelectionToolbar();updateLinks();updateMinimap();}
+    };
+    const cancel=()=>finish(false), lost=ev=>{if(ev.pointerId===e.pointerId)cancel();};
+    const key=ev=>{
+      if(ev.key==='Escape'){ev.preventDefault();ev.stopImmediatePropagation();cancel();}
+      else if((ev.ctrlKey||ev.metaKey)&&['z','y'].includes(ev.key.toLowerCase()))cancel();
+    };
+    const move=ev=>{
+      if(ended||ev.pointerId!==e.pointerId)return;
+      if(!valid()){cancel();return;}
+      const dx=(ev.clientX-sx)/scale,dy=(ev.clientY-sy)/scale;
+      if(!next&&Math.abs(dx)+Math.abs(dy)<.01)return;
+      const dw=dir.includes('w')?-dx:dir.includes('e')?dx:0;
+      const dh=dir.includes('n')?-dy:dir.includes('s')?dy:0;
+      if(note&&['w','e'].includes(dir)) {
+        const candidate=start.w+dw;
+        if(candidate>1.55*base)layout=2;else if(candidate<1.45*base)layout=1;
+        // A note at the maximum size must not produce a width beyond the limit.
+        if(layout*base>8000)layout=1;
+        next={w:layout*base,h:base,noteSize:base,noteLayout:layout,notePadding:padding,fontSize:start.fontSize,autoWidth:false};
+      } else if(!note&&!image&&['w','e'].includes(dir)) {
+        next={w:clamp(start.w+dw,60,8000,start.w),h:start.h,autoWidth:false};
+      } else {
+        const fx=dw/start.w,fy=dh/start.actualH;
+        let factor=1+(Math.abs(fx)>=Math.abs(fy)?fx:fy);
+        const w0=note?layout*base:start.w,h0=note?base:start.h;
+        const min=image ? .05 : Math.max(8/start.fontSize,(note?80:c.autoWidth?0:60)/w0,(note?80:24)/h0);
+        const max=Math.min(8000/Math.max(w0,h0),image?Infinity:144/start.fontSize,note?1000/padding:Infinity);
+        factor=Math.max(Math.min(min,max),Math.min(max,factor));
+        next={w:w0*factor,h:h0*factor};
+        if(!image)next.fontSize=start.fontSize*factor;
+        if(note)Object.assign(next,{noteSize:base*factor,noteLayout:layout,notePadding:padding*factor,autoWidth:false});
+        else next.autoWidth=image?false:!!c.autoWidth;
+      }
+      Object.assign(el.style,{width:next.w+'px',minHeight:next.h+'px'});
+      if(image)el.style.height=next.h+'px';
+      if(note)el.style.padding=next.notePadding+'px';
+      if(content&&next.fontSize!=null)content.style.fontSize=next.fontSize+'px';
+      if(!image&&['w','e'].includes(dir))el.dataset.autoWidth='false';
+      const actualW=el.offsetWidth,actualH=el.offsetHeight;
+      next.x=dir.includes('w')?start.x+start.w-actualW:note&&['n','s'].includes(dir)?start.x+(start.w-actualW)/2:start.x;
+      next.y=dir.includes('n')?start.y+start.actualH-actualH:start.y;
+      Object.assign(el.style,{left:next.x+'px',top:next.y+'px'});
+      updateLinks();updateMinimap();scheduleSelectionToolbar();
+    };
+    const up=ev=>{if(ev.pointerId===e.pointerId){move(ev);finish(true);}};
+    // Pointer capture is deliberately on the persistent canvas rather than a handle.
+    const canvas=$('#board-canvas');try{canvas.setPointerCapture(e.pointerId);}catch{}
+    canvas.addEventListener('lostpointercapture',lost);
+    resizeGesture={cancel:()=>cancel()};el.dataset.resizing='true';
+    document.addEventListener('pointermove',move);document.addEventListener('pointerup',up);
+    document.addEventListener('pointercancel',cancel);window.addEventListener('blur',cancel);
+    document.addEventListener('keydown',key,true);
+  }
+  function pointerDown(e) {
+    if (e.button !== 0 || S.tool === "hand") return false;
+    const object = e.target.closest(".wb-object");
+    if (e.target.closest('[contenteditable="true"]')) return true;
+    if (object) {
+      const c=Store.card(object.dataset.cardId);
+      const handle=e.target.closest("[data-wb-resize]");
+      if(handle) { resize(e,c,handle.dataset.wbResize); return true; }
+      const adjacent=e.target.closest("[data-wb-adjacent]");
+      if(adjacent) {
+        e.preventDefault(); const dir=adjacent.dataset.wbAdjacent;
+        const height=c.noteSize ?? c.h, pad=c.notePadding ?? 20;
+        const emptyHeight=Math.max(height,2*pad+c.fontSize*1.45);
+        create("note",{x:c.x+(dir==="e"?c.w+24:dir==="w"?-c.w-24:0),y:c.y+(dir==="s"?object.offsetHeight+24:dir==="n"?-emptyHeight-24:0)},
+          {w:c.w,h:height,noteSize:c.noteSize??c.h,noteLayout:c.noteSize!=null?c.noteLayout:(c.w/c.h>=1.5?2:1),notePadding:pad,
+            background:c.background,color:c.color,fontSize:c.fontSize,align:c.align,bold:c.bold,italic:c.italic});
+        return true;
+      }
+    }
+    if (S.tool === "text" && !object && !e.target.closest(".card,.board-message,[data-action]")) {
+      e.preventDefault(); const start=toWorld(e.clientX,e.clientY), sx=e.clientX, sy=e.clientY;
+      const projectId=S.activeProjectId;
+      const up = ev => {
+        document.removeEventListener("pointerup",up); document.removeEventListener("pointercancel",cancel);
+        if(S.activeProjectId!==projectId) return;
+        const end=toWorld(ev.clientX,ev.clientY), dragged=Math.hypot(ev.clientX-sx,ev.clientY-sy)>5;
+        create("text",{x:Math.min(start.x,end.x),y:Math.min(start.y,end.y)},dragged?{w:Math.max(60,Math.abs(end.x-start.x)),autoWidth:false}:{});
+      };
+      const cancel=()=>{document.removeEventListener("pointerup",up);document.removeEventListener("pointercancel",cancel);};
+      document.addEventListener("pointerup",up); document.addEventListener("pointercancel",cancel); return true;
+    }
+    return false;
+  }
+  async function importImages(files, target) {
+    if (!files.length) return false;
+    if(!finishEdit())return false;
+    const version=trackWorkspace();
+    try {
+      const images=await Promise.all(files.map(file=>new Promise((resolve,reject)=>{
+        if (!/^image\/(png|jpeg|webp|gif)$/i.test(file.type)) {reject(new Error("图片格式不支持，请使用 PNG、JPEG、WebP 或 GIF"));return;}
+        const reader=new FileReader();
+        reader.onerror=()=>reject(new Error("图片读取失败，请重试"));
+        reader.onload=()=>{
+          const img=new Image();
+          img.onload=()=>resolve({src:reader.result,name:file.name,w:img.naturalWidth,h:img.naturalHeight});
+          img.onerror=()=>reject(new Error("图片无法解码，本次导入已取消"));
+          img.src=reader.result;
+        };
+        reader.readAsDataURL(file);
+      })));
+      if(trackWorkspace()!==version || S.activeProjectId!==target.projectId || !activeBoard()) {toast("已切换工作区，图片导入已取消","i-x");return false;}
+      const area=$("#board-canvas").getBoundingClientRect(), scale=Store.project().board.view?.scale||1;
+      const cards=images.map((im,i)=>{
+        const factor=Math.min(1,480/im.w,480/im.h,area.width*.6/(scale*im.w),area.height*.6/(scale*im.h));
+        return normalize({id:uid("im"),type:"image",title:im.name||"图片",src:im.src,w:im.w*factor,h:im.h*factor,x:target.x+i*28,y:target.y+i*28});
+      });
+      if(!Store.commitBoard(p=>p.board.cards.push(...cards))) {toast("本地空间不足，图片未导入；原存档已保留","i-x");return false;}
+      setCardSelection(cards.map(c=>c.id)); S.selectedMessageId=null;
+      selectBoardComposerCard(); renderAll(); boardFocused=true;
+      toast("已导入 "+cards.length+" 张图片","i-check"); return true;
+    } catch(error) {toast(error.message||"图片导入失败","i-x");return false;}
+  }
+  function clipboardTarget() {
+    const area=$("#board-canvas").getBoundingClientRect();
+    const point=lastPointer && lastPointer.x>=area.left && lastPointer.x<=area.right && lastPointer.y>=area.top && lastPointer.y<=area.bottom ? lastPointer :
+      {x:area.left+area.width/2,y:area.top+area.height/2};
+    return {...toWorld(point.x,point.y),projectId:S.activeProjectId};
+  }
+  function modelCards(cards) {
+    const readable=cards.filter(c=>c.type!=="image");
+    if(readable.length!==cards.length) {
+      if(!readable.length) {toast("当前不支持将白板图片发送给模型","i-x");return [];}
+      if(!window.confirm("当前不支持将白板图片发送给模型。是否仅使用其余文字与对话内容继续？")) return [];
+    }
+    return readable.map(c=>isObject(c)?{...c,title:(c.body||"").split("\n")[0]||c.title,desc:(c.body||"").split("\n").slice(1).join("\n")}:c);
+  }
+  function init() {
+    const bar=document.createElement("div"); bar.id="object-toolbar";bar.className="object-toolbar";bar.hidden=true;
+    bar.setAttribute("role","toolbar");bar.setAttribute("aria-label","白板对象属性");$("#board-pane").appendChild(bar);
+    bar.addEventListener("pointerdown",e=>{if(e.target.closest("button"))e.preventDefault();});
+    bar.addEventListener("click",e=>{
+      const color=e.target.closest('[data-object-color]');
+      if(color){e.stopPropagation();fieldChange({dataset:{objectField:'background'},value:color.dataset.objectColor});return;}
+      const button=e.target.closest("[data-object-command]");if(button){e.stopPropagation();command(button.dataset.objectCommand);}
+    });
+    bar.addEventListener("input",e=>{if(e.target.matches('input[type="color"]'))fieldChange(e.target);});
+    bar.addEventListener("change",e=>{if(e.target.matches("select"))fieldChange(e.target);});
+    document.addEventListener("pointerdown",e=>{
+      if(!e.target.closest('#object-toolbar'))closeToolbarMenus();
+      if(editing && !e.target.closest('.wb-content,#object-toolbar') && !finishEdit(false)) {
+        e.preventDefault();e.stopImmediatePropagation();return;
+      }
+      boardFocused=!!e.target.closest("#board-pane");
+    },true);
+    document.addEventListener("focusout",e=>{
+      if(editing && e.target===editing.el) setTimeout(()=>{
+        if(editing && !document.activeElement.closest('.wb-content,#object-toolbar'))finishEdit();
+      },0);
+    });
+    document.addEventListener("compositionstart",()=>{composing=true;},true);
+    document.addEventListener("compositionend",()=>{
+      composing=false;
+      if(deferredRender){
+        deferredRender=false;
+        requestAnimationFrame(()=>{if(composing)deferredRender=true;else renderAll();});
+      }
+    },true);
+    document.addEventListener("input",e=>{
+      if(editing && e.target===editing.el){
+        const label=$("#save-text");if(label)label.textContent="正在编辑…";
+        updateLinks();updateMinimap();
+      }
+    });
+    document.addEventListener("keydown",e=>{
+      if(!activeBoard()) return;
+      if(composing||e.isComposing||e.keyCode===229){if(editing)e.stopImmediatePropagation();return;}
+      if(e.key==='Escape'&&$('#object-toolbar .wb-toolbar-menu:not([hidden])')){
+        e.preventDefault();e.stopImmediatePropagation();closeToolbarMenus();return;
+      }
+      if(editing && e.key==="Escape") {e.preventDefault();e.stopImmediatePropagation();finishEdit();return;}
+      if(editing && (e.ctrlKey||e.metaKey) && ["b","i"].includes(e.key.toLowerCase())) {
+        e.preventDefault();e.stopImmediatePropagation();command(e.key.toLowerCase()==="b"?"bold":"italic");return;
+      }
+      if(typing(e.target))return;
+      const nativeSelection=window.getSelection();
+      const externalText=!!nativeSelection&&!nativeSelection.isCollapsed&&!$('#board-pane').contains(nativeSelection.anchorNode);
+      if(boardFocused&&!externalText&&(e.ctrlKey||e.metaKey)&&["c","x"].includes(e.key.toLowerCase())&&S.selectedMessageRefs?.length){
+        e.preventDefault();e.stopImmediatePropagation();guardMessageObjectAction();return;
+      }
+      const c=Store.card(S.selectedCardIds[0]);
+      if(boardFocused&&e.key==="Enter"&&!e.target.closest('button,a,[role="button"]')&&
+          S.selectedCardIds.length===1&&isObject(c)&&c.type!=="image") {
+        e.preventDefault();e.stopImmediatePropagation();beginEdit(c.id);
+      }
+      if(boardFocused&&!externalText&&(e.ctrlKey||e.metaKey)&&["c","v","x"].includes(e.key.toLowerCase()))e.stopImmediatePropagation();
+    },true);
+    document.addEventListener("copy",e=>{
+      if(!activeBoard()||typing(e.target)||!boardFocused)return;
+      const textSelection=window.getSelection();
+      if(textSelection&&!textSelection.isCollapsed&&!$('#board-pane').contains(textSelection.anchorNode))return;
+      if(S.selectedMessageRefs?.length){e.preventDefault();guardMessageObjectAction();return;}
+      const cards=Store.selectedCards(); if(!cards.length||!cards.every(isObject))return;
+      const data=JSON.stringify({version:1,cards});
+      e.preventDefault();e.clipboardData.setData("application/x-eggist-objects",data);
+      e.clipboardData.setData("text/plain","Eggist-whiteboard-v1:"+data);
+    });
+    document.addEventListener("paste",e=>{
+      if(editing&&editing.el.contains(e.target)) {
+        e.preventDefault(); const rich=e.clipboardData.getData("text/html");
+        document.execCommand(rich?"insertHTML":"insertText",false,rich?cleanHTML(rich):e.clipboardData.getData("text/plain"));return;
+      }
+      if(!activeBoard()||typing(e.target)||!boardFocused)return;
+      const data=e.clipboardData.getData("application/x-eggist-objects") ||
+        (e.clipboardData.getData("text/plain").startsWith("Eggist-whiteboard-v1:")?e.clipboardData.getData("text/plain").slice(21):"");
+      if(data) {
+        e.preventDefault();
+        try {
+          const payload=JSON.parse(data), cards=payload.cards;
+          if(payload.version!==1||!Array.isArray(cards)||!cards.length||cards.length>500||!cards.every(isObject))return;
+          const copies=cards.map(c=>normalize({...c,id:uid("o"),x:(Number(c.x)||0)+34,y:(Number(c.y)||0)+34}));
+          if(!Store.commitBoard(p=>p.board.cards.push(...copies)))return;
+          setCardSelection(copies.map(c=>c.id));S.selectedMessageId=null;selectBoardComposerCard();renderAll();
+        } catch {toast("剪贴板对象无法读取","i-copy");}
+        return;
+      }
+      const files=[...e.clipboardData.items].filter(i=>i.kind==="file").map(i=>i.getAsFile()).filter(Boolean);
+      if(files.length){e.preventDefault();importImages(files,clipboardTarget());}
+    });
+    const canvas=$("#board-canvas");
+    canvas.addEventListener("click",e=>{
+      if(e.target.closest('.wb-content a') && (editing || !(e.ctrlKey||e.metaKey))) e.preventDefault();
+    });
+    canvas.addEventListener("pointermove",e=>{lastPointer={x:e.clientX,y:e.clientY};});
+    canvas.addEventListener("dragover",e=>{if(e.dataTransfer.types.includes("Files")){e.preventDefault();e.dataTransfer.dropEffect="copy";}});
+    canvas.addEventListener("drop",e=>{
+      if(!e.dataTransfer.files.length)return;
+      e.preventDefault();boardFocused=true;importImages([...e.dataTransfer.files],{...toWorld(e.clientX,e.clientY),projectId:S.activeProjectId});
+    });
+    window.addEventListener("beforeunload",()=>finishEdit(false,true));
+    window.addEventListener("pagehide",()=>finishEdit(false,true));
+    document.addEventListener("visibilitychange",()=>{if(document.hidden)finishEdit(false,true);});
+    window.addEventListener("resize",renderToolbar);
+    window.__onSaveFailed=()=>{
+      const text=$("#save-text");if(text)text.textContent="未保存：本地空间不足";
+      toast("本地保存失败，请释放存储空间；原存档仍可恢复","i-x");
+    };
+  }
+  return {isObject,normalize,html,create,beginEdit,finishEdit,renderToolbar,pointerDown,importImages,modelCards,init,cleanHTML,trackWorkspace,cancelResize};
+})();
+
+</script>
+<script src="./state.js?v=20261128a"></script>
+<script src="./app.js?v=20261129a"></script>
 </body>
 </html>
