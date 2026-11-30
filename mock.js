@@ -21,15 +21,6 @@ const DB = {
     { id: "qwen3-max", name: "Qwen3 Max", short: "Qwen3", provider: "QW", color: "#6B4DE6", note: "中文语料" }
   ],
 
-  /* 智能体（Agent） */
-  agents: [
-    { id: "explorer", name: "项目开罐器", icon: "i-lightbulb", color: "#7A5AE0", note: "把模糊想法拆成可调研的问题" },
-    { id: "researcher", name: "调研员", icon: "i-compass", color: "#3D6BDA", note: "联网检索并整理资料" },
-    { id: "critic", name: "批判者", icon: "i-eye", color: "#D2543C", note: "从反方视角挑刺，验证结论" },
-    { id: "analyst", name: "商业分析师", icon: "i-chart", color: "#2D9B6C", note: "市场、竞品与盈利测算" },
-    { id: "writer", name: "写作者", icon: "i-edit", color: "#8B6B2E", note: "把过程整理成可交付成果" }
-  ],
-
   skills: [
     { id: "web", name: "联网搜索", icon: "i-globe" },
     { id: "deep", name: "深度调研", icon: "i-compass" },
@@ -40,7 +31,7 @@ const DB = {
 
   quickPrompts: [
     { icon: "i-map", title: "规划一张调研地图", sub: "从一个问题出发，铺开分支" },
-    { icon: "i-layers", title: "比较两个设计方案", sub: "让多个 Agent 互相挑刺" },
+    { icon: "i-layers", title: "比较两个设计方案", sub: "交叉验证不同方案" },
     { icon: "i-folder", title: "整理你的研究资料", sub: "归档为可导出的成果" },
     { icon: "i-sparkles", title: "随机打开一个想法", sub: "从旧对话里找回灵感" }
   ],
@@ -70,17 +61,17 @@ const DB = {
       { day: "11/08", label: "今天", rounds: 18, results: 3, tokens: 128400 }
     ],
     activities: [
-      { icon: "i-sparkles", tone: "violet", title: "「项目开罐器」拆解了 3 条研究主线", sub: "地图类调研 · 研究问题拆解", time: "刚刚" },
+      { icon: "i-sparkles", tone: "violet", title: "AI 拆解了 3 条研究主线", sub: "地图类调研 · 研究问题拆解", time: "刚刚" },
       { icon: "i-file", tone: "green", title: "生成了成果《福建土楼：土地制度与聚落形态》", sub: "调研文档 · 4,280 字", time: "12 分钟前" },
       { icon: "i-globe", tone: "blue", title: "联网检索命中 6 个来源，读取 4 篇", sub: "关键词：土楼 土地制度 宗族", time: "26 分钟前" },
       { icon: "i-branch", tone: "violet", title: "从「土地制度与聚落形态」创建了分支", sub: "地图类调研 · 白板", time: "48 分钟前" },
-      { icon: "i-check", tone: "green", title: "「批判者」完成了一次反方验证", sub: "竞品结论可信度 · 中高", time: "1 小时前" }
+      { icon: "i-check", tone: "green", title: "AI 完成了一次反方验证", sub: "竞品结论可信度 · 中高", time: "1 小时前" }
     ]
   },
 
   notifications: [
     { id: "n1", icon: "i-check", title: "调研任务完成", desc: "「竞品扫描」已生成成果，可在成果库查看。", time: "刚刚", unread: true },
-    { id: "n2", icon: "i-sparkles", title: "批判者 Agent 有新回复", desc: "对「先有蛋」的价值主张提出了 3 点质疑。", time: "8 分钟前", unread: true },
+    { id: "n2", icon: "i-sparkles", title: "对比分析有新回复", desc: "对「先有蛋」的价值主张提出了 3 点质疑。", time: "8 分钟前", unread: true },
     { id: "n3", icon: "i-lock", title: "本地快照已保存", desc: "全部对话与白板数据保存在本机，未上传云端。", time: "20 分钟前", unread: false },
     { id: "n4", icon: "i-globe", title: "网页读取完成", desc: "AI 已完成 4 个网页的实时读取。", time: "26 分钟前", unread: false }
   ],
@@ -88,7 +79,7 @@ const DB = {
   updates: [
     { version: "v0.9.4", date: "2026-11-06", title: "白板分支与成果文件夹", desc: "支持从任意节点创建分支，成果自动归档为文件夹。" },
     { version: "v0.9.2", date: "2026-10-28", title: "本地优先存储", desc: "对话、白板与成果全部写入本机，支持导出快照。" },
-    { version: "v0.9.0", date: "2026-10-15", title: "多 Agent 协作", desc: "可同时调用多个模型与智能体，对比同一问题的不同答案。" }
+    { version: "v0.9.0", date: "2026-10-15", title: "多模型对比", desc: "使用不同模型验证同一问题，保留各自的思考路径。" }
   ],
 
   projects: [
@@ -144,9 +135,9 @@ const DB = {
       ]
     },
     {
-      id: "c2", type: "agent", x: 300, y: 118, w: 252, expand: 1, selected: true,
-      agent: "explorer",
-      kicker: "项目开罐器",
+      id: "c2", type: "chat", x: 300, y: 118, w: 252, expand: 1, selected: true,
+
+      kicker: "对话",
       title: "研究问题拆解",
       desc: "从土地制度、聚落形态与地方记忆三个维度展开，梳理典型聚落及其对现阶段设定的影响。",
       tags: [{ text: "进行中", tone: "live" }],
@@ -193,9 +184,9 @@ const DB = {
       ]
     },
     {
-      id: "c4", type: "agent", x: 912, y: 88, w: 250, expand: 0,
-      agent: "explorer",
-      kicker: "项目开罐器",
+      id: "c4", type: "chat", x: 912, y: 88, w: 250, expand: 0,
+
+      kicker: "对话",
       title: "研究问题拆解",
       desc: "用户想了解闽西客家土楼的土地制度演变，典型聚落及其对当代乡村社区发展的影响。",
       tags: [{ text: "DeepSeek V4", tone: "blue" }, { text: "已归档", tone: "" }],
@@ -392,8 +383,8 @@ AI 对话 + 无限白板 + 本地存储。
   const p2 = DB.projects[1];
   p2.board.cards = [
     {
-      id: "b1", type: "agent", x: 120, y: 140, w: 252, expand: 0, agent: "critic",
-      kicker: "批判者", title: "这个玩法会不会太快腻？",
+      id: "b1", type: "chat", x: 120, y: 140, w: 252, expand: 0,
+      kicker: "对话", title: "这个玩法会不会太快腻？",
       desc: "从留存视角挑战「AI 唠嗑平台」的核心假设，并给出三个可测试的反例。",
       tags: [{ text: "进行中", tone: "live" }], meta: { rounds: 3, branches: 1 }, model: "gpt-5",
       messages: [

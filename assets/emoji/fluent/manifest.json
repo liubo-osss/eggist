@@ -1,0 +1,645 @@
+{
+  "source": "https://github.com/microsoft/fluentui-emoji",
+  "commit": "1ffb34c752ecf5d402f04cfb4b392c77f57c54bc",
+  "style": "Flat",
+  "common": [
+    "thumbs-up",
+    "red-heart",
+    "thinking-face",
+    "light-bulb",
+    "fire",
+    "bullseye"
+  ],
+  "emoji": [
+    {
+      "id": "thumbs-up",
+      "name": "Thumbs up",
+      "file": "thumbs-up.svg",
+      "source": "assets/Thumbs up/Default/Flat/thumbs_up_flat_default.svg",
+      "sha256": "2fdd1e26258c7edcf8d9204a9e8c288030244d0c8f049c6f28441ec74fe1e2b8"
+    },
+    {
+      "id": "red-heart",
+      "name": "Red heart",
+      "file": "red-heart.svg",
+      "source": "assets/Red heart/Flat/red_heart_flat.svg",
+      "sha256": "61846b9c946736481d65dbf244fe53792d06d50405c2d5f3e40a0a06cbfe5317"
+    },
+    {
+      "id": "thinking-face",
+      "name": "Thinking face",
+      "file": "thinking-face.svg",
+      "source": "assets/Thinking face/Flat/thinking_face_flat.svg",
+      "sha256": "3026c4db7c56c913318d0526e774cd4f7feb5733f7fe9a2d3d5edc84d00bbe2d"
+    },
+    {
+      "id": "light-bulb",
+      "name": "Light bulb",
+      "file": "light-bulb.svg",
+      "source": "assets/Light bulb/Flat/light_bulb_flat.svg",
+      "sha256": "3e746a9b94051287b263e518e1f156cbfbffb45b5e0a6db6570b99d4c8c56484"
+    },
+    {
+      "id": "fire",
+      "name": "Fire",
+      "file": "fire.svg",
+      "source": "assets/Fire/Flat/fire_flat.svg",
+      "sha256": "00184d516421223782fc5efd67af64641ee8044af9613a3674ce5899cd38583d"
+    },
+    {
+      "id": "bullseye",
+      "name": "Bullseye",
+      "file": "bullseye.svg",
+      "source": "assets/Bullseye/Flat/bullseye_flat.svg",
+      "sha256": "900e8499bc4fb16ecd606d60f6cee4907aeccc0503d2679c5d22735a351b0d4e"
+    },
+    {
+      "id": "hugging-face",
+      "name": "Hugging face",
+      "file": "hugging-face.svg",
+      "source": "assets/Hugging face/Flat/hugging_face_flat.svg",
+      "sha256": "6f07a3521ca0634f6c1d38bf6fc3919fd42dd6c16670d9e18815a70807925ed6"
+    },
+    {
+      "id": "grinning-face",
+      "name": "Grinning face",
+      "file": "grinning-face.svg",
+      "source": "assets/Grinning face/Flat/grinning_face_flat.svg",
+      "sha256": "d2324f21bcb2c6925bcc944e69d903b462d90278016a42a129716008906032b5"
+    },
+    {
+      "id": "beaming-face-with-smiling-eyes",
+      "name": "Beaming face with smiling eyes",
+      "file": "beaming-face-with-smiling-eyes.svg",
+      "source": "assets/Beaming face with smiling eyes/Flat/beaming_face_with_smiling_eyes_flat.svg",
+      "sha256": "1cbe6ae8d08d6a0398f6595e7cef5133f389d1c9f2fc679e31f82b0139342b95"
+    },
+    {
+      "id": "face-with-tears-of-joy",
+      "name": "Face with tears of joy",
+      "file": "face-with-tears-of-joy.svg",
+      "source": "assets/Face with tears of joy/Flat/face_with_tears_of_joy_flat.svg",
+      "sha256": "70b274401b327c246129741c9ea009b79a57aac974ffd5a3c3dcee6daa7e31ed"
+    },
+    {
+      "id": "rolling-on-the-floor-laughing",
+      "name": "Rolling on the floor laughing",
+      "file": "rolling-on-the-floor-laughing.svg",
+      "source": "assets/Rolling on the floor laughing/Flat/rolling_on_the_floor_laughing_flat.svg",
+      "sha256": "ad00326cb8eebd4502a40916656c128054fa0c595d35b350e244791f5885918b"
+    },
+    {
+      "id": "smiling-face-with-smiling-eyes",
+      "name": "Smiling face with smiling eyes",
+      "file": "smiling-face-with-smiling-eyes.svg",
+      "source": "assets/Smiling face with smiling eyes/Flat/smiling_face_with_smiling_eyes_flat.svg",
+      "sha256": "4a429b15f9aa2831f2fe786923751b6d59b099fabff39a4e41003267629cda25"
+    },
+    {
+      "id": "smiling-face-with-hearts",
+      "name": "Smiling face with hearts",
+      "file": "smiling-face-with-hearts.svg",
+      "source": "assets/Smiling face with hearts/Flat/smiling_face_with_hearts_flat.svg",
+      "sha256": "a03eb36c8857b6641c40048190d46f123d66539b0b6641fb012dcc8b7b9c89bf"
+    },
+    {
+      "id": "smiling-face-with-heart-eyes",
+      "name": "Smiling face with heart-eyes",
+      "file": "smiling-face-with-heart-eyes.svg",
+      "source": "assets/Smiling face with heart-eyes/Flat/smiling_face_with_heart-eyes_flat.svg",
+      "sha256": "378f8488b83385f293743eaec09bca85e02e841e2277ef73035e75f2ce2242ea"
+    },
+    {
+      "id": "star-struck",
+      "name": "Star-struck",
+      "file": "star-struck.svg",
+      "source": "assets/Star-struck/Flat/star-struck_flat.svg",
+      "sha256": "c2207e61f41de47854eb31137d7297a6c1a5a72ca6249745a6b186107bf00958"
+    },
+    {
+      "id": "face-blowing-a-kiss",
+      "name": "Face blowing a kiss",
+      "file": "face-blowing-a-kiss.svg",
+      "source": "assets/Face blowing a kiss/Flat/face_blowing_a_kiss_flat.svg",
+      "sha256": "40840ebc5aaaaf9c6068b8225c64edf5f9ca4e550f58941cbfe2fb4eb4498783"
+    },
+    {
+      "id": "winking-face",
+      "name": "Winking face",
+      "file": "winking-face.svg",
+      "source": "assets/Winking face/Flat/winking_face_flat.svg",
+      "sha256": "ca6b6ec5236b7173ed18b44fc77acc94213f89381e93161fc1754fed24d22e76"
+    },
+    {
+      "id": "face-savoring-food",
+      "name": "Face savoring food",
+      "file": "face-savoring-food.svg",
+      "source": "assets/Face savoring food/Flat/face_savoring_food_flat.svg",
+      "sha256": "4864ef8bae43e1944befb5deffede03c058bc46ec5086c07fb440567b3f8b26a"
+    },
+    {
+      "id": "face-with-tongue",
+      "name": "Face with tongue",
+      "file": "face-with-tongue.svg",
+      "source": "assets/Face with tongue/Flat/face_with_tongue_flat.svg",
+      "sha256": "e86ff32cf5fff3c714af49afeed27d9519635159490b90a0d6c3785be49a21e1"
+    },
+    {
+      "id": "zany-face",
+      "name": "Zany face",
+      "file": "zany-face.svg",
+      "source": "assets/Zany face/Flat/zany_face_flat.svg",
+      "sha256": "d09a561c2258f59c6758858f6137ec6dd35571100f5016d4d988217ec15925ca"
+    },
+    {
+      "id": "face-with-hand-over-mouth",
+      "name": "Face with hand over mouth",
+      "file": "face-with-hand-over-mouth.svg",
+      "source": "assets/Face with hand over mouth/Flat/face_with_hand_over_mouth_flat.svg",
+      "sha256": "ab6a4c87b6aeabc840b15c8dbad3924567961405c36b91a46fb78bd1b6b43f2c"
+    },
+    {
+      "id": "face-with-open-eyes-and-hand-over-mouth",
+      "name": "Face with open eyes and hand over mouth",
+      "file": "face-with-open-eyes-and-hand-over-mouth.svg",
+      "source": "assets/Face with open eyes and hand over mouth/Flat/face_with_open_eyes_and_hand_over_mouth_flat.svg",
+      "sha256": "866580ec00d7a452ed2a3a9bb2975d8151ee84716313809ecbb75a6bbe8b9563"
+    },
+    {
+      "id": "face-with-peeking-eye",
+      "name": "Face with peeking eye",
+      "file": "face-with-peeking-eye.svg",
+      "source": "assets/Face with peeking eye/Flat/face_with_peeking_eye_flat.svg",
+      "sha256": "486fb99489f769d6d50c2d0d6f0fbb30ca4878b2d3de1342f0eba57244031f12"
+    },
+    {
+      "id": "face-with-raised-eyebrow",
+      "name": "Face with raised eyebrow",
+      "file": "face-with-raised-eyebrow.svg",
+      "source": "assets/Face with raised eyebrow/Flat/face_with_raised_eyebrow_flat.svg",
+      "sha256": "004ba2e2a2933320a83fb9ab259280f88b2619cc3018d0ca40a4b0c06b375192"
+    },
+    {
+      "id": "neutral-face",
+      "name": "Neutral face",
+      "file": "neutral-face.svg",
+      "source": "assets/Neutral face/Flat/neutral_face_flat.svg",
+      "sha256": "dda2611cb58783d0a5bcad6623f87e057f000ac0ea052fc9139e4529f7432c87"
+    },
+    {
+      "id": "expressionless-face",
+      "name": "Expressionless face",
+      "file": "expressionless-face.svg",
+      "source": "assets/Expressionless face/Flat/expressionless_face_flat.svg",
+      "sha256": "aa484dccd3024b3c08463cee10ae842e73729fea3cc4738c6bbc75ab81c68452"
+    },
+    {
+      "id": "face-without-mouth",
+      "name": "Face without mouth",
+      "file": "face-without-mouth.svg",
+      "source": "assets/Face without mouth/Flat/face_without_mouth_flat.svg",
+      "sha256": "ec856e73d1d642b0140ac3719917a280ff0973a4bb5084fe429b682450d485d9"
+    },
+    {
+      "id": "face-with-rolling-eyes",
+      "name": "Face with rolling eyes",
+      "file": "face-with-rolling-eyes.svg",
+      "source": "assets/Face with rolling eyes/Flat/face_with_rolling_eyes_flat.svg",
+      "sha256": "ac8c83118a36ad3fb3dc41a4e730f73c913572af3e6b89f0972426d25bd1abf5"
+    },
+    {
+      "id": "smirking-face",
+      "name": "Smirking face",
+      "file": "smirking-face.svg",
+      "source": "assets/Smirking face/Flat/smirking_face_flat.svg",
+      "sha256": "f342051b353f9b5330a1cb42b7d6aab45aa04ed651947dcdd24622d9120112b1"
+    },
+    {
+      "id": "unamused-face",
+      "name": "Unamused face",
+      "file": "unamused-face.svg",
+      "source": "assets/Unamused face/Flat/unamused_face_flat.svg",
+      "sha256": "460c3c19df84d331764709918ae3e9657a18e0d54eb61a14676f533787cb77d4"
+    },
+    {
+      "id": "relieved-face",
+      "name": "Relieved face",
+      "file": "relieved-face.svg",
+      "source": "assets/Relieved face/Flat/relieved_face_flat.svg",
+      "sha256": "53024e2159b2e3f5e3111b47b0a6b90c054a3621c01d9b86723268444678f96a"
+    },
+    {
+      "id": "pensive-face",
+      "name": "Pensive face",
+      "file": "pensive-face.svg",
+      "source": "assets/Pensive face/Flat/pensive_face_flat.svg",
+      "sha256": "9761b548bfcffa6516a3707b92ff102d1fe9aa72815e3f5bd0fa65273ee9d21c"
+    },
+    {
+      "id": "sleepy-face",
+      "name": "Sleepy face",
+      "file": "sleepy-face.svg",
+      "source": "assets/Sleepy face/Flat/sleepy_face_flat.svg",
+      "sha256": "842d8e326ab17346bec27d9cfefe4137f6c6af1cb425cfb241d4bbef740682be"
+    },
+    {
+      "id": "sleeping-face",
+      "name": "Sleeping face",
+      "file": "sleeping-face.svg",
+      "source": "assets/Sleeping face/Flat/sleeping_face_flat.svg",
+      "sha256": "47c702745c7be1af9250f79afbea555cfe8bf01a59a78f67b8cae3ed9645143f"
+    },
+    {
+      "id": "drooling-face",
+      "name": "Drooling face",
+      "file": "drooling-face.svg",
+      "source": "assets/Drooling face/Flat/drooling_face_flat.svg",
+      "sha256": "2f0891219d57354e8be2da6a2a1d7245a6e1b7fbc85573fb25e576a56db1fa36"
+    },
+    {
+      "id": "face-with-medical-mask",
+      "name": "Face with medical mask",
+      "file": "face-with-medical-mask.svg",
+      "source": "assets/Face with medical mask/Flat/face_with_medical_mask_flat.svg",
+      "sha256": "da996691f6fde6bf228170778e8470e47419395eac40998cfed3bed603bf5b6f"
+    },
+    {
+      "id": "face-with-thermometer",
+      "name": "Face with thermometer",
+      "file": "face-with-thermometer.svg",
+      "source": "assets/Face with thermometer/Flat/face_with_thermometer_flat.svg",
+      "sha256": "c28feb5113d7f331915f15fe7ec9bfb00eda8be1608d76edb7de384b0462958f"
+    },
+    {
+      "id": "hot-face",
+      "name": "Hot face",
+      "file": "hot-face.svg",
+      "source": "assets/Hot face/Flat/hot_face_flat.svg",
+      "sha256": "cf84b609f46ffc13211d634fe061c59952f46c4f2e3298bddb38fbee3372107e"
+    },
+    {
+      "id": "cold-face",
+      "name": "Cold face",
+      "file": "cold-face.svg",
+      "source": "assets/Cold face/Flat/cold_face_flat.svg",
+      "sha256": "3bf1c839f72b7b525c710df4bb1213bfac0e95b45ea4b8d8ae77b4595e9339d2"
+    },
+    {
+      "id": "woozy-face",
+      "name": "Woozy face",
+      "file": "woozy-face.svg",
+      "source": "assets/Woozy face/Flat/woozy_face_flat.svg",
+      "sha256": "c9ec971240a16d23d3a5bee438f307b543d9221cb9ad9541394d7714ee5ebbec"
+    },
+    {
+      "id": "exploding-head",
+      "name": "Exploding head",
+      "file": "exploding-head.svg",
+      "source": "assets/Exploding head/Flat/exploding_head_flat.svg",
+      "sha256": "eb106eae150fa1a8552cd593854223933b29d1e2dd5896ad5a86d5160f63fd04"
+    },
+    {
+      "id": "partying-face",
+      "name": "Partying face",
+      "file": "partying-face.svg",
+      "source": "assets/Partying face/Flat/partying_face_flat.svg",
+      "sha256": "e74f8e3543ddee0fe7839a457eada5faebb10745f8aaca645e697630ecd1e386"
+    },
+    {
+      "id": "smiling-face-with-sunglasses",
+      "name": "Smiling face with sunglasses",
+      "file": "smiling-face-with-sunglasses.svg",
+      "source": "assets/Smiling face with sunglasses/Flat/smiling_face_with_sunglasses_flat.svg",
+      "sha256": "e680a2a862087e29d73ce8bd2a2f30ba5e661d40e92f5e3792441483c8a6581c"
+    },
+    {
+      "id": "nerd-face",
+      "name": "Nerd face",
+      "file": "nerd-face.svg",
+      "source": "assets/Nerd face/Flat/nerd_face_flat.svg",
+      "sha256": "31b212bd057c5dbb1c5bce2bb99babe2e19cddf88738dfb39b4ab0640a3cfb40"
+    },
+    {
+      "id": "face-with-monocle",
+      "name": "Face with monocle",
+      "file": "face-with-monocle.svg",
+      "source": "assets/Face with monocle/Flat/face_with_monocle_flat.svg",
+      "sha256": "8d0dd42c0d827da6655a9e2044bf145091c01af7d249916c0ec6a3a78293f700"
+    },
+    {
+      "id": "confused-face",
+      "name": "Confused face",
+      "file": "confused-face.svg",
+      "source": "assets/Confused face/Flat/confused_face_flat.svg",
+      "sha256": "b765316ea9e12151291c47b02b8c4231659aa9eef01e1be5167d22ca5c30d566"
+    },
+    {
+      "id": "worried-face",
+      "name": "Worried face",
+      "file": "worried-face.svg",
+      "source": "assets/Worried face/Flat/worried_face_flat.svg",
+      "sha256": "15786a1a7b349ab55377b8ebd568e4a80fa19612eed9ef4a772cb89f2f73e4f1"
+    },
+    {
+      "id": "slightly-frowning-face",
+      "name": "Slightly frowning face",
+      "file": "slightly-frowning-face.svg",
+      "source": "assets/Slightly frowning face/Flat/slightly_frowning_face_flat.svg",
+      "sha256": "76fc89862be427509afb5cb7e1cd2158e3f426c7e40167b13832bf18db493d61"
+    },
+    {
+      "id": "frowning-face",
+      "name": "Frowning face",
+      "file": "frowning-face.svg",
+      "source": "assets/Frowning face/Flat/frowning_face_flat.svg",
+      "sha256": "c100b225428da60b402b4cc14f2e443367376928c7266cad54daa108a14d568f"
+    },
+    {
+      "id": "face-with-open-mouth",
+      "name": "Face with open mouth",
+      "file": "face-with-open-mouth.svg",
+      "source": "assets/Face with open mouth/Flat/face_with_open_mouth_flat.svg",
+      "sha256": "4b54df2d22c097e621694f7e300f87b01bfbac6a3c3775a891399686d1400aac"
+    },
+    {
+      "id": "hushed-face",
+      "name": "Hushed face",
+      "file": "hushed-face.svg",
+      "source": "assets/Hushed face/Flat/hushed_face_flat.svg",
+      "sha256": "fc2bb6014febcc928347d4567d26456a4172397afb980171928df9c453656577"
+    },
+    {
+      "id": "astonished-face",
+      "name": "Astonished face",
+      "file": "astonished-face.svg",
+      "source": "assets/Astonished face/Flat/astonished_face_flat.svg",
+      "sha256": "79fa3662c37d8b9db9aeb642266e387e0029c33b9ce2e2ed717ce137a16f9545"
+    },
+    {
+      "id": "flushed-face",
+      "name": "Flushed face",
+      "file": "flushed-face.svg",
+      "source": "assets/Flushed face/Flat/flushed_face_flat.svg",
+      "sha256": "e1f6905baae7c315f1e59aeb8783eef61f68ca69054516d45b0c514aa9524652"
+    },
+    {
+      "id": "pleading-face",
+      "name": "Pleading face",
+      "file": "pleading-face.svg",
+      "source": "assets/Pleading face/Flat/pleading_face_flat.svg",
+      "sha256": "3ad4897a20160fc6f75da9828c164c075cee70ca163a3d19121eb89452c293b4"
+    },
+    {
+      "id": "face-holding-back-tears",
+      "name": "Face holding back tears",
+      "file": "face-holding-back-tears.svg",
+      "source": "assets/Face holding back tears/Flat/face_holding_back_tears_flat.svg",
+      "sha256": "db324f7c7e91d611ef80e39788f3db2f38d26282686f89e93296f7bcf4faf39a"
+    },
+    {
+      "id": "crying-face",
+      "name": "Crying face",
+      "file": "crying-face.svg",
+      "source": "assets/Crying face/Flat/crying_face_flat.svg",
+      "sha256": "4a0960d7115204c9b89ae94d21fb53c244734cf2da91cba32f295f6e346ffd0c"
+    },
+    {
+      "id": "loudly-crying-face",
+      "name": "Loudly crying face",
+      "file": "loudly-crying-face.svg",
+      "source": "assets/Loudly crying face/Flat/loudly_crying_face_flat.svg",
+      "sha256": "d5e347b4f3a64a1e53f2f3e987da7043133093953dec980b5de5ccd714be94eb"
+    },
+    {
+      "id": "face-screaming-in-fear",
+      "name": "Face screaming in fear",
+      "file": "face-screaming-in-fear.svg",
+      "source": "assets/Face screaming in fear/Flat/face_screaming_in_fear_flat.svg",
+      "sha256": "1a43ccb1dbe538c78c5ed24ae6d675af976c00444df4e4d1a0db711e369ce834"
+    },
+    {
+      "id": "confounded-face",
+      "name": "Confounded face",
+      "file": "confounded-face.svg",
+      "source": "assets/Confounded face/Flat/confounded_face_flat.svg",
+      "sha256": "bba8f2493a996ac7f99cc2fdaf2b15fc524b01c10f358e20176b43bb2a916183"
+    },
+    {
+      "id": "persevering-face",
+      "name": "Persevering face",
+      "file": "persevering-face.svg",
+      "source": "assets/Persevering face/Flat/persevering_face_flat.svg",
+      "sha256": "91d243b0443e22903c2eb1fac8a91cdfe49d84b4e4a5e63916201043c852284e"
+    },
+    {
+      "id": "disappointed-face",
+      "name": "Disappointed face",
+      "file": "disappointed-face.svg",
+      "source": "assets/Disappointed face/Flat/disappointed_face_flat.svg",
+      "sha256": "bd3a1d6608e3a133614254d2874ef71fbd297a93df4d1a945b4aeb2a81cdd280"
+    },
+    {
+      "id": "downcast-face-with-sweat",
+      "name": "Downcast face with sweat",
+      "file": "downcast-face-with-sweat.svg",
+      "source": "assets/Downcast face with sweat/Flat/downcast_face_with_sweat_flat.svg",
+      "sha256": "693e3016097c507230816b12d95f4fa048bd2cc6c5393e23fbf30830321ef241"
+    },
+    {
+      "id": "weary-face",
+      "name": "Weary face",
+      "file": "weary-face.svg",
+      "source": "assets/Weary face/Flat/weary_face_flat.svg",
+      "sha256": "5adf73c83bc526527cb49ec4db24aadbb68cb010555886a2353fc1d26a0960df"
+    },
+    {
+      "id": "tired-face",
+      "name": "Tired face",
+      "file": "tired-face.svg",
+      "source": "assets/Tired face/Flat/tired_face_flat.svg",
+      "sha256": "d63b18c3cbe37c618417af919b3ffcf75874b948ee3eb804bc0d95de710584e7"
+    },
+    {
+      "id": "yawning-face",
+      "name": "Yawning face",
+      "file": "yawning-face.svg",
+      "source": "assets/Yawning face/Flat/yawning_face_flat.svg",
+      "sha256": "e4c44682da6de8bae1df5fadcb0f35fd0f18a8931ea86dd6b37b8e409d359263"
+    },
+    {
+      "id": "face-with-steam-from-nose",
+      "name": "Face with steam from nose",
+      "file": "face-with-steam-from-nose.svg",
+      "source": "assets/Face with steam from nose/Flat/face_with_steam_from_nose_flat.svg",
+      "sha256": "22a92d9382c51f4a746a1945a0ce05030d1ae272abb40c947d0d5e92a027c8a0"
+    },
+    {
+      "id": "pouting-face",
+      "name": "Pouting face",
+      "file": "pouting-face.svg",
+      "source": "assets/Pouting face/Flat/pouting_face_flat.svg",
+      "sha256": "3521c7c982998fc70ec6978782d354dcce107975b3d0a3acc2d536496f78f5c4"
+    },
+    {
+      "id": "angry-face",
+      "name": "Angry face",
+      "file": "angry-face.svg",
+      "source": "assets/Angry face/Flat/angry_face_flat.svg",
+      "sha256": "bf536eeb45a62dcf593200817c268b9e4d72b034a788aa49591a58a01c1bfd35"
+    },
+    {
+      "id": "skull",
+      "name": "Skull",
+      "file": "skull.svg",
+      "source": "assets/Skull/Flat/skull_flat.svg",
+      "sha256": "037f4dbe80a2fc7d5b1feed1ea92a91eb88df649d0a13b75bdfddee342b0949c"
+    },
+    {
+      "id": "clown-face",
+      "name": "Clown face",
+      "file": "clown-face.svg",
+      "source": "assets/Clown face/Flat/clown_face_flat.svg",
+      "sha256": "4a48b862dc6ed479f7e1d6f9f5d17e3c37f341dde719db77ef5943cd0886198a"
+    },
+    {
+      "id": "ghost",
+      "name": "Ghost",
+      "file": "ghost.svg",
+      "source": "assets/Ghost/Flat/ghost_flat.svg",
+      "sha256": "793771183d3125c2fca517c4fbee9df3f998aecbb2ff8bec394f63e0458d70cf"
+    },
+    {
+      "id": "alien",
+      "name": "Alien",
+      "file": "alien.svg",
+      "source": "assets/Alien/Flat/alien_flat.svg",
+      "sha256": "d3f8a20c9398cad870288029441e540ee5dd623bad3df81c7e8d47e530e1f9cd"
+    },
+    {
+      "id": "robot",
+      "name": "Robot",
+      "file": "robot.svg",
+      "source": "assets/Robot/Flat/robot_flat.svg",
+      "sha256": "5bf295c5a8c7c4197c8deb639c13b93359ad009585c1ff6b3fd0fbdcf6f8da20"
+    },
+    {
+      "id": "party-popper",
+      "name": "Party popper",
+      "file": "party-popper.svg",
+      "source": "assets/Party popper/Flat/party_popper_flat.svg",
+      "sha256": "8128c958bfc06568aa49d03cd001556a6c6223660f43c657d381e638416c51f6"
+    },
+    {
+      "id": "sparkles",
+      "name": "Sparkles",
+      "file": "sparkles.svg",
+      "source": "assets/Sparkles/Flat/sparkles_flat.svg",
+      "sha256": "d5802877677464187a510c3fbb9d8c272dea164bcca2bf6a2270944e6cd2324e"
+    },
+    {
+      "id": "hundred-points",
+      "name": "Hundred points",
+      "file": "hundred-points.svg",
+      "source": "assets/Hundred points/Flat/hundred_points_flat.svg",
+      "sha256": "d9b6aabfb4963be5654af52575c0536056f2dff21a4b867b5d20173b2ee9c4f4"
+    },
+    {
+      "id": "check-mark-button",
+      "name": "Check mark button",
+      "file": "check-mark-button.svg",
+      "source": "assets/Check mark button/Flat/check_mark_button_flat.svg",
+      "sha256": "526d3efe42ac3ede81400c171c4a39722034ceb57f661923ef34bea0dcd68532"
+    },
+    {
+      "id": "eyes",
+      "name": "Eyes",
+      "file": "eyes.svg",
+      "source": "assets/Eyes/Flat/eyes_flat.svg",
+      "sha256": "98158bbd366ad8f839967b1d59ee8df8c95755baed7b5fe297fc59b56c53f1bc"
+    },
+    {
+      "id": "brain",
+      "name": "Brain",
+      "file": "brain.svg",
+      "source": "assets/Brain/Flat/brain_flat.svg",
+      "sha256": "6265573ae0b28db8fc53ba15f886ec9dca72c6345d4c304852db5f4d36876d46"
+    },
+    {
+      "id": "rocket",
+      "name": "Rocket",
+      "file": "rocket.svg",
+      "source": "assets/Rocket/Flat/rocket_flat.svg",
+      "sha256": "ea9423e32494b81bbdccc8970987d9fe2a85462610cd4b8ddd0b9e1a03fb2ebf"
+    },
+    {
+      "id": "seedling",
+      "name": "Seedling",
+      "file": "seedling.svg",
+      "source": "assets/Seedling/Flat/seedling_flat.svg",
+      "sha256": "69afa13809bd8192cb4599db991f7cedd3cea054efb5eb68f6f93d8bb19b3652"
+    },
+    {
+      "id": "magnifying-glass-tilted-left",
+      "name": "Magnifying glass tilted left",
+      "file": "magnifying-glass-tilted-left.svg",
+      "source": "assets/Magnifying glass tilted left/Flat/magnifying_glass_tilted_left_flat.svg",
+      "sha256": "cf4a65dfcb94629dba30c3df32077fe35c500b2d5609b08d9fc1532e016952bb"
+    },
+    {
+      "id": "clapping-hands",
+      "name": "Clapping hands",
+      "file": "clapping-hands.svg",
+      "source": "assets/Clapping hands/Default/Flat/clapping_hands_flat_default.svg",
+      "sha256": "d198a0f3587ccedbe019ddccf20f693e85642faa12901be09d2a7395f28184b1"
+    },
+    {
+      "id": "raising-hands",
+      "name": "Raising hands",
+      "file": "raising-hands.svg",
+      "source": "assets/Raising hands/Default/Flat/raising_hands_flat_default.svg",
+      "sha256": "65331148c13f24d443832e15201788436caa4f86f7acb10e6bcf1de574cd1ce4"
+    },
+    {
+      "id": "folded-hands",
+      "name": "Folded hands",
+      "file": "folded-hands.svg",
+      "source": "assets/Folded hands/Default/Flat/folded_hands_flat_default.svg",
+      "sha256": "d454949a4ec2de964331cc5167c4ea6dbd2f75639c349009c0686b74f3156310"
+    },
+    {
+      "id": "victory-hand",
+      "name": "Victory hand",
+      "file": "victory-hand.svg",
+      "source": "assets/Victory hand/Default/Flat/victory_hand_flat_default.svg",
+      "sha256": "e1aca8ecc40fe164b050554a52338012ccc874e81ab5f91fba3c1c0f39cefaa1"
+    },
+    {
+      "id": "flexed-biceps",
+      "name": "Flexed biceps",
+      "file": "flexed-biceps.svg",
+      "source": "assets/Flexed biceps/Default/Flat/flexed_biceps_flat_default.svg",
+      "sha256": "0271c7b5033da1653b0c9d6e54f0136c568a7f7e974c301fe56a6643948cc7c1"
+    },
+    {
+      "id": "waving-hand",
+      "name": "Waving hand",
+      "file": "waving-hand.svg",
+      "source": "assets/Waving hand/Default/Flat/waving_hand_flat_default.svg",
+      "sha256": "a43bd601a3d46573cd3425faed5983b46e64374eaa61d7ac319c41903c17e51d"
+    },
+    {
+      "id": "thumbs-down",
+      "name": "Thumbs down",
+      "file": "thumbs-down.svg",
+      "source": "assets/Thumbs down/Default/Flat/thumbs_down_flat_default.svg",
+      "sha256": "005daac5475f048c2c31669d0543b5a7350f72a69c6b48e09a5417c36ab039b3"
+    },
+    {
+      "id": "heart-hands",
+      "name": "Heart hands",
+      "file": "heart-hands.svg",
+      "source": "assets/Heart hands/Default/Flat/heart_hands_flat_default.svg",
+      "sha256": "e740d9fa73a02ac32e0995b39b7a1ea73833bce1b89a1656c6036308efa82ace"
+    }
+  ]
+}

@@ -5,6 +5,9 @@
 const Store = (() => {
   const KEY = "eggist.local.v1";
   const DRAFT_KEY = "eggist.composer-draft.v1";
+  const BACKUP_KEY = "eggist.local.backup.before-iteration-a";
+  let migrationBlocked = false;
+  let originalData = null;
 
   const state = {
     projects: DB.projects,
@@ -21,8 +24,6 @@ const Store = (() => {
     modelId: "deepseek-v4-flash",
     availableModels: [],
     modelStatus: "checking",
-    agentId: "explorer",
-    agentOverrides: [],
     inputMode: "new",            // new | continue | branch
     inputCardId: null,
     draft: "",
@@ -54,14 +55,6 @@ const Store = (() => {
     return state.availableModels.find(m => m.id === key) || DB.models.find(m => m.id === key) ||
       { id: key, name: key, short: key, color: "#4848f3", provider: "AI" };
   }
-  function agent(id) {
-    const key = id || state.agentId;
-    return state.agentOverrides.find(a => a.id === key) || DB.agents.find(a => a.id === key) || DB.agents[0];
-  }
-  function agents() {
-    const defaults = new Set(DB.agents.map(a => a.id));
-    return [...DB.agents.map(a => agent(a.id)), ...state.agentOverrides.filter(a => !defaults.has(a.id))];
-  }
   function selectedCards() {
     const p = project();
     if (!p) return [];
@@ -88,16 +81,32 @@ const Store = (() => {
           message.id = id;
         }
         seen.add(message.id);
-        if (message.role === "ai" && !message.agent && c.agent) message.agent = c.agent;
       });
     }
   }
   function recoverInterruptedReplies(card) {
     card.thinking = false;
     for (const message of card.messages || []) {
+      if (message.summaryStatus === "pending") message.summaryStatus = "failed";
       if (!message.pending) continue;
       delete message.pending;
       message.error = "上次生成未完成，可重试";
+    }
+  }
+  function migrateProject(p) {
+    for (const c of p.board.cards) {
+      if (c.type === "agent" || c.agent) {
+        if (c.type === "agent") c.type = "chat";
+        c.kicker = "对话";
+      }
+      delete c.agent;
+      if (c.marked && !c.reaction) c.reaction = "thinking-face";
+      delete c.marked;
+      for (const m of c.messages || []) {
+        if (m.bookmarked && !m.reaction) m.reaction = "thinking-face";
+        for (const key of ["bookmarked", "agent", "agentName", "agentIcon"]) delete m[key];
+        if (m.summaryStatus === "pending") m.summaryStatus = "failed";
+      }
     }
   }
   function load() {
@@ -106,14 +115,29 @@ const Store = (() => {
       if (!raw) return;
       const data = JSON.parse(raw);
       if (!data) return;
+      if (data.dataVersion !== 2) {
+        originalData = raw;
+        try {
+          const previous = localStorage.getItem(BACKUP_KEY);
+          if (!previous) localStorage.setItem(BACKUP_KEY, raw);
+          else if (previous !== raw) {
+            // A rollback/import can introduce another legacy configuration. Keep
+            // every distinct original, including the earlier protected backup.
+            const parsed = JSON.parse(previous);
+            const backups = parsed?.format === "eggist-migration-backups" && Array.isArray(parsed.backups)
+              ? parsed.backups : [previous];
+            if (!backups.includes(raw)) localStorage.setItem(BACKUP_KEY, JSON.stringify({ format: "eggist-migration-backups", backups: [...backups, raw] }));
+          }
+        } catch (error) {
+          migrationBlocked = true;
+          console.warn("[Eggist] 旧数据备份失败，已暂停覆盖存档", error);
+        }
+      }
       if (Array.isArray(data.projects) && data.projects.length) state.projects = data.projects;
       if (data.activeProjectId && state.projects.some((p) => p.id === data.activeProjectId)) {
         state.activeProjectId = data.activeProjectId;
       }
       if (data.modelId) state.modelId = data.modelId;
-      if (data.agentId) state.agentId = data.agentId;
-      if (Array.isArray(data.agentOverrides)) state.agentOverrides = data.agentOverrides.filter(a =>
-        typeof a?.id === "string" && typeof a.name === "string" && typeof a.systemPrompt === "string");
       if (typeof data.sidebarCollapsed === "boolean") state.sidebarCollapsed = data.sidebarCollapsed;
       if (data.usage) state.usage = data.usage;
       if (Array.isArray(data.notifications)) state.notifications = data.notifications;
@@ -124,12 +148,12 @@ const Store = (() => {
   }
   function save(projects = state.projects) {
     try {
+      if (migrationBlocked) throw new Error("请先导出旧数据备份并释放存储空间，再重新打开页面");
       const payload = {
+        dataVersion: 2,
         projects,
         activeProjectId: state.activeProjectId,
         modelId: state.modelId,
-        agentId: state.agentId,
-        agentOverrides: state.agentOverrides,
         sidebarCollapsed: state.sidebarCollapsed,
         usage: state.usage,
         notifications: state.notifications,
@@ -180,6 +204,7 @@ const Store = (() => {
     try {
       localStorage.removeItem(KEY);
       localStorage.removeItem(DRAFT_KEY);
+      localStorage.removeItem(BACKUP_KEY);
     } catch (e) { /* ignore */ }
     location.reload();
   }
@@ -215,13 +240,13 @@ const Store = (() => {
         for (const message of messages) {
           const old = oldMessages.get(message.id);
           if (!old) continue;
-          for (const key of ["boardX", "boardY", "bookmarked"]) {
+          for (const key of ["boardX", "boardY", "reaction"]) {
             if (Object.hasOwn(old, key)) message[key] = old[key];
             else delete message[key];
           }
         }
         if (messages.length) {
-          for (const key of ["title", "desc", "agent", "kicker", "model", "tokens", "chatThread", "thinking"]) {
+          for (const key of ["title", "desc", "kicker", "model", "tokens", "chatThread", "thinking"]) {
             if (Object.hasOwn(current, key)) snapshot[key] = current[key];
           }
           if (current.meta?.rounds != null) snapshot.meta = { ...snapshot.meta, rounds: current.meta.rounds };
@@ -305,12 +330,15 @@ const Store = (() => {
 
   load();
   loadDraft();
+  state.projects.forEach(migrateProject);
   state.projects.forEach(ensureMessageIds);
   state.projects.forEach(p => p.board.cards.forEach(c => WhiteboardObjects.normalize(c)));
 
   return {
     state, DB, KEY,
-    project, card, model, agent, agents, selectedCards, result,
+    project, card, model, selectedCards, result,
+    migrationBlocked: () => migrationBlocked,
+    originalData: () => originalData || localStorage.getItem(BACKUP_KEY),
     snapshotProjects, recoverInterruptedReplies, save, scheduleSave, saveDraft, reset,
     pushHistory, undo, redo, clearHistory, commitBoard
   };

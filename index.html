@@ -2,10 +2,11 @@
 <html lang="zh-CN">
 <head>
 <meta charset="UTF-8" />
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2048%2056%22%3E%3Cpath%20fill%3D%22white%22%20stroke%3D%22%23111%22%20stroke-width%3D%223%22%20d%3D%22M24%202C13%202%204.5%2018.5%204.5%2033.5%204.5%2045%2013%2054%2024%2054s19.5-9%2019.5-20.5C43.5%2018.5%2035%202%2024%202Z%22%2F%3E%3Ccircle%20fill%3D%22%23F5C518%22%20cx%3D%2224%22%20cy%3D%2235%22%20r%3D%2212.5%22%2F%3E%3Cpath%20stroke%3D%22%23111%22%20stroke-width%3D%222%22%20d%3D%22M20.2%2033.5v6%20M27.8%2033.5v6%22%2F%3E%3C%2Fsvg%3E" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
 <title>先有蛋 Eggist · 快速发散，快速验证，快速找回</title>
 <meta name="description" content="Eggist 先有蛋 —— 面向项目前期调研的 AI 对话 + 无限白板工作台。" />
-<link rel="stylesheet" href="./styles.css?v=20261129a" />
+<link rel="stylesheet" href="./styles.css?v=20261201fix2" />
 </head>
 <body data-view="workspace" data-mode="chat">
 
@@ -36,7 +37,9 @@ SOFTWARE.
 -->
 <!-- ============ Eggist 图标精灵（内联，离线可用） ============ -->
 <svg class="sprite" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
-  <symbol id="i-search" viewBox="0 0 24 24"><path d="M3 10a7 7 0 1 0 14 0a7 7 0 1 0 -14 0"/><path d="M21 21l-6 -6"/></symbol>
+  <symbol id="i-project-solid" viewBox="0 0 24 24"><path d="M5 4h4l3 3h7a2 2 0 0 1 2 2v8a2 2 0 0 1 -2 2h-14a2 2 0 0 1 -2 -2v-11a2 2 0 0 1 2 -2z" fill="currentColor" stroke="none" /></symbol>
+<symbol id="i-home-solid" viewBox="0 0 24 24"><path d="M19 8.71l-5.333 -4.148a2.666 2.666 0 0 0 -3.274 0l-5.334 4.148a2.665 2.665 0 0 0 -1.029 2.105v7.2a2 2 0 0 0 2 2h12a2 2 0 0 0 2 -2v-7.2c0 -.823 -.38 -1.6 -1.03 -2.105z" fill="currentColor" stroke="none" /><path d="M16 15c-2.21 1.333 -5.792 1.333 -8 0" fill="none" stroke="#fff" stroke-width="1.8" stroke-linecap="round" /></symbol>
+<symbol id="i-search" viewBox="0 0 24 24"><path d="M3 10a7 7 0 1 0 14 0a7 7 0 1 0 -14 0"/><path d="M21 21l-6 -6"/></symbol>
   <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5l0 14"/><path d="M5 12l14 0"/></symbol>
   <symbol id="i-minus" viewBox="0 0 24 24"><path d="M5 12l14 0"/></symbol>
   <symbol id="i-image" viewBox="0 0 24 24"><rect width="18" height="18" x="3" y="3" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.1-3.1a2 2 0 0 0-2.8 0L6 21"/></symbol>
@@ -125,13 +128,11 @@ SOFTWARE.
   <aside class="sidebar" id="sidebar">
     <div class="sidebar-head">
       <a class="brand" href="#" data-nav="workspace" title="Eggist">
-        <span class="brand-mark">
-          <svg viewBox="0 0 48 56" aria-hidden="true">
+        <span class="brand-mark"><svg viewBox="0 0 48 56" aria-hidden="true">
             <path class="egg-shell" d="M24 2C13 2 4.5 18.5 4.5 33.5 4.5 45 13 54 24 54s19.5-9 19.5-20.5C43.5 18.5 35 2 24 2Z"/>
             <circle class="egg-yolk" cx="24" cy="35" r="12.5"/>
             <path class="egg-eye" d="M20.2 33.5v6"/><path class="egg-eye" d="M27.8 33.5v6"/>
-          </svg>
-        </span>
+          </svg></span>
         <span class="brand-text">
           <span class="brand-cn">Eggist</span>
         </span>
@@ -143,10 +144,10 @@ SOFTWARE.
 
     <nav class="side-nav">
       <button class="nav-item" data-nav="home">
-        <svg><use href="#i-home"/></svg><span>首页</span>
+        <svg><use href="#i-home-solid"/></svg><span>首页</span>
       </button>
       <button class="nav-item" data-nav="workspace">
-        <svg><use href="#i-folder"/></svg><span>项目</span>
+        <svg><use href="#i-project-solid"/></svg><span>项目</span>
         <span class="nav-badge" id="nav-badge-chat" style="display:none">3</span>
         <span class="nav-plus" data-action="new-project" role="button" tabindex="0" title="新建项目"><svg><use href="#i-plus"/></svg></span>
       </button>
@@ -239,7 +240,7 @@ SOFTWARE.
             </div>
             <div class="board-tool-group" aria-label="功能">
               <button class="tool-btn" data-tool="chat" title="对话卡片 (C)"><svg><use href="#i-message"/></svg></button>
-              <button class="tool-btn" data-tool="result" title="生成成果"><svg><use href="#i-egg-cracked"/></svg></button>
+              <button class="tool-btn" data-tool="result" title="新 Work"><svg><use href="#i-egg-cracked"/></svg></button>
               <button class="tool-btn" data-tool="sticky" title="便签 (S)"><svg><use href="#i-sticky"/></svg></button>
               <button class="tool-btn" data-tool="text" title="文字 (T)"><svg><use href="#i-type"/></svg></button>
               <button class="tool-btn" data-action="open-search" title="查找 IDEA"><svg><use href="#i-search"/></svg></button>
@@ -312,8 +313,8 @@ SOFTWARE.
 
 <input type="file" id="file-input" accept=".txt,.md,.markdown,.csv,.json" multiple hidden />
 
-<script src="./mock.js?v=20261109b"></script>
-<script src="./api.js?v=20261109b"></script>
+<script src="./mock.js?v=20261201b"></script>
+<script src="./api.js?v=20261201b"></script>
 <script id="whiteboard-objects">
 /* Whiteboard objects share the board coordinates and history, but never the
    conversation card shell. Loaded before Store; DOM work starts after boot. */
@@ -342,10 +343,11 @@ const WhiteboardObjects = (() => {
   }
   let editing = null, composing = false, deferredRender = false, lastPointer = null, boardFocused = false;
   let resizeGesture = null;
+  let cancelCreateGesture = null;
   let workspaceVersion = 0, workspaceKey = "";
   function trackWorkspace() {
     const key = [S.activeProjectId,S.view,S.mode].join(":");
-    if (key !== workspaceKey) {cancelResize();workspaceKey=key;workspaceVersion++;}
+    if (key !== workspaceKey) {cancelResize();cancelCreateGesture?.();workspaceKey=key;workspaceVersion++;}
     return workspaceVersion;
   }
   const imagePattern = /^data:image\/(png|jpeg|webp|gif);base64,[a-z0-9+/=\s]+$/i;
@@ -404,7 +406,8 @@ const WhiteboardObjects = (() => {
     return '<div tabindex="0" class="card wb-object wb-' + c.type + ' type-' + c.type + (selected ? " selected" : "") +
       '" data-auto-width="' + !!c.autoWidth + '" data-card-id="' + esc(c.id) + '" style="left:' + (Number(c.x) || 0) + 'px;top:' + (Number(c.y) || 0) +
       'px;width:' + c.w + 'px;' + (isImage ? 'height:' + c.h : 'min-height:' + c.h) + 'px;' +
-      (c.type === "note" ? 'background:' + c.background + ';padding:' + (c.notePadding ?? 20) + 'px;' : '') + '">' + body + handles + adjacent + '</div>';
+      (c.type === "note" ? 'background:' + c.background + ';padding:' + (c.notePadding ?? 20) + 'px;' : '') + '">' + body + handles + adjacent +
+      (c.reaction ? '<button class="object-card-reaction" data-action="reaction-card" data-id="' + esc(c.id) + '" aria-label="更换或清除卡片表情">' + emojiImage(c.reaction) + '</button>' : '') + '</div>';
   }
   function create(type, point, opts = {}) {
     if (!finishEdit()) return null;
@@ -444,6 +447,23 @@ const WhiteboardObjects = (() => {
     if (!c) {editing = null; return true;}
     const body = el.innerText.replace(/\r/g, "");
     const richHTML = cleanHTML(el.innerHTML);
+    if (!force && c.type === "text" && !body.replace(/[\s\u200b\ufeff]/g, "")) {
+      if (!Store.commitBoard(project => {
+        project.board.cards = project.board.cards.filter(o => o.id !== id);
+        project.board.links = project.board.links.filter(l => l.from !== id && l.to !== id);
+      }, projectId)) {
+        el.focus({preventScroll:true}); return false;
+      }
+      editing = null; composing = false; deferredRender = false;
+      el.contentEditable = "false";
+      if (projectId === S.activeProjectId) {
+        S.selectedCardIds = S.selectedCardIds.filter(value => value !== id);
+        getCardEl(id)?.remove();
+        renderToolbar(); updateLinks(); updateMinimap();
+      }
+      if (refresh) renderBoard();
+      return true;
+    }
     if (body !== c.body || richHTML !== (c.richHTML || plainHTML(c.body))) {
       const height = c.type === "note" && c.noteSize != null ? c.noteSize :
         Math.max(c.h, el.offsetHeight + (c.type === "note" ? 2*(c.notePadding ?? 20) : 0));
@@ -488,7 +508,7 @@ const WhiteboardObjects = (() => {
     const ai = (action,label,symbol)=>'<button type="button" data-action="'+action+'" aria-label="'+label+'" title="'+
       (c.type==='image'?'当前不支持将白板图片发送给模型':label)+'"'+(c.type==='image'?' disabled':'')+'>'+icon(symbol)+'</button>';
     bar.innerHTML = '<div class="wb-toolbar-main">' + (c.type === "image" ? '<span class="wb-toolbar-label">图片</span>' +
-      button("duplicate","复制图片","i-copy")+button("delete","删除图片","i-trash") :
+      button("duplicate","复制图片","i-copy") :
       (c.type === "note" ? '<button type="button" data-object-command="palette" aria-label="便签底色" title="便签底色" aria-expanded="false">'+
         '<span class="wb-current-color" style="background:'+c.background+'"></span>'+icon("i-chevron-down")+'</button><span class="wb-toolbar-divider"></span>' : '') +
       '<select data-object-field="fontSize" aria-label="字号">' + sizes.map(([n,label])=>
@@ -496,7 +516,7 @@ const WhiteboardObjects = (() => {
       '<span class="wb-toolbar-divider"></span>'+button("bold","粗体","i-bold",!!c.bold)+button("italic","斜体","i-italic",!!c.italic)+
       button("strike","删除线","i-strikethrough",!!c.strike)+
       (c.type==='text'?button("more","更多文字格式","i-more",false,true):''))+
-      '<span class="wb-toolbar-divider"></span>'+ai("generate","生成成果","i-file-spark")+ai("chat-from-selection","新对话","i-message")+'</div>'+
+      '<span class="wb-toolbar-divider"></span>'+ai("generate","新 Work","i-egg-cracked")+ai("chat-from-selection","新 Chat","i-message")+button("delete","删除","i-trash")+'</div>'+
       (c.type==='note'?'<div class="wb-toolbar-menu wb-palette" popover="manual" data-object-menu="palette" role="group" aria-label="预设底色" hidden>'+palette.map(([value,label])=>
         '<button type="button" data-object-color="'+value+'" aria-label="'+label+'" title="'+label+'" aria-pressed="'+(value===c.background.toLowerCase())+'" style="--swatch-color:'+value+'"></button>').join('')+'</div>':'')+
       (c.type==='text'?'<div class="wb-toolbar-menu wb-more-format" popover="manual" data-object-menu="more" role="group" aria-label="更多文字格式" hidden>'+
@@ -507,7 +527,8 @@ const WhiteboardObjects = (() => {
   function fieldChange(el) {
     const id = S.selectedCardIds[0], field = el.dataset.objectField;
     const value = el.value;
-    if (!finishEdit(false)) return;
+    const preserveEdit = emptyTextEditing(id);
+    if (!preserveEdit && !finishEdit(false)) return;
     const c = Store.card(id); if (!isObject(c)) return;
     Store.commitBoard(p => {
       const item = p.board.cards.find(o=>o.id===id);
@@ -515,7 +536,17 @@ const WhiteboardObjects = (() => {
       else if (field === "align") item.align = ["left","center","right"].includes(value) ? value : "left";
       else if (["background","color"].includes(field)) item[field] = color(value,item[field]);
     });
+    if (preserveEdit) { paintEditingFormat(c); return; }
     renderBoard();
+  }
+  function emptyTextEditing(id) {
+    return editing?.id === id && Store.card(id)?.type === "text" &&
+      !editing.el.innerText.replace(/[\s\u200b\ufeff]/g, "");
+  }
+  function paintEditingFormat(c) {
+    Object.assign(editing.el.style, { fontSize:c.fontSize+"px", color:c.color, textAlign:c.align,
+      fontWeight:c.bold?"700":"400", fontStyle:c.italic?"italic":"normal", textDecoration:c.strike?"line-through":"none" });
+    renderToolbar(); updateLinks(); updateMinimap();
   }
   function command(cmd) {
     const c = Store.card(S.selectedCardIds[0]); if (!isObject(c)) return;
@@ -542,12 +573,15 @@ const WhiteboardObjects = (() => {
       } else document.execCommand(cmd === "bullet" ? "insertUnorderedList" : "insertOrderedList");
       return;
     }
-    if (!finishEdit(false)) return;
+    const preserveEdit = emptyTextEditing(c.id);
+    if (!preserveEdit && !finishEdit(false)) return;
     Store.commitBoard(p => { const item=p.board.cards.find(o=>o.id===c.id); item[cmd]=!item[cmd]; });
+    if (preserveEdit) { paintEditingFormat(c); return; }
     renderBoard(); getCardEl(c.id)?.focus({preventScroll:true});
   }
   function cancelResize() { resizeGesture?.cancel(); }
   function resize(e, c, dir) {
+    if (emptyTextEditing(c.id)) { e.preventDefault(); return; }
     e.preventDefault(); cancelResize(); if(!finishEdit(false))return;
     c=Store.card(c.id);
     const el=getCardEl(c.id), content=el.querySelector('.wb-content');
@@ -651,12 +685,13 @@ const WhiteboardObjects = (() => {
       e.preventDefault(); const start=toWorld(e.clientX,e.clientY), sx=e.clientX, sy=e.clientY;
       const projectId=S.activeProjectId;
       const up = ev => {
-        document.removeEventListener("pointerup",up); document.removeEventListener("pointercancel",cancel);
-        if(S.activeProjectId!==projectId) return;
+        cancel();
+        if(S.activeProjectId!==projectId || S.tool!=="text" || S.view!=="workspace" || S.mode==="chat") return;
         const end=toWorld(ev.clientX,ev.clientY), dragged=Math.hypot(ev.clientX-sx,ev.clientY-sy)>5;
         create("text",{x:Math.min(start.x,end.x),y:Math.min(start.y,end.y)},dragged?{w:Math.max(60,Math.abs(end.x-start.x)),autoWidth:false}:{});
       };
-      const cancel=()=>{document.removeEventListener("pointerup",up);document.removeEventListener("pointercancel",cancel);};
+      const cancel=()=>{document.removeEventListener("pointerup",up);document.removeEventListener("pointercancel",cancel);cancelCreateGesture=null;};
+      cancelCreateGesture=cancel;
       document.addEventListener("pointerup",up); document.addEventListener("pointercancel",cancel); return true;
     }
     return false;
@@ -717,6 +752,9 @@ const WhiteboardObjects = (() => {
     bar.addEventListener("change",e=>{if(e.target.matches("select"))fieldChange(e.target);});
     document.addEventListener("pointerdown",e=>{
       if(!e.target.closest('#object-toolbar'))closeToolbarMenus();
+      if(editing && emptyTextEditing(editing.id) && e.target.closest('[data-wb-resize]')?.closest('[data-card-id]')?.dataset.cardId===editing.id) {
+        e.preventDefault();e.stopImmediatePropagation();return;
+      }
       if(editing && !e.target.closest('.wb-content,#object-toolbar') && !finishEdit(false)) {
         e.preventDefault();e.stopImmediatePropagation();return;
       }
@@ -815,11 +853,12 @@ const WhiteboardObjects = (() => {
       toast("本地保存失败，请释放存储空间；原存档仍可恢复","i-x");
     };
   }
-  return {isObject,normalize,html,create,beginEdit,finishEdit,renderToolbar,pointerDown,importImages,modelCards,init,cleanHTML,trackWorkspace,cancelResize};
+  return {isObject,normalize,html,create,beginEdit,finishEdit,renderToolbar,pointerDown,importImages,modelCards,init,cleanHTML,trackWorkspace,cancelResize,cancelCreate:()=>cancelCreateGesture?.()};
 })();
 
 </script>
-<script src="./state.js?v=20261128a"></script>
-<script src="./app.js?v=20261129a"></script>
+<script src="./assets/emoji/fluent/catalog.js?v=20261201b"></script>
+<script src="./state.js?v=20261201b"></script>
+<script src="./app.js?v=20261201fix2"></script>
 </body>
 </html>

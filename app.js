@@ -25,6 +25,10 @@ function fmtTokens(n) {
 function stripMd(s) {
   return String(s || "").replace(/[#>*`\-]/g, "").replace(/\n+/g, " ").trim();
 }
+function boardAnswerPreview(text) {
+  const characters = Array.from(stripMd(text));
+  return characters.slice(0, 20).join("") + (characters.length > 20 ? "…" : "");
+}
 function uid(prefix) {
   return prefix + "_" + Date.now().toString(36) + Math.random().toString(36).slice(2, 5);
 }
@@ -135,7 +139,7 @@ function closePopover(restoreFocus = false) {
   }
 }
 function onPopoverOutside(e) {
-  if (!e.target.closest("#popover-root") && !e.target.closest("[data-action='pick-model'],[data-action='pick-agent'],[data-action='card-menu'],[data-action='node-mode'],[data-action='toggle-more-tools']")) {
+  if (!e.target.closest("#popover-root") && !e.target.closest("[data-action='pick-model'],[data-action='card-menu'],[data-action='node-mode'],[data-action='toggle-more-tools']")) {
     closePopover();
   }
 }
@@ -161,6 +165,7 @@ let chatEndingPosition;
 function setMode(mode, endingMessageId) {
   if(mode!==S.mode)WhiteboardObjects.cancelResize();
   const previous = S.mode;
+  if (mode === "chat" && (previous !== "chat" || S.view !== "workspace")) openChatLists[S.activeProjectId] = true;
   const workspace = $("#view-workspace");
   const canAnimate = S.view === "workspace" && mode !== previous &&
     (mode === "split" || previous === "split") &&
@@ -327,6 +332,7 @@ function openSection(section) {
 const projectSessions = new Map();
 function openProject(id, opts = {}) {
   finishWorkspaceMotion();
+  openProjects[id] = true;
   if (id !== S.activeProjectId) {
     projectSessions.set(S.activeProjectId, {
       activeChatCardId: S.activeChatCardId, selectedCardIds: S.selectedCardIds.slice(), selectedMessageId: S.selectedMessageId,
@@ -350,6 +356,7 @@ function openProject(id, opts = {}) {
 
 /* ---------------- 侧边栏 ---------------- */
 let openProjects = { p1: true };
+const openChatLists = Object.create(null);
 function renderSidebar() {
   $("#app").classList.toggle("sidebar-collapsed", !!S.sidebarCollapsed);
   $("#sidebar").classList.toggle("open", !!S.sidebarOpen);
@@ -364,7 +371,8 @@ function renderSidebar() {
   const list = $("#project-list");
   list.innerHTML = S.projects.map((p) => {
     const isActive = p.id === S.activeProjectId;
-    const open = openProjects[p.id] || isActive;
+    const open = openProjects[p.id] ?? isActive;
+    const chatsOpen = openChatLists[p.id] ?? true;
     const cards = p.board.cards.length;
     const chats = (p.chats || []).length;
     const threadRows = isActive && open ? (p.chats || []).filter(h => h.cardId && Store.card(h.cardId)).map(h =>
@@ -375,16 +383,17 @@ function renderSidebar() {
     return (
       '<div class="project-item ' + (isActive ? "active " : "") + (open ? "open" : "") + '" data-project="' + p.id + '">' +
         '<div class="project-row" data-project-row="' + p.id + '">' +
-          '<span class="p-ico">' + icon(p.icon || "i-folder") + "</span>" +
+          '<span class="p-ico">' + icon("i-folder") + "</span>" +
           '<span class="p-name">' + esc(p.name) + "</span>" +
-          '<button class="icon-btn tiny" data-action="toggle-project" data-id="' + p.id + '" title="展开">' + icon("i-chevron-right", "p-chev") + "</button>" +
+          '<button class="icon-btn tiny" data-action="toggle-project" data-id="' + p.id + '" title="' + (open ? "收起项目" : "展开项目") + '" aria-label="' + (open ? "收起项目" : "展开项目") + '" aria-expanded="' + open + '">' + icon("i-chevron-right", "p-chev") + "</button>" +
         "</div>" +
         '<div class="project-children">' +
           '<button class="project-child ' + (isActive && S.view === "workspace" && S.mode === "board" ? "active" : "") + '" data-section="board">' + icon("i-grid") + "<span>白板</span><span class=\"child-count\">" + cards + "</span></button>" +
-          '<div class="project-chat-row"><button class="project-child ' + (isActive && S.view === "workspace" && S.mode === "chat" ? "active" : "") + '" data-section="chat">' + icon("i-message") + "<span>对话</span><span class=\"child-count\">" + chats + '</span></button>' +
+          '<div class="project-chat-row"><button class="project-child ' + (isActive && S.view === "workspace" && S.mode === "chat" ? "active" : "") + '" data-section="chat" aria-expanded="' + chatsOpen + '" aria-controls="project-threads-' + esc(p.id) + '">' + icon("i-message") + "<span>对话</span><span class=\"child-count\">" + chats + '</span></button>' +
+          '<button class="icon-btn tiny" data-action="toggle-chats" data-id="' + esc(p.id) + '" aria-label="' + (chatsOpen ? "收起对话列表" : "展开对话列表") + '" title="' + (chatsOpen ? "收起对话列表" : "展开对话列表") + '" aria-expanded="' + chatsOpen + '" aria-controls="project-threads-' + esc(p.id) + '">' + icon("i-chevron-right", "chat-chev") + '</button>' +
           '<button class="icon-btn tiny" data-action="new-chat" data-id="' + esc(p.id) + '" title="新建对话" aria-label="新建对话">' + icon("i-plus") + "</button></div>" +
-          (threadRows ? '<div class="project-threads">' + threadRows + "</div>" : "") +
-          '<button class="project-child ' + (isActive && S.view === "results" ? "active" : "") + '" data-section="results">' + icon("i-folder") + "<span>成果库</span><span class=\"child-count\">" + results + "</span></button>" +
+          '<div class="project-threads" id="project-threads-' + esc(p.id) + '"' + (chatsOpen ? "" : " hidden") + '>' + threadRows + "</div>" +
+          '<button class="project-child ' + (isActive && S.view === "results" ? "active" : "") + '" data-section="results">' + icon("i-egg-cracked") + "<span>成果库</span><span class=\"child-count\">" + results + "</span></button>" +
         "</div>" +
       "</div>"
     );
@@ -395,7 +404,7 @@ function renderSidebar() {
 }
 
 function toggleProject(id) {
-  openProjects[id] = !openProjects[id];
+  openProjects[id] = !(openProjects[id] ?? (id === S.activeProjectId));
   renderSidebar();
 }
 
@@ -481,13 +490,103 @@ function renderAll({ keepChat = false } = {}) {
   if (S.view === "history") renderHistory();
 }
 
+const summaryJobs = new Map();
+let cancelLinkGesture = null;
+function emojiEntry(id) {
+  return typeof FluentEmoji === "undefined" ? null : FluentEmoji.emoji.find(e => e.id === id);
+}
+function emojiImage(id, cls = "") {
+  const e = emojiEntry(id);
+  return e ? '<img class="fluent-emoji ' + cls + '" src="./assets/emoji/fluent/' + esc(e.file) + '?v=' + esc(FluentEmoji.style.toLowerCase() + '-' + FluentEmoji.commit.slice(0,8)) + '" alt="' + esc(e.name) + '" loading="lazy" decoding="async" draggable="false">' : '';
+}
+function reactionControl(message) {
+  if (message.pending) return "";
+  return '<button class="message-reaction' + (message.reaction ? ' has-reaction' : '') + '" data-action="reaction-message" aria-label="' +
+    (message.reaction ? "更换或清除表情" : "添加表情") + '" title="' + (message.reaction ? "更换或清除表情" : "添加表情") + '">' +
+    (emojiImage(message.reaction) || '<span class="reaction-plus">' + icon("i-plus") + '</span>') + '</button>';
+}
+function openReactionPicker(anchor, cardId, messageId = "") {
+  const projectId = S.activeProjectId;
+  const card = Store.card(cardId);
+  const target = messageId ? card?.messages?.find(m => m.id === messageId) : card;
+  if (!target || typeof FluentEmoji === "undefined") return;
+  const attrs = ' data-id="' + esc(cardId) + '" data-project="' + esc(projectId) + '" data-message="' + esc(messageId) + '"';
+  const item = id => {
+    const e = emojiEntry(id); if (!e) return "";
+    return '<button class="emoji-option" data-action="choose-reaction"' + attrs + ' data-reaction="' + esc(id) + '" aria-label="' +
+      esc(e.name) + '" title="' + esc(e.name) + '" aria-pressed="' + (target.reaction === id) + '">' + emojiImage(id) + '</button>';
+  };
+  const positionAnchor = anchor.closest("#popover-root") ? getCardEl(cardId) : anchor;
+  showPopover(positionAnchor, '<div class="emoji-picker"><div class="emoji-common">' + FluentEmoji.common.map(item).join("") +
+    '<button class="emoji-option emoji-more" data-action="more-reactions" aria-label="更多表情" aria-expanded="false">' + icon("i-plus") + '</button></div>' +
+    '<div class="emoji-expanded" role="group" aria-label="更多微软表情" hidden>' + FluentEmoji.emoji.filter(e => !FluentEmoji.common.includes(e.id)).map(e => item(e.id)).join("") + '</div>' +
+    (target.reaction ? '<button class="emoji-clear" data-action="choose-reaction"' + attrs + '>清除表情</button>' : '') + '</div>', 324);
+}
+function saveReaction(projectId, cardId, messageId, reaction) {
+  if (reaction && !emojiEntry(reaction)) return;
+  const p = S.projects.find(p => p.id === projectId);
+  if (!p?.board.cards.some(c => c.id === cardId && (!messageId || c.messages?.some(m => m.id === messageId)))) return;
+  if (!Store.commitBoard(project => {
+    const card = project.board.cards.find(c => c.id === cardId);
+    const target = messageId ? card.messages.find(m => m.id === messageId) : card;
+    if (reaction) target.reaction = reaction; else delete target.reaction;
+  }, projectId)) return;
+  closePopover();
+  if (Store.project() === p) renderBoard();
+}
+function scheduleReplySummary(p, card, message) {
+  if (!message.text?.trim() || message.pending || message.error || message.demo) return Promise.resolve();
+  const version = message.replyVersion;
+  const text = message.text;
+  const key = p.id + ":" + card.id + ":" + message.id;
+  summaryJobs.get(key)?.abort();
+  const controller = new AbortController();
+  summaryJobs.set(key, controller);
+  const current = () => !controller.signal.aborted && S.projects.includes(p) && p.board.cards.includes(card) &&
+    card.messages.includes(message) && message.replyVersion === version && message.text === text && !message.pending && !message.error;
+  const paint = () => {
+    if (Store.project() !== p) return;
+    // Updating just the title leaves any other active contenteditable untouched.
+    for (const el of boardThreadEl(card.id)?.querySelectorAll("[data-message-id]") || []) {
+      if (el.dataset.messageId !== message.id) continue;
+      const title = el.querySelector(".board-message-title");
+      if (title) title.textContent = message.summary || (message.summaryStatus === "pending" ? "正在生成总结…" : "总结暂不可用");
+    }
+    placeBoardBranches(p); updateLinks(); updateMinimap(); scheduleSelectionToolbar();
+  };
+  message.summaryStatus = "pending";
+  Store.save(); paint();
+  const user = card.messages.find(m => m.id === message.replyTo);
+  return Promise.resolve().then(() => Api.summarizeReply({ prompt: user?.text || "", reply: text, signal: controller.signal })).then(result => {
+    if (!current()) return;
+    const summary = typeof result?.summary === "string" ? Array.from(result.summary.trim()).slice(0, 10).join("") : "";
+    if (!summary) throw new Error("总结为空");
+    message.summary = summary;
+    message.summaryStatus = "ready";
+    message.summarySourceVersion = version;
+    if (!Store.save()) message.summaryStatus = "unsaved";
+    paint();
+  }).catch(() => {
+    if (!current()) return;
+    message.summaryStatus = "failed";
+    Store.save(); paint();
+  }).finally(() => {
+    if (summaryJobs.get(key) === controller) summaryJobs.delete(key);
+  });
+}
+
+function cancelBoardTool() {
+  cancelLinkGesture?.();
+  WhiteboardObjects.cancelResize();
+  setTool("select");
+}
+
 /* ---------------- 白板：卡片 ---------------- */
 const TYPE_META = {
   chat: { icon: "i-message", label: "对话集" },
   passage: { icon: "i-message", label: "对话片段" },
-  agent: { icon: "i-lightbulb", label: "项目开罐器" },
   user: { icon: "i-user", label: "用户" },
-  result: { icon: "i-file", label: "成果" },
+  result: { icon: "i-egg-cracked", label: "成果" },
   folder: { icon: "i-folder", label: "成果文件夹" },
   note: { icon: "i-sticky", label: "便签" },
   text: { icon: "i-type", label: "文本" },
@@ -496,27 +595,26 @@ const TYPE_META = {
 };
 
 function cardIcon(c) {
-  if (c.type === "agent") {
-    const a = Store.agent(c.agent);
-    return a ? a.icon : "i-lightbulb";
-  }
   return (TYPE_META[c.type] || TYPE_META.chat).icon;
 }
 
 function cardHTML(c, idx) {
   if (WhiteboardObjects.isObject(c)) return WhiteboardObjects.html(c);
+  const threaded = isConversationCard(c);
   const typeMeta = TYPE_META[c.type] || TYPE_META.chat;
-  const agent = c.type === "agent" ? Store.agent(c.agent) : null;
   const model = Store.model(c.model || S.modelId);
   const selected = S.selectedCardIds.includes(c.id);
-  const kicker = c.kicker || (agent ? agent.name : typeMeta.label);
+  const kicker = c.kicker || typeMeta.label;
   const hasMsgs = (c.messages || []).length > 0;
+  const lastAnswer = (c.messages || []).findLast(m => m.role === "ai" || m.role === "assistant");
+  const description = lastAnswer ? boardAnswerPreview(lastAnswer.text) : c.desc;
   const expand = c.expand || 0;
 
   let headRight = "";
-  if (hasMsgs && !c.chatThread) {
+  if (hasMsgs && !threaded) {
     headRight += '<button class="card-expand lv' + expand + '" data-action="cycle-expand" data-id="' + c.id + '" title="展开 / 收起对话">' + icon("i-plus") + "</button>";
   }
+  if (c.reaction) headRight += '<button class="generic-card-reaction" data-action="reaction-card" data-id="' + esc(c.id) + '" aria-label="更换或清除卡片表情">' + emojiImage(c.reaction) + "</button>";
   headRight += '<button class="card-menu-btn" data-action="card-menu" data-id="' + c.id + '" title="更多">' + icon("i-more") + "</button>";
 
   let body = "";
@@ -529,7 +627,7 @@ function cardHTML(c, idx) {
       "</div>" +
       '<div class="card-body"><h3 class="card-title">' + esc(c.title) + '</h3><p class="card-desc">' + esc(c.desc || "") + "</p></div>" +
       '<div class="result-actions">' +
-        '<button class="ra-main" data-action="open-result" data-id="' + (r.refId || "") + '">' + icon("i-arrow-up-right") + "打开成果</button>" +
+        '<button class="ra-main" data-action="open-result" data-id="' + (r.refId || "") + '">' + icon("i-arrow-up-right") + "打开 Work</button>" +
         '<button class="ra-icon" data-action="export-md" data-id="' + (r.refId || "") + '" title="导出 Markdown">' + icon("i-download") + "</button>" +
         '<button class="ra-icon" data-action="share" data-id="' + (r.refId || "") + '" title="分享">' + icon("i-share") + "</button>" +
       "</div>";
@@ -550,13 +648,13 @@ function cardHTML(c, idx) {
     body =
       '<div class="card-body">' +
         '<h3 class="card-title">' + esc(c.title || "") + "</h3>" +
-        (c.desc ? '<p class="card-desc">' + esc(c.desc) + "</p>" : "") +
+        (description ? '<p class="card-desc">' + esc(description) + "</p>" : "") +
         (tags ? '<div class="card-tags">' + tags + "</div>" : "") +
       "</div>";
   }
 
   let expandHTML = "";
-  if (hasMsgs && expand > 0 && !c.chatThread) {
+  if (hasMsgs && expand > 0 && !threaded) {
     const msgs = c.messages || [];
     const lastUser = [...msgs].reverse().find((m) => m.role === "user");
     const lastAI = [...msgs].reverse().find((m) => m.role === "ai");
@@ -567,10 +665,10 @@ function cardHTML(c, idx) {
           '<span class="expand-label">近期对话</span>' +
           '<div class="mini-turn">' +
             (lastUser ? '<div class="mini-bubble">' + esc(lastUser.text.slice(0, 80)) + "</div>" : "") +
-            (lastAI ? '<div class="mini-bubble ai">' + esc(stripMd(lastAI.text).slice(0, 96)) + "</div>" : "") +
+            (lastAI ? '<div class="mini-bubble ai">' + esc(boardAnswerPreview(lastAI.text)) + "</div>" : "") +
           "</div>" +
           (ex.branchTitles && ex.branchTitles.length ? '<div class="branch-row">' + ex.branchTitles.map((b) => '<span class="branch-chip">' + icon("i-branch") + esc(b) + "</span>").join("") + "</div>" : "") +
-          (ex.marked ? '<div class="hidden-block">' + icon("i-bookmark") + "<span>标记：" + esc(ex.marked) + "</span></div>" : "") +
+          (ex.marked ? '<div class="hidden-block"><span>' + esc(ex.marked) + "</span></div>" : "") +
           (ex.hidden ? '<div class="hidden-block">' + icon("i-layers") + '<span>从「' + esc(ex.hidden.from) + "」到「" + esc(ex.hidden.to) + "」的讨论 · " + ex.hidden.count + " 轮</span></div>" : "") +
         "</div>";
     } else {
@@ -580,7 +678,7 @@ function cardHTML(c, idx) {
           '<div class="tree-list">' +
             msgs.map((m) =>
               '<div class="tree-item ' + (m.role === "ai" ? "" : "mark") + '"><span class="tree-dot"></span><span><b>' +
-              (m.role === "user" ? "你" : "AI") + "：</b>" + esc(stripMd(m.text).slice(0, 60)) + "</span></div>"
+              (m.role === "user" ? "你" : "AI") + "：</b>" + esc(m.role === "user" ? stripMd(m.text).slice(0, 60) : boardAnswerPreview(m.text)) + "</span></div>"
             ).join("") +
           "</div>" +
           (c.excerpt && c.excerpt.hidden ? '<div class="hidden-block">' + icon("i-layers") + '<span>另有 ' + c.excerpt.hidden.count + " 轮较早对话已折叠</span></div>" : "") +
@@ -599,12 +697,12 @@ function cardHTML(c, idx) {
   metaHTML += '<span class="m-right"><span class="model-chip"><span class="mdot" style="background:' + model.color + '"></span>' + esc(model.short) + "</span></span></div>";
 
   const knobs = (c.type === "text" || c.type === "frame" || c.type === "shape") ? "" :
-    (c.chatThread ? "" :
+    (threaded ? "" :
       '<button class="branch-knob top" data-action="branch-card" data-id="' + c.id + '" title="从上方创建分支">' + icon("i-branch") + "</button>" +
       '<button class="branch-knob bottom" data-action="branch-card" data-id="' + c.id + '" title="从下方创建分支">' + icon("i-branch") + "</button>") +
     '<span class="port left" data-port="left" data-id="' + c.id + '"></span>' +
     '<span class="port right" data-port="right" data-id="' + c.id + '"></span>';
-  const fold = c.chatThread ? '<button class="thread-toggle" data-action="fold-thread" data-id="' + esc(c.id) +
+  const fold = threaded ? '<button class="thread-toggle" data-action="fold-thread" data-id="' + esc(c.id) +
     '" aria-expanded="' + !c.threadClosed + '" aria-label="' + (c.threadClosed ? "展开对话" : "收起对话") + '">' +
     icon(c.threadClosed ? "i-chevron-right" : "i-chevron-down") + "</button>" : "";
 
@@ -633,7 +731,7 @@ function renderBoardTool() {
   if (S.tool !== "select") {
     const tips = {
       chat: "点击画布任意位置，创建一张对话卡片",
-      result: "选择一张卡片生成成果",
+      result: "选择一张卡片创建 Work",
       sticky: "点击画布，放下一张便签",
       text: "点击画布，开始写一段文本",
       frame: "点击画布，框住一组卡片",
@@ -701,7 +799,7 @@ function updateBoardDraft(activate = false) {
   const preview = existing || document.createElement("aside");
   if (!existing) {
     preview.className = "board-draft";
-    preview.innerHTML = '<strong>用户 · 草稿</strong><p></p>';
+    preview.innerHTML = '<p></p>';
   }
   boardDraftTarget = target;
   const body = $("p", preview);
@@ -721,28 +819,24 @@ const INPUT_MODE_LABELS = { continue: "继续当前对话", new: "NewCHAT", bran
 
 function boardMessageHTML(message) {
   const user = message.role === "user";
-  const agent = user ? null : Store.agent(message.agent);
-  const author = user ? "用户" : message.agentName || agent.name;
-  const text = user ? message.text : stripMd(message.text).slice(0, 180);
-  const thinking = message.pending && !text && !!message.reasoning;
-  return '<article class="board-message ' + (user ? "user" : "ai") +
-    ((S.selectedMessageRefs || []).some(ref=>ref.messageId===message.id) ? " selected" : "") + '" data-message-id="' + esc(message.id) + '"' +
-    (message.pending ? ' data-board-stream' : '') +
+  const selected = (S.selectedMessageRefs || []).some(ref => ref.messageId === message.id);
+  const model = Store.model(message.model);
+  const thinking = message.pending && !message.text && !!message.reasoning;
+  const text = user ? message.text : stripMd(message.text || (thinking ? message.reasoning : ""));
+  return '<article tabindex="0" class="board-message ' + (user ? 'user' : 'ai') + (selected ? ' selected' : '') + (message.reaction ? ' has-reaction' : '') +
+    '" data-message-id="' + esc(message.id) + '"' + (message.pending ? ' data-board-stream' : '') +
     ' style="translate:' + (Number(message.boardX) || 0) + 'px ' + (Number(message.boardY) || 0) + 'px">' +
-    '<span class="board-message-avatar">' + icon(user ? "i-user" : message.agentIcon || agent.icon || "i-bot") + "</span>" +
-    '<strong>' + esc(author) + '</strong>' +
-    (message.pending ? "" :
-      '<button class="message-bookmark" data-action="mark-message" aria-label="' + (message.bookmarked ? "取消收藏" : "收藏") +
-      '" aria-pressed="' + !!message.bookmarked + '">' + icon("i-bookmark") + "</button>") +
-    (user ? "" : '<span class="board-message-model">' + esc(message.demo ? "演示回复" : Store.model(message.model).short) + "</span>") +
-    (message.pending ? '<span class="board-reason"' + (thinking ? "" : " hidden") + '>深度思考中</span>' : "") +
-    '<p>' + esc(text || (thinking ? stripMd(message.reasoning).slice(0, 180) :
-      message.pending ? "正在生成…" : message.error || "输入你的问题")) + "</p>" +
+    reactionControl(message) +
+    (user ? '' : '<div class="board-model"><span class="board-model-icon">' + icon("i-bot") + '</span><span class="board-message-model">' +
+      esc(message.demo ? "演示回复" : model.name || model.short) + '</span></div>' +
+      '<h3 class="board-message-title">' + esc(message.summary || (message.pending ? "正在回复…" : message.error ? "回复未完成" : message.summaryStatus === "pending" ? "正在生成总结…" : message.summaryStatus === "failed" ? "总结暂不可用" : "对话回复")) + '</h3>') +
+    (!user && message.pending ? '<span class="board-reason"' + (thinking ? '' : ' hidden') + '>思考中</span>' : '') +
+    '<p>' + esc(text || (message.pending ? '正在生成…' : message.error || (user ? '附件提问' : '暂无正文'))) + '</p>' +
     messageFilesHTML(message) +
-    (message.error ? '<button class="btn sm" data-action="retry-turn" data-id="' + esc(message.id) + '">重试</button>' : "") +
-    (user || message.pending || message.error ? "" : ["left", "right"].map(side =>
-      '<button class="message-branch ' + side + '" data-action="branch-message" aria-label="从此回复新建分支">' + icon("i-plus") + "</button>").join("")) +
-    "</article>";
+    (message.error ? '<button class="btn sm" data-action="retry-turn" data-id="' + esc(message.id) + '">重试</button>' : '') +
+    (user || message.pending || message.error ? '' : ['left','right'].map(side =>
+      '<button class="message-branch ' + side + '" data-action="branch-message" aria-label="从此回复新建分支"></button>').join('')) +
+    '</article>';
 }
 
 function hiddenBoardMessages(card) {
@@ -782,14 +876,13 @@ function boardThreadContents(card, folded) {
   if (card.threadClosed) return "";
   const messages = card.messages || [];
   const hidden = hiddenBoardMessages(card);
-  const favorites = hidden.filter(m => m.bookmarked);
+  const favorites = hidden.filter(m => m.reaction);
   const hiddenRounds = Math.max(1, hidden.filter(m => m.role === "user").length);
   const canToggleHistory = hidden.length || card.historyOpen;
   return (favorites.length ? '<div class="board-favorites">' + favorites.map(m => boardMessageHTML(m)).join("") + "</div>" : "") +
     (canToggleHistory ? '<button class="thread-fold" data-action="toggle-history" data-id="' + esc(card.id) + '" aria-expanded="' +
       !!card.historyOpen + '">' + icon("i-layers") + (card.historyOpen ? "收起历史" : "已折叠 " + hiddenRounds + " 条对话") + "</button>" : "") +
     messages.slice(hidden.length).map(m => boardMessageHTML(m)).join("") +
-    (card.branchFrom && !messages.length ? '<p class="branch-placeholder">在下方输入问题</p>' : "") +
     (folded.length ? '<div class="branch-index">' + folded.map(branch => {
       const prompt = branch.messages?.find(m => m.role === "user");
       const preview = prompt?.text || prompt?.attachments?.[0]?.name || "";
@@ -885,7 +978,7 @@ function renderBoard() {
   renderBoardTool();
   layer.innerHTML = cards.map((c, i) => {
     const root = cardHTML(c, i);
-    if (!c.chatThread) return root;
+    if (!isConversationCard(c) || WhiteboardObjects.isObject(c)) return root;
     const folded = foldedBoardBranches(c);
     return root + '<section class="board-thread" data-thread-id="' + esc(c.id) +
       '" data-folded="' + esc(folded.map(branch => branch.id).join(",")) +
@@ -1175,7 +1268,7 @@ function positionSelectionToolbar() {
   let y=above>=bounds.top ? above : below+height<=bounds.bottom ? below :
     anchor.top-bounds.top>bounds.bottom-anchor.bottom ? bounds.top : bounds.bottom-height;
   y=clamp(y,bounds.top,bounds.bottom-height);
-  const obstacles=[...document.querySelectorAll("#board-pane .board-toolbar,#board-zoom,#board-minimap,#board-pane .board-status,#dock-wrap,.board-draft")]
+  const obstacles=[...document.querySelectorAll("#board-pane .board-toolbar,#board-zoom,#board-minimap,#board-pane .board-status,#dock-wrap,.board-draft,.thread-toggle,#cards-layer .card,#cards-layer .board-message")]
     .filter(visibleBoardElement).map(el=>el.getBoundingClientRect()).filter(b=>intersects(b,bounds));
   const candidates=[{x,y}];
   for(const o of obstacles)candidates.push({x:o.right+8,y},{x:o.left-width-8,y});
@@ -1245,9 +1338,8 @@ function renderSelectionBar() {
   const hasChat = cards.some((c) => (c.messages || []).length || c.type === "result" || c.type === "folder" || c.type === "note");
   bar.innerHTML =
     '<span class="sel-count">已选 ' + n + " 张</span>" +
-    '<button class="sel-btn primary" data-action="generate"' + modelAttrs + '>' + icon("i-file-spark") + "<span>生成成果</span></button>" +
-    '<button class="sel-btn" data-action="compare"' + modelAttrs + '>' + icon("i-layers") + "<span>对比分析</span></button>" +
-    '<button class="sel-btn" data-action="chat-from-selection"' + modelAttrs + '>' + icon("i-message") + "<span>新对话</span></button>" +
+    '<button class="sel-btn primary" data-action="generate"' + modelAttrs + '>' + icon("i-egg-cracked") + "<span>新 Work</span></button>" +
+    '<button class="sel-btn" data-action="chat-from-selection"' + modelAttrs + '>' + icon("i-message") + "<span>新 Chat</span></button>" +
     '<button class="sel-btn" data-action="delete-selected"' + (S.selectedMessageRefs.length ? ' disabled title="请选中对话顶部卡片后操作整段对话"' : '') + '>' + icon("i-trash") + "<span>删除</span></button>" +
     '<button class="sel-close" data-action="clear-selection" title="取消选择">' + icon("i-x") + "</button>";
   bar.classList.add("show");
@@ -1271,7 +1363,6 @@ function renderDock(selection) {
   if (inactiveDock) inactiveDock.replaceChildren();
 
   const model = Store.model(S.modelId);
-  const agent = Store.agent(S.agentId);
   const selected = Store.selectedCards();
   const chatCard = S.mode !== "board" && S.activeChatCardId ? Store.card(S.activeChatCardId) : null;
   const nodeCard = composerCard();
@@ -1306,7 +1397,6 @@ function renderDock(selection) {
       '<button class="model-btn" data-action="pick-model" title="切换模型">' +
         '<span class="m-dot" style="background:' + model.color + '"></span><span class="m-name">' +
         esc(S.availableModels.length ? model.short : S.modelStatus === "checking" ? "检测模型…" : "模型") + "</span>" + icon("i-chevron-down") + "</button>" +
-      '<button class="model-btn" data-action="pick-agent" title="选择智能体">' + icon(agent.icon) + '<span class="m-name">' + esc(agent.name) + "</span></button>" +
       '<button class="send-btn ' + (S.generating ? "generating" : "") + '" data-action="send" title="' +
         (S.generating ? "停止生成" : "发送 (Enter)") + '"' +
         (composerCanSend() ? "" : " disabled") + ">" +
@@ -1411,7 +1501,6 @@ function renderChat() {
   }
 
   const model = Store.model(card.model || S.modelId);
-  const agent = card.agent ? Store.agent(card.agent) : null;
   const msgs = card.messages || [];
   scroll.innerHTML =
     '<div class="chat-thread">' +
@@ -1419,7 +1508,6 @@ function renderChat() {
         '<button class="cc-back" data-action="to-board">' + icon("i-arrow") + "返回白板</button>" +
         '<span class="cc-title">' + esc(card.title) + "</span>" +
         '<span class="msg-model">' + esc(model.short) + "</span>" +
-        (agent ? '<span class="tag agent">' + icon(agent.icon) + esc(agent.name) + "</span>" : "") +
         '<span class="text-meta" style="margin-left:auto;color:var(--ink-4)">' + msgs.length + " 条消息</span>" +
       "</div>" +
       msgs.map(m => messageHTML(m)).join("") +
@@ -1432,7 +1520,6 @@ function messageHTML(m) {
     return '<div class="msg user" data-message-id="' + esc(m.id || "") + '"><div class="msg-body">' + esc(m.text) + messageFilesHTML(m) + "</div></div>";
   }
   const model = Store.model(m.model || S.modelId);
-  const agent = Store.agent(m.agent);
   const streaming = m.pending;
   const sources = (m.sources || []).flatMap(source => {
     const link = typeof source === "string" ? source : source?.url || source?.link;
@@ -1451,10 +1538,10 @@ function messageHTML(m) {
     ' <button class="btn sm" data-action="retry-turn" data-id="' + esc(m.id) + '">重试</button></div>' : "";
   return (
     '<div class="msg ai" data-message-id="' + esc(m.id || "") + '"' + (streaming ? ' data-stream-reply' : '') + '>' +
-      '<span class="msg-avatar">' + icon(m.agentIcon || agent.icon || "i-bot") + "</span>" +
+      '<span class="msg-avatar">' + icon("i-bot") + "</span>" +
       '<div class="msg-body">' +
-        '<div class="msg-meta"><b>' + esc(m.agentName || agent.name) + '</b><span class="msg-model">' +
-        esc(m.demo ? "演示回复" : model.short) + "</span><span>" + esc(m.time || "") + "</span></div>" +
+        '<div class="msg-meta"><b>' + esc(m.demo ? "演示回复" : model.name || model.short) + '</b><span class="msg-model">' +
+        '' + "</span><span>" + esc(m.time || "") + "</span></div>" +
         thinking +
         '<div class="msg-text">' + (streaming && !m.text ? "正在生成…" : mdToHtml(m.text)) + "</div>" +
         (sources.length ? '<div class="source-row">' + sources.join("") + "</div>" : "") +
@@ -1625,7 +1712,7 @@ function renderResults() {
           "</article>"
         ).join("") + "</div>"
       : '<div class="empty-state">' + '<span class="es-ico">' + icon("i-folder") + "</span>" +
-        "<b>还没有这类成果</b><p>回到白板，框选几张对话卡片，点「生成成果」就能沉淀第一份调研文档。</p>" +
+        "<b>还没有这类成果</b><p>回到白板，框选几张对话卡片，点「新 Work」就能沉淀第一份调研文档。</p>" +
         '<button class="btn primary" data-action="back-to-board">' + icon("i-grid") + "去白板框选卡片</button></div>");
 }
 
@@ -1663,6 +1750,7 @@ function renderHistory() {
 
 /* ---------------- 工具与弹层 ---------------- */
 function setTool(tool) {
+  if (tool !== "text") WhiteboardObjects.cancelCreate();
   S.tool = tool;
   $$(".tool-btn[data-tool]").forEach((b) => b.classList.toggle("active", b.dataset.tool === tool));
   renderBoardTool();
@@ -1696,19 +1784,12 @@ function openSettingsModal() {
     '<div class="field"><label>AI 服务</label><div id="ai-status" class="model-status">' +
       icon("i-refresh") + "正在检测本地代理…" +
       '</div></div>' +
-    '<div class="field"><label>智能体</label><div class="settings-agents">' +
-      Store.agents().map(agent => '<button class="btn sm" data-action="edit-agent" data-id="' + esc(agent.id) + '">' +
-        icon(agent.icon) + esc(agent.name) + "</button>").join("") +
-      '<button class="btn sm" data-action="new-agent">' + icon("i-plus") + "新建智能体</button></div></div>" +
-    '<div class="field"><label>快捷键</label><div class="text-meta" style="display:grid;grid-template-columns:1fr 1fr;gap:6px;color:var(--ink-3)">' +
-      ["Ctrl F 搜索 IDEA", "Ctrl B 收起项目栏", "Ctrl Z 撤销", "V / H / S / A 工具", "Enter 发送", "Esc 关闭浮层"].map((k) => '<span style="display:flex;gap:6px"><kbd style="font-family:var(--font-mono);border:1px solid var(--line);border-radius:4px;padding:0 4px;background:var(--surface-soft)">' + k.split(" ")[0] + "</kbd>" + k.slice(k.indexOf(" ") + 1) + "</span>").join("") +
-    "</div></div>" +
     '<div class="field"><label>数据</label><div style="display:flex;gap:8px;flex-wrap:wrap">' +
       '<button class="btn sm" data-action="export-snapshot">' + icon("i-download") + "导出本地快照</button>" +
       '<button class="btn sm" data-action="reset-data" style="color:var(--red)">' + icon("i-trash") + "清空并重置演示</button>" +
     "</div></div>" +
     '<div class="text-meta" style="display:flex;align-items:center;gap:8px;margin-top:18px;padding-top:14px;border-top:1px dashed var(--line);color:var(--ink-4)">' +
-      '<svg viewBox="0 0 48 56" style="width:18px;height:21px"><path d="M24 2C13 2 4.5 18.5 4.5 33.5 4.5 45 13 54 24 54s19.5-9 19.5-20.5C43.5 18.5 35 2 24 2Z" fill="#fff" stroke="#1E1C18" stroke-width="3.4"/><circle cx="24" cy="35" r="12.5" fill="#F4B31C"/><path d="M20.2 33.5v6M27.8 33.5v6" stroke="#1E1C18" stroke-width="3.2" stroke-linecap="round"/></svg>' +
+      '<svg data-brand-logo width="18" height="21" viewBox="0 0 48 56" aria-hidden="true">            <path class="egg-shell" d="M24 2C13 2 4.5 18.5 4.5 33.5 4.5 45 13 54 24 54s19.5-9 19.5-20.5C43.5 18.5 35 2 24 2Z"/>            <circle class="egg-yolk" cx="24" cy="35" r="12.5"/>            <path class="egg-eye" d="M20.2 33.5v6"/><path class="egg-eye" d="M27.8 33.5v6"/>          </svg>' +
       "<span>先有蛋 Eggist · v0.9.4 · 本地优先</span></div>",
     '<span class="spacer"></span><button class="btn primary" data-action="close-modal">完成</button>'
   ));
@@ -1940,20 +2021,20 @@ function openGenerateModal() {
     { name: "PPT", icon: "i-presentation", desc: "10 页评审提案" }
   ];
   openModal(modalShell(
-    "把 " + cards.length + " 张卡片变成成果",
+    "从 " + cards.length + " 张卡片创建 Work",
     "AI 会保留原始对话中的判断与证据，生成后可直接导出。",
     '<div class="selected-summary">' +
       cards.map((c) => '<span class="ss-chip">' + icon("i-message") + esc(c.title) + "</span>").join("") +
     "</div>" +
-    '<div class="field"><label>成果类型</label><div class="gen-types">' +
+    '<div class="field"><label>Work 类型</label><div class="gen-types">' +
       types.map((t) =>
         '<button class="gen-type ' + (S.genType === t.name ? "active" : "") + '" data-gen-type="' + t.name + '">' +
           '<span class="gt-ico">' + icon(t.icon) + "</span><span><b>" + t.name + "</b><i>" + t.desc + "</i></span></button>"
       ).join("") +
     "</div></div>" +
-    '<div class="field"><label>成果标题</label><input type="text" id="gen-title" value="' + esc((cards[0].title || "未命名调研") + " · " + S.genType) + '" /></div>',
+    '<div class="field"><label>Work 标题</label><input type="text" id="gen-title" value="' + esc((cards[0].title || "未命名调研") + " · " + S.genType) + '" /></div>',
     '<span class="spacer"></span><button class="btn" data-action="close-modal">取消</button>' +
-    '<button class="btn primary" data-action="gen-confirm">' + icon("i-file-spark") + "开始生成</button>"
+    '<button class="btn primary" data-action="gen-confirm">' + icon("i-egg-cracked") + "开始生成 Work</button>"
   ));
 }
 
@@ -1969,7 +2050,7 @@ async function runGenerate() {
   if (bodyEl) {
     bodyEl.innerHTML =
       '<div class="gen-stream">' +
-        '<div class="gs-head"><span class="gl-ring"></span><b>正在生成「' + esc(type) + '」</b><i>边写边预览，完成后自动归档</i></div>' +
+        '<div class="gs-head"><span class="gl-ring"></span><b>正在生成 Work ·「' + esc(type) + '」</b><i>边写边预览，完成后自动归档</i></div>' +
         '<div class="gs-preview" id="gs-preview"></div>' +
       "</div>";
   }
@@ -2011,7 +2092,7 @@ async function runGenerate() {
 
   const card = {
     id: uid("c"), type: "result", x: maxX + 52, y: avgY, w: 252, expand: 0,
-    kicker: "成果", title: result.title, desc: result.summary,
+    kicker: "Work", title: result.title, desc: result.summary,
     meta: { rounds: 0, branches: 0 }, model: modelId,
     result: { type: result.type, refId: result.id, words: result.words, updated: "刚刚" },
     tokens: res.tokens || 0,
@@ -2030,7 +2111,7 @@ async function runGenerate() {
   Store.save();
   closePreview();
   renderAll();
-  toast("成果已生成，并归档到成果库", "i-sparkles");
+  toast("Work 已生成，并归档到成果库", "i-sparkles");
 }
 
 /* =========================================================
@@ -2091,7 +2172,6 @@ function syncChatEntry(card, p = Store.project()) {
 function createChatCard(opts = {}) {
   const p = Store.project();
   if (!p) return null;
-  const agent = Store.agent(S.agentId);
   const w = 268;
   let x, y;
   if (opts.point) {
@@ -2113,8 +2193,8 @@ function createChatCard(opts = {}) {
   }
   const card = {
     id: uid("c"), type: "chat", x: Math.round(x), y: Math.round(y), w: w, expand: 0,
-    kicker: agent.name, title: opts.title || "新的对话", desc: opts.title ? "" : "选中卡片，在下方开始对话", tags: [],
-    meta: { rounds: 0, branches: 0 }, model: S.modelId, agent: S.agentId,
+    kicker: "对话", title: opts.title || "新的对话", desc: opts.title ? "" : "选中卡片，在下方开始对话", tags: [],
+    meta: { rounds: 0, branches: 0 }, model: S.modelId,
     messages: [], chatThread: true, excerpt: { branchTitles: [] }
   };
   p.board.cards.push(card);
@@ -2154,8 +2234,7 @@ function createBranchFrom(card, dir, messageId) {
   }
   nc.desc = "从「" + card.title + "」长出的新分支，可以换一个模型继续验证。";
   nc.tags = [{ text: "分支", tone: "blue" }];
-  nc.agent = card.agent || S.agentId;
-  nc.kicker = Store.agent(nc.agent).name;
+  nc.kicker = "对话";
   selectComposerCard(nc);
   if (S.mode !== "board") S.activeChatCardId = nc.id;
   Store.save();
@@ -2181,11 +2260,11 @@ function createToolCard(tool, clientX, clientY) {
   if (tool === "chat") {
     card = createChatCard({ point: pt });
   } else if (tool === "sticky") {
-    card = Object.assign(base, { type: "note", w: 210, kicker: "便签", title: "新便签", desc: "记下此刻的想法，稍后可以框选它生成成果。" });
+    card = Object.assign(base, { type: "note", w: 210, kicker: "便签", title: "新便签", desc: "记下此刻的想法，稍后可以选中它创建 Work。" });
   } else if (tool === "text") {
     card = Object.assign(base, { type: "text", w: 260, kicker: "文本", title: "双击编辑这段文本" });
   } else if (tool === "frame") {
-    card = Object.assign(base, { type: "frame", w: 430, kicker: "画框", title: "画框", desc: "把相关卡片拖进这个范围，框选后可以批量生成成果。" });
+    card = Object.assign(base, { type: "frame", w: 430, kicker: "画框", title: "画框", desc: "把相关卡片拖进这个范围，框选后可以创建 Work。" });
   } else {
     card = Object.assign(base, { type: "shape", w: 190, kicker: "形状", title: "想法" });
   }
@@ -2268,16 +2347,6 @@ function duplicateCard(id) {
   renderAll();
   toast("已复制卡片", "i-copy");
 }
-function markCard(id) {
-  const c = Store.card(id);
-  if (!c) return;
-  c.marked = !c.marked;
-  c.excerpt = c.excerpt || {};
-  c.excerpt.marked = c.marked ? (c.desc || c.title) : "";
-  Store.save();
-  renderAll();
-  toast(c.marked ? "已标记为关键结论" : "已取消标记", "i-bookmark");
-}
 function cycleExpand(id) {
   const c = Store.card(id);
   if (!c) return;
@@ -2285,15 +2354,6 @@ function cycleExpand(id) {
   Store.save();
   renderAll();
   requestAnimationFrame(() => { updateLinks(); updateMinimap(); });
-}
-
-function markBoardMessage(cardId, messageId) {
-  const message = Store.card(cardId)?.messages?.find(m => m.id === messageId);
-  if (!message) return;
-  Store.pushHistory();
-  message.bookmarked = !message.bookmarked;
-  Store.save();
-  renderBoard();
 }
 
 function chatGroupIds(ids) {
@@ -2460,7 +2520,6 @@ async function runTurn(card, text, retry, attachments = [], consumeDraft = false
   const p = Store.project();
   if (!p || !card || activeTurn) return;
   const model = Store.model(S.modelId);
-  const agent = Store.agent(S.agentId);
   const controller = new AbortController();
   const user = retry
     ? card.messages.find(m => m.id === retry.replyTo && m.role === "user")
@@ -2481,11 +2540,14 @@ async function runTurn(card, text, retry, attachments = [], consumeDraft = false
   }
   Object.assign(ai, {
     text: "", reasoning: "", sources: [], sticker: null, pending: true,
-    agent: agent.id, agentName: agent.name, agentIcon: agent.icon, model: model.id, time: nowTime()
+    model: model.id, time: nowTime(), replyVersion: uid("reply")
   });
   delete ai.error;
+  delete ai.summary;
+  delete ai.summaryStatus;
+  delete ai.summarySourceVersion;
 
-  const job = { p, card, ai, controller, model, agent };
+  const job = { p, card, ai, controller, model, retry: !!retry };
   activeTurn = job;
   S.generating = true;
   card.thinking = true;
@@ -2501,7 +2563,7 @@ async function runTurn(card, text, retry, attachments = [], consumeDraft = false
   let frame = 0;
   try {
     const result = await Api.askAI({
-      prompt: messageContent(user), model: S.availableModels.find(m => m.id === model.id), agent, history, signal: controller.signal,
+      prompt: messageContent(user), model: S.availableModels.find(m => m.id === model.id), history, signal: controller.signal,
       onDelta: (fullText, reasoning) => {
         if (activeTurn !== job) return;
         ai.text = fullText;
@@ -2524,7 +2586,7 @@ function finishTurn(job, result, error) {
   if (activeTurn !== job) return;
   activeTurn = null;
   S.generating = false;
-  const { p, card, ai, model, agent } = job;
+  const { p, card, ai, model } = job;
   if (!p.board.cards.includes(card)) { renderAll(); return; }
   card.thinking = false;
   delete ai.pending;
@@ -2537,16 +2599,15 @@ function finishTurn(job, result, error) {
   }
   Object.assign(ai, {
     text: result.text, reasoning: result.reasoning || "", sources: result.sources || [],
-    sticker: result.sticker || null, model: result.model || model.id, agent: result.agent || agent.id,
+    sticker: result.sticker || null, model: result.model || model.id,
     demo: !!result.demo
   });
   card.model = ai.model;
-  card.agent = ai.agent;
   card.meta = card.meta || { rounds: 0, branches: 0 };
-  card.meta.rounds = (card.meta.rounds || 0) + 1;
+  card.meta.rounds = (card.messages || []).filter(m => (m.role === "ai" || m.role === "assistant") && !m.pending && !m.error && m.text).length;
   const tokens = result.tokens || Math.round(String(result.text || "").length * 1.8);
   card.tokens = (card.tokens || 0) + tokens;
-  card.kicker = Store.agent(card.agent).name;
+  card.kicker = "对话";
   card.desc = stripMd(result.text).slice(0, 90);
 
   S.usage.today.rounds += 1;
@@ -2556,7 +2617,7 @@ function finishTurn(job, result, error) {
   S.usage.activities.unshift({
     icon: "i-message", tone: "blue",
     title: "「" + String(card.title).slice(0, 18) + "」完成一轮对话",
-    sub: agent.name + " · " + model.short, time: "刚刚"
+    sub: model.short, time: "刚刚"
   });
   if (S.usage.activities.length > 9) S.usage.activities.length = 9;
 
@@ -2564,6 +2625,7 @@ function finishTurn(job, result, error) {
   p.updated = "刚刚";
   if (Store.save() && job.draftNeedsSave) Store.saveDraft();
   renderAll();
+  if (!ai.demo) scheduleReplySummary(p, card, ai);
   if (Store.project() === p) {
     flashSticker(result.sticker);
   }
@@ -2600,11 +2662,11 @@ function updateStreamingReply(card, message) {
   }
   const streamingCard = boardThreadEl(card.id)?.querySelector("[data-board-stream]");
   if (streamingCard) {
-    streamingCard.querySelector("p").textContent = stripMd(message.text || message.reasoning).slice(0, 180) || "正在生成…";
+    streamingCard.querySelector("p").textContent = stripMd(message.text || message.reasoning) || "正在生成…";
     streamingCard.querySelector(".board-reason").hidden = !!message.text || !message.reasoning;
     updateLinks();
   }
-  const body = !card.chatThread && getCardEl(card.id)?.querySelector(".card-body");
+  const body = getCardEl(card.id)?.querySelector(".card-body");
   if (body) {
     let desc = body.querySelector(".card-desc");
     if (!desc) {
@@ -2612,7 +2674,8 @@ function updateStreamingReply(card, message) {
       desc.className = "card-desc";
       body.querySelector(".card-title").after(desc);
     }
-    desc.textContent = stripMd(message.text).slice(0, 90);
+    desc.textContent = boardAnswerPreview(message.text);
+    placeBoardBranches(Store.project());
     updateLinks();
   }
 }
@@ -2895,10 +2958,8 @@ function startLinkDrag(fromId, e) {
     if (t && t.dataset.cardId !== fromId) t.classList.add("link-target");
   };
   const up = (ev) => {
-    document.removeEventListener("pointermove", move);
-    document.removeEventListener("pointerup", up);
-    path.remove();
-    $$("#cards-layer .card").forEach((el) => el.classList.remove("link-target"));
+    cleanup();
+    if (ev.type === "pointercancel") return;
     const under = document.elementFromPoint(ev.clientX, ev.clientY);
     const t = under && under.closest ? under.closest(".card") : null;
     const toId = t ? t.dataset.cardId : null;
@@ -2916,8 +2977,18 @@ function startLinkDrag(fromId, e) {
     renderAll();
     toast("已建立连线", "i-link");
   };
+  const cleanup = () => {
+    document.removeEventListener("pointermove", move);
+    document.removeEventListener("pointerup", up);
+    document.removeEventListener("pointercancel", up);
+    cancelLinkGesture = null;
+    path.remove();
+    $$("#cards-layer .card").forEach((el) => el.classList.remove("link-target"));
+  };
+  cancelLinkGesture = cleanup;
   document.addEventListener("pointermove", move);
   document.addEventListener("pointerup", up);
+  document.addEventListener("pointercancel", up);
 }
 
 function zoomAt(clientX, clientY, factor) {
@@ -2984,7 +3055,7 @@ function openCardMenu(id, anchor) {
       (c.type !== "image" ? popItem("edit-whiteboard", id, "i-type", "编辑文字", "在白板上直接编辑") : '') +
       (c.messages?.length ? popItem("open-card", id, "i-message", "查看历史对话", "保留旧对象附带的对话记录") : '') +
       popItem("duplicate-card", id, "i-copy", "复制", "保留内容和样式") +
-      (c.type !== "image" ? popItem("generate-one", id, "i-file-spark", "生成成果", "使用对象文字") : '') +
+      (c.type !== "image" ? popItem("generate-one", id, "i-egg-cracked", "新 Work", "使用对象文字") : '') +
       popItem("delete-card", id, "i-trash", "删除", "可撤销"), 248);
     return;
   }
@@ -2995,9 +3066,9 @@ function openCardMenu(id, anchor) {
     popItem("continue-card", id, "i-message", "继续对话", "在对话视图中继续追问") +
     popItem("branch-card", id, "i-branch", "创建分支", "从这张卡片长出新节点") +
     popItem("duplicate-card", id, "i-copy", "复制卡片", "保留一份副本") +
-    popItem("mark-card", id, "i-bookmark", c.marked ? "取消标记" : "标记重点", c.marked ? "已标记" : "展开卡片时可见") +
+    popItem("reaction-card", id, "i-sparkles", c.reaction ? "更换表情" : "添加表情", "在白板标记这张卡片") +
     '<div class="popover-sep"></div>' +
-    popItem("generate-one", id, "i-file-spark", "生成成果", "以这张卡片生成一份成果") +
+    popItem("generate-one", id, "i-egg-cracked", "新 Work", "引用这张卡片创建 Work") +
     popItem("delete-card", id, "i-trash", "删除卡片", "可用 Ctrl+Z 撤销"),
     248
   );
@@ -3044,66 +3115,6 @@ async function refreshAvailableModels() {
   if (status) status.innerHTML = renderAiStatus(S.availableModels.length > 0);
 }
 
-function openAgentPopover(anchor) {
-  showPopover(anchor,
-    '<div class="popover-label">智能体</div>' +
-    Store.agents().map((a) =>
-      '<button class="popover-item ' + (a.id === S.agentId ? "active" : "") + '" data-action="set-agent" data-id="' + a.id + '">' +
-        '<span class="pi-ico" style="background:' + a.color + '1f;color:' + a.color + '">' + icon(a.icon) + "</span>" +
-        '<span class="pi-main"><b>' + esc(a.name) + "</b><i>" + esc(a.note) + "</i></span>" +
-        (a.id === S.agentId ? icon("i-check", "pi-check") : "") +
-      "</button>"
-    ).join("") + popItem("new-agent", "", "i-plus", "新建智能体", "设置系统提示词与温度"),
-    258
-  );
-}
-
-function openAgentEditor(id) {
-  const agent = id ? Store.agents().find(a => a.id === id) : null;
-  openModal(modalShell(
-    agent ? "编辑智能体" : "新建智能体",
-    "设置该智能体发送给模型的系统提示词和温度。",
-    '<div class="field"><label for="agent-name">名称</label><input id="agent-name" maxlength="40" value="' + esc(agent?.name || "") + '"></div>' +
-    '<div class="field"><label for="agent-temperature">温度</label><input id="agent-temperature" type="number" min="0" max="2" step="0.01" value="' +
-    esc(agent?.temperature ?? 0.6) + '"></div>' +
-    '<div class="field"><label for="agent-prompt">系统提示词</label><textarea id="agent-prompt" rows="6">' +
-    esc(agent ? Api.agentPrompt(agent) : "") + '</textarea></div><p id="agent-error" class="reply-failure" role="alert"></p>',
-    '<button class="btn" data-action="open-settings">设置</button><span class="spacer"></span>' +
-    '<button class="btn primary" data-action="save-agent" data-id="' + esc(agent?.id || "") + '">保存</button>'
-  ));
-  $("#agent-name").focus();
-}
-
-function saveAgent(id) {
-  const name = $("#agent-name").value.trim();
-  const temperature = $("#agent-temperature").valueAsNumber;
-  const systemPrompt = $("#agent-prompt").value.trim();
-  const error = $("#agent-error");
-  if (!name || !systemPrompt) {
-    error.textContent = "请填写名称和系统提示词";
-    return;
-  }
-  if (!Number.isFinite(temperature) || temperature < 0 || temperature > 2) {
-    error.textContent = "温度须在 0 到 2 之间";
-    return;
-  }
-  const previous = S.agentOverrides;
-  const previousId = S.agentId;
-  const key = id || uid("agent");
-  const base = id ? Store.agent(id) : { icon: "i-bot", color: "#4848f3", note: "自定义智能体" };
-  S.agentOverrides = [...previous.filter(a => a.id !== key), { ...base, id: key, name, temperature, systemPrompt }];
-  if (!id) S.agentId = key;
-  if (!Store.save()) {
-    S.agentOverrides = previous;
-    S.agentId = previousId;
-    error.textContent = "保存失败，请检查本地存储";
-    return;
-  }
-  closeModal();
-  renderDock();
-  toast("已保存智能体：" + name, "i-check");
-}
-
 function openNodeModePopover(anchor) {
   const target = composerCard();
   const preparedBranch = S.inputMode === "branch" ? target : null;
@@ -3148,7 +3159,7 @@ function openCardDetails(c) {
     esc((c.kicker || (TYPE_META[c.type] || {}).label || "卡片") + " · 暂无对话"),
     body,
     '<button class="btn sm" data-action="duplicate-card" data-id="' + c.id + '">' + icon("i-copy") + "复制</button>" +
-    '<button class="btn sm" data-action="generate-one" data-id="' + c.id + '">' + icon("i-file-spark") + "生成成果</button>" +
+    '<button class="btn sm" data-action="generate-one" data-id="' + c.id + '">' + icon("i-egg-cracked") + "新 Work</button>" +
     '<span class="spacer"></span>' +
     '<button class="btn sm" data-action="branch-card" data-id="' + c.id + '">' + icon("i-branch") + "分支</button>" +
     '<button class="btn sm primary" data-action="continue-card" data-id="' + c.id + '">' + icon("i-message") + "继续对话</button>",
@@ -3274,11 +3285,12 @@ function exportSnapshot() {
     app: "Eggist",
     version: "0.9.4",
     exportedAt: new Date().toISOString(),
+    dataVersion: 2,
+    migrationBackup: Store.originalData(),
     projects: Store.snapshotProjects(),
     usage: S.usage,
     notifications: S.notifications,
-    modelId: S.modelId,
-    agentId: S.agentId
+    modelId: S.modelId
   };
   const ok = downloadFile("eggist-snapshot-" + Date.now() + ".json", JSON.stringify(payload, null, 2), "application/json;charset=utf-8");
   toast(ok ? "本地快照已开始下载" : "导出失败，请稍后再试", ok ? "i-download" : "i-x");
@@ -3354,6 +3366,10 @@ function onClick(e) {
   if (sectionEl) {
     S.sidebarOpen = false;
     const projectId = sectionEl.closest("[data-project]")?.dataset.project;
+    if (sectionEl.dataset.section === "chat" && projectId) {
+      const alreadyInChat = projectId === S.activeProjectId && S.view === "workspace" && S.mode === "chat";
+      openChatLists[projectId] = alreadyInChat ? !(openChatLists[projectId] ?? true) : true;
+    }
     if (projectId && projectId !== S.activeProjectId) openProject(projectId);
     openSection(sectionEl.dataset.section);
     return;
@@ -3363,7 +3379,7 @@ function onClick(e) {
     closePopover();
     S.sidebarOpen = false;
     if (projectRow.dataset.projectRow !== S.activeProjectId) openProject(projectRow.dataset.projectRow);
-    else renderAll();
+    else { openProjects[S.activeProjectId] = true; renderAll(); }
     return;
   }
   const toolEl = e.target.closest("[data-tool]");
@@ -3407,6 +3423,8 @@ function handleAction(el) {
       openNewProjectModal();
       break;
     case "new-chat": {
+      openProjects[id] = true;
+      openChatLists[id] = true;
       if (id !== S.activeProjectId) openProject(id, { mode: "chat" });
       Store.pushHistory();
       const card = createChatCard();
@@ -3420,6 +3438,10 @@ function handleAction(el) {
     case "toggle-project":
       toggleProject(id);
       break;
+    case "toggle-chats":
+      openChatLists[id] = !(openChatLists[id] ?? true);
+      renderSidebar();
+      break;
     case "open-usage":
       openUsageModal();
       break;
@@ -3428,14 +3450,6 @@ function handleAction(el) {
       break;
     case "open-settings":
       openSettingsModal();
-      break;
-    case "new-agent":
-    case "edit-agent":
-      closePopover();
-      openAgentEditor(id);
-      break;
-    case "save-agent":
-      saveAgent(id);
       break;
     case "recheck-proxy":
       Api.setProxyStatus(null);
@@ -3599,13 +3613,10 @@ function handleAction(el) {
       renderBoard();
       break;
     }
-    case "branch-message":
-    case "mark-message": {
+    case "branch-message": {
       const message = el.closest("[data-message-id]");
       const cardId = message?.closest("[data-thread-id]")?.dataset.threadId;
-      if (!cardId) break;
-      if (action === "branch-message") createBranchFrom(Store.card(cardId), "right", message.dataset.messageId);
-      else markBoardMessage(cardId, message.dataset.messageId);
+      if (cardId) createBranchFrom(Store.card(cardId), "right", message.dataset.messageId);
       break;
     }
     case "branch-card": {
@@ -3633,10 +3644,6 @@ function handleAction(el) {
     }
     case "duplicate-card":
       dupAndRefresh(id);
-      break;
-    case "mark-card":
-      closePopover();
-      markCard(id);
       break;
     case "delete-card":
       closePopover();
@@ -3747,10 +3754,6 @@ function handleAction(el) {
       closePopover();
       openModelPopover(el);
       break;
-    case "pick-agent":
-      closePopover();
-      openAgentPopover(el);
-      break;
     case "set-model": {
       if (!S.availableModels.some(m => m.id === id)) break;
       S.modelId = id;
@@ -3761,13 +3764,23 @@ function handleAction(el) {
       toast("已切换模型：" + Store.model(id).name, "i-bot");
       break;
     }
-    case "set-agent": {
-      if (!Store.agents().some(a => a.id === id)) break;
-      S.agentId = id;
-      Store.save();
-      closePopover();
-      renderDock();
-      toast("已切换智能体：" + Store.agent(id).name, "i-sparkles");
+    case "reaction-message": {
+      const messageEl = el.closest("[data-message-id]");
+      openReactionPicker(el, messageEl?.closest("[data-thread-id]")?.dataset.threadId, messageEl?.dataset.messageId);
+      break;
+    }
+    case "reaction-card":
+      openReactionPicker(el, id);
+      break;
+    case "choose-reaction":
+      saveReaction(el.dataset.project, id, el.dataset.message, el.dataset.reaction || "");
+      break;
+    case "more-reactions": {
+      const panel = $(".emoji-expanded");
+      panel.hidden = !panel.hidden; el.setAttribute("aria-expanded", !panel.hidden);
+      // Clamp the expanded picker after its height changes.
+      const root = $("#popover-root");
+      root.style.top = Math.max(12, Math.min(parseFloat(root.style.top), innerHeight - root.offsetHeight - 12)) + "px";
       break;
     }
     case "quick":
@@ -3930,6 +3943,9 @@ function onKeyDown(e) {
   const mod = e.ctrlKey || e.metaKey;
 
   if (e.key === "Escape") {
+    if (S.view === "workspace" && S.mode !== "chat" && S.tool !== "select" && S.tool !== "hand") {
+      e.preventDefault(); cancelBoardTool(); return;
+    }
     if ($("#search-overlay").classList.contains("open")) { closeSearch(); return; }
     if ($("#modal-root").classList.contains("open")) { closeModal(); return; }
     if (popoverAnchor?.dataset.action === "node-mode") { closePopover(true); return; }
@@ -4048,6 +4064,7 @@ function bindEvents() {
     canvas.addEventListener("pointerdown", onCanvasPointerDown);
     canvas.addEventListener("wheel", onWheel, { passive: false });
     canvas.addEventListener("contextmenu", (e) => {
+      if (S.tool !== "select" && S.tool !== "hand") { e.preventDefault(); cancelBoardTool(); return; }
       const cardEl = e.target.closest(".card");
       if (cardEl) { e.preventDefault(); openCardMenu(cardEl.dataset.cardId, cardEl); }
     });
@@ -4103,6 +4120,11 @@ function boot() {
   $("#board-pane .board-controls").addEventListener('scroll',scheduleSelectionToolbar,{passive:true});
   renderAll();
   refreshAvailableModels();
+  if (Store.migrationBlocked()) {
+    const status = $("#save-text");
+    if (status) status.textContent = "旧数据备份失败：请先在设置中导出快照";
+    toast("旧数据备份失败，已保留原存档。请在设置中导出快照后释放存储空间", "i-x");
+  }
   if (S.view === "workspace" && S.mode === "board") {
     requestAnimationFrame(() => {
       ensureBoardView();
@@ -4112,7 +4134,7 @@ function boot() {
     });
   }
   setTimeout(() => {
-    toast("提示：框选卡片即可生成成果，Ctrl+F 随时找回 IDEA", "i-sparkles");
+    toast("提示：选中卡片即可创建 Work，Ctrl+F 随时找回 IDEA", "i-sparkles");
   }, 800);
 }
 

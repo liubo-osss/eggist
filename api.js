@@ -14,14 +14,7 @@ const Api = (() => {
   let healthChecked = 0;
   const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
-  /* ---------- Agent 系统提示词 ---------- */
-  const AGENT_PROMPTS = {
-    explorer: "你是 Eggist 里的「项目开罐器」。用户在做项目前期调研。请把模糊的想法拆成可执行的研究步骤，输出用 Markdown，结构清晰，语气简洁，多用「###」和列表。结尾给一个可操作的下一步。",
-    researcher: "你是 Eggist 里的「调研员」。擅长检索、归纳和提炼，要有证据意识，明确区分事实与推断。输出用 Markdown，给出可验证的假设。",
-    critic: "你是 Eggist 里的「批判者」。专门挑战已有结论，指出逻辑漏洞、反例和未验证的假设，不做和事佬。语气直接但不抬杠。输出用 Markdown。",
-    analyst: "你是 Eggist 里的「商业分析师」。关注市场规模、竞品差异、盈利模式和风险。给出可执行的商业判断，输出用 Markdown。",
-    writer: "你是 Eggist 里的「写作者」。把零散素材组织成结构清晰、可读性强的文档。输出用 Markdown。"
-  };
+  const SYSTEM_PROMPT = "你是 Eggist 的 AI 助手。帮助用户调研、思考和整理资料，区分事实与推断，使用清晰简洁的 Markdown 回答。";
 
   /* ---------- 代理健康检测 ---------- */
   async function checkProxy(force) {
@@ -126,22 +119,18 @@ const Api = (() => {
     return readReplyStream(response, onDelta);
   }
 
-  function agentPrompt(agent) {
-    return agent?.systemPrompt ?? AGENT_PROMPTS[agent?.id] ?? AGENT_PROMPTS.explorer;
-  }
-
-  async function realChat({ prompt, model, agent, history, signal, onDelta }) {
+  async function realChat({ prompt, model, history, signal, onDelta }) {
     const messages = [
-      { role: "system", content: agentPrompt(agent) },
+      { role: "system", content: SYSTEM_PROMPT },
       ...history,
       { role: "user", content: prompt }
     ];
-    const result = await requestReply(messages, { model: model?.id, temperature: agent?.temperature, signal }, onDelta);
+    const result = await requestReply(messages, { model: model?.id, signal }, onDelta);
     const text = result.text.trim();
     if (!text) throw new Error("模型未返回正文，可重试");
     return {
       ...result, text, sticker: pickSticker(text), sources: Array.isArray(result.sources) ? result.sources : [],
-      model: result.model || model?.id, agent: agent?.id || "explorer",
+      model: result.model || model?.id,
       tokens: result.usage?.total_tokens ?? countTokens(prompt) + countTokens(text)
     };
   }
@@ -198,7 +187,7 @@ const Api = (() => {
   /* =========================================================
      Mock 回退（保留演示能力，代理不可用时使用）
      ========================================================= */
-  function mockReply(prompt, modelName, agentName) {
+  function mockReply(prompt, modelName) {
     const p = prompt || "";
     const prefix = modelName ? `（${modelName}）` : "";
     if (/竞品|对比|比较|vs|差异/i.test(p)) {
@@ -207,7 +196,7 @@ const Api = (() => {
         steps: [
           { icon: "i-globe", label: "联网检索竞品资料", detail: "命中 6 个来源", done: true },
           { icon: "i-layers", label: "抽取 3 个对照维度", detail: "入口 / 组织 / 成果", done: true },
-          { icon: "i-check", label: "生成初步结论", detail: agentName || "调研员", done: true }
+          { icon: "i-check", label: "生成初步结论", detail: "交叉验证", done: true }
         ],
         sources: ["w3", "w6"],
         sticker: "🤔"
@@ -217,7 +206,7 @@ const Api = (() => {
       text: `我把这个问题放回当前节点看：${p ? `「${p.slice(0, 42)}${p.length > 42 ? "…" : ""}」` : "你刚才的思路"}。\n\n可以先做三件事：\n- 把它拆成一个**可以被证伪的假设**；\n- 找出 2 个能验证它的最小动作；\n- 把结论挂回白板，方便之后找回。`,
       steps: [
         { icon: "i-compass", label: "理解上下文", detail: "读取 1 张卡片", done: true },
-        { icon: "i-sparkles", label: "生成下一步", detail: agentName || "项目开罐器", done: true }
+        { icon: "i-sparkles", label: "生成下一步", detail: "整理研究方向", done: true }
       ],
       sources: ["w2", "w6"],
       sticker: "🐣"
@@ -230,18 +219,31 @@ const Api = (() => {
     setProxyStatus,
 
     listModels,
-    agentPrompt,
+    async summarizeReply({ prompt = "", reply, signal } = {}) {
+      if (typeof reply !== "string" || !reply.trim()) throw new Error("没有可总结的回复");
+      const timeout = AbortSignal.timeout(8500);
+      const response = await fetch(PROXY_URL + "/summary", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+        body: JSON.stringify({ prompt, reply })
+      });
+      const data = await response.json();
+      if (!response.ok || typeof data.summary !== "string" || !data.summary.trim() || Array.from(data.summary).length > 10) {
+        throw new Error("短总结暂不可用");
+      }
+      return data;
+    },
 
-    async askAI({ prompt, model, agent, history = [], signal, onDelta }) {
+    async askAI({ prompt, model, history = [], signal, onDelta }) {
       const ok = await checkProxy();
       signal?.throwIfAborted();
-      if (ok) return realChat({ prompt, model, agent, history, signal, onDelta });
+      if (ok) return realChat({ prompt, model, history, signal, onDelta });
       await wait(700 + Math.random() * 400);
       signal?.throwIfAborted();
-      const reply = mockReply(prompt, model ? model.short : "DeepSeek", agent ? agent.name : "");
+      const reply = mockReply(prompt, model ? model.short : "DeepSeek");
       return {
         ...reply, sources: [], demo: true,
-        model: model?.id || null, agent: agent?.id || "explorer",
+        model: model?.id || null,
         tokens: 420 + Math.floor(Math.random() * 300)
       };
     },
@@ -350,17 +352,16 @@ const Api = (() => {
       if (ok) {
         try {
           const obj = await realJson([
-            { role: "system", content: "你是「批判者」。对以下卡片做交叉验证，找出结论冲突与空白。返回 JSON：{ conclusion: string, conflicts: string[], gaps: string[], next: string }。" },
+            { role: "system", content: "对以下卡片做交叉验证，找出结论冲突与空白。返回 JSON：{ conclusion: string, conflicts: string[], gaps: string[], next: string }。" },
             { role: "user", content: cards.map((c, i) => `${i + 1}. ${c.title}${c.desc ? "：" + c.desc : ""}`).join("\n") }
           ]);
           const text = `### 结论\n${obj.conclusion || ""}\n\n### 潜在冲突\n${(obj.conflicts || []).map(x => `- ${x}`).join("\n") || "- 暂未发现明显冲突"}\n\n### 证据空白\n${(obj.gaps || []).map(x => `- ${x}`).join("\n") || "- 证据相对充分"}\n\n### 下一步\n${obj.next || ""}`;
           return {
             text,
-            steps: [{ icon: "i-layers", label: "交叉验证 " + cards.length + " 张卡片", detail: "批判者视角", done: true }],
+            steps: [{ icon: "i-layers", label: "交叉验证 " + cards.length + " 张卡片", detail: "对比分析", done: true }],
             sources: ["w3", "w6"],
             sticker: "🤔",
             model: "deepseek-chat",
-            agent: "critic",
             tokens: countTokens(text)
           };
         } catch (e) {
@@ -371,11 +372,10 @@ const Api = (() => {
       await wait(900);
       return {
         text: `### 结论\n这 ${cards.length} 张卡片的主线基本一致，但有两处需要验证。\n\n### 潜在冲突\n- 对「用户是谁」的定义不够统一。\n- 对「先发散还是先收敛」的顺序有分歧。\n\n### 证据空白\n- 缺少一手用户访谈。\n- 缺少竞品的实际操作录屏。`,
-        steps: [{ icon: "i-layers", label: "交叉验证", detail: "批判者视角", done: true }],
+        steps: [{ icon: "i-layers", label: "交叉验证", detail: "对比分析", done: true }],
         sources: ["w3", "w6"],
         sticker: "🤔",
         model: "deepseek-chat",
-        agent: "critic",
         tokens: 500
       };
     },
