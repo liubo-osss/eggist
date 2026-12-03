@@ -7,6 +7,7 @@
 <title>先有蛋 Eggist · 快速发散，快速验证，快速找回</title>
 <meta name="description" content="Eggist 先有蛋 —— 面向项目前期调研的 AI 对话 + 无限白板工作台。" />
 <link rel="stylesheet" href="./styles.css?v=20261201fix2" />
+<link rel="stylesheet" href="./codex.css?v=20261203codex" />
 </head>
 <body data-view="workspace" data-mode="chat">
 
@@ -113,6 +114,7 @@ SOFTWARE.
   <symbol id="i-eye" viewBox="0 0 24 24"><path d="M10 12a2 2 0 1 0 4 0a2 2 0 0 0 -4 0"/><path d="M21 12c-2.4 4 -5.4 6 -9 6c-3.6 0 -6.6 -2 -9 -6c2.4 -4 5.4 -6 9 -6c3.6 0 6.6 2 9 6"/></symbol>
   <symbol id="i-send" viewBox="0 0 24 24"><path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/></symbol>
   <symbol id="i-telescope" viewBox="0 0 24 24"><path d="m10.1 9.9 8.9-8.9"/><path d="M2 12 9.5 4.5"/><path d="m11 10-9 11 9-2"/><circle cx="17" cy="7" r="3"/></symbol>
+  <symbol id="i-terminal" viewBox="0 0 24 24"><path d="M5 7l5 5l-5 5"/><path d="M12 19l7 0"/></symbol>
 
   <symbol id="i-bold" viewBox="0 0 24 24"><path d="M7 5h6a3.5 3.5 0 0 1 0 7h-6l0 -7" />
   <path d="M13 12h1a3.5 3.5 0 0 1 0 7h-7v-7" /></symbol>
@@ -150,6 +152,9 @@ SOFTWARE.
         <svg><use href="#i-project-solid"/></svg><span>项目</span>
         <span class="nav-badge" id="nav-badge-chat" style="display:none">3</span>
         <span class="nav-plus" data-action="new-project" role="button" tabindex="0" title="新建项目"><svg><use href="#i-plus"/></svg></span>
+      </button>
+      <button class="nav-item" data-nav="codex">
+        <svg><use href="#i-terminal"/></svg><span>Codex</span>
       </button>
     </nav>
 
@@ -297,6 +302,9 @@ SOFTWARE.
     <section class="view view-history" id="view-history">
       <div class="page-scroll"><div class="page-inner" id="history-inner"></div></div>
     </section>
+
+    <!-- Codex（本地 CLI 会话） -->
+    <section class="view view-codex" id="view-codex"></section>
     <aside class="right-panel" id="right-panel" aria-hidden="true" inert>
       <div class="right-head" id="right-head"></div>
       <div class="right-body" id="right-body"></div>
@@ -860,5 +868,6 @@ const WhiteboardObjects = (() => {
 <script src="./assets/emoji/fluent/catalog.js?v=20261201b"></script>
 <script src="./state.js?v=20261201b"></script>
 <script src="./app.js?v=20261201fix2"></script>
+<script src="./codex.js?v=20261203codex"></script>
 </body>
 </html>

@@ -63,7 +63,8 @@ const STATIC_ROOT = path.join(__dirname, "..");
 const PUBLIC_FILES = new Map([
   ["/index.html", "text/html; charset=utf-8"],
   ["/styles.css", "text/css; charset=utf-8"],
-  ...["/app.js", "/state.js", "/api.js", "/mock.js"].map(file => [file, "application/javascript; charset=utf-8"])
+  ["/codex.css", "text/css; charset=utf-8"],
+  ...["/app.js", "/state.js", "/api.js", "/mock.js", "/codex.js"].map(file => [file, "application/javascript; charset=utf-8"])
 ]);
 for (const name of ["eggist-logo.png", "eggist-logo@1.5x.png", "eggist-logo@2x.png", "eggist-logo@3x.png", "eggist-logo@4x.png"]) {
   PUBLIC_FILES.set("/assets/brand/" + name, "image/png");
@@ -244,6 +245,9 @@ function callSerpAPI(query, num) {
   });
 }
 
+/* ---------- Codex 接入路由 ---------- */
+const codexRoutes = require("./codexHarness/index.cjs")({ sendJson, readBody, corsHeaders });
+
 /* ---------- 请求处理 ---------- */
 const server = http.createServer(async (req, res) => {
   res._reqOrigin = req.headers.origin;
@@ -256,6 +260,11 @@ const server = http.createServer(async (req, res) => {
 
   const url = new URL(req.url, "http://localhost");
   const pathname = url.pathname;
+
+  if (pathname.startsWith("/codex/")) {
+    const handled = await codexRoutes.handle(req, res, pathname);
+    if (handled) return;
+  }
 
   if (req.method === "GET" && pathname === "/health") {
     sendJson(res, 200, {

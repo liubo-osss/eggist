@@ -149,6 +149,7 @@ function viewLabel() {
   if (S.view === "home") return "首页";
   if (S.view === "results") return "成果库";
   if (S.view === "history") return "聊天记录";
+  if (S.view === "codex") return "Codex";
   return S.mode === "split" ? "双栏" : S.mode === "board" ? "白板" : "对话";
 }
 
@@ -364,7 +365,8 @@ function renderSidebar() {
 
   // 顶部导航
   $$(".side-nav .nav-item").forEach((el) => {
-    el.classList.toggle("active", el.dataset.nav === "home" ? S.view === "home" : S.view === "workspace");
+    const nav = el.dataset.nav;
+    el.classList.toggle("active", nav === "home" ? S.view === "home" : nav === "codex" ? S.view === "codex" : S.view === "workspace");
   });
 
   const active = Store.project();
@@ -443,6 +445,8 @@ function renderTopbar() {
   const crumb = $("#crumb");
   if (S.view === "home") {
     crumb.innerHTML = '<span class="brand-cn">Eggist</span><span class="crumb-sep">/</span><span class="crumb-sub">首页</span>';
+  } else if (S.view === "codex") {
+    crumb.innerHTML = '<b>Codex</b><span class="crumb-sep">/</span><span class="crumb-sub">本地 CLI 会话</span>';
   } else {
     crumb.innerHTML =
       '<b>' + esc(p ? p.name : "项目") + "</b>" +
@@ -480,8 +484,10 @@ function renderAll({ keepChat = false } = {}) {
   $("#view-home").classList.toggle("active", S.view === "home");
   $("#view-results").classList.toggle("active", S.view === "results");
   $("#view-history").classList.toggle("active", S.view === "history");
+  $("#view-codex").classList.toggle("active", S.view === "codex");
   $("#view-workspace").classList.toggle("active", S.view === "workspace");
   renderWorkspace(keepChat);
+  if (S.view === "codex") window.CodexUI?.render();
   renderDock(selection);
   renderRightPanel();
   restoreChatPosition(chatEndingPosition);
@@ -3353,7 +3359,8 @@ function onClick(e) {
     e.preventDefault();
     closePopover();
     S.sidebarOpen = false;
-    setView(navEl.dataset.nav === "home" ? "home" : "workspace");
+    const nav = navEl.dataset.nav;
+    setView(nav === "home" ? "home" : nav === "codex" ? "codex" : "workspace");
     return;
   }
   const modeEl = e.target.closest(".mode-btn[data-mode]");

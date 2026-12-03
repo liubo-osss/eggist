@@ -1,0 +1,153 @@
+/* =========================================================
+   Codex 面板 · 本地 CLI 会话
+   ========================================================= */
+.view-codex{overflow:hidden;background:var(--paper)}
+.codex-shell{display:grid;grid-template-columns:248px minmax(0,1fr);height:100%;min-height:0}
+
+/* ---------- 左栏 ---------- */
+.codex-rail{display:flex;flex-direction:column;min-height:0;background:var(--paper-2);border-right:1px solid var(--line)}
+.codex-rail-head{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:18px 16px 12px}
+.codex-brand{display:flex;align-items:center;gap:8px;font-family:var(--font-mono);font-size:13px;font-weight:600;letter-spacing:.08em;color:var(--ink-2)}
+.codex-dot{width:7px;height:7px;border-radius:99px;background:var(--green);box-shadow:0 0 0 3px var(--green-soft)}
+.codex-mini-btn{display:grid;place-items:center;width:28px;height:28px;border:1px solid var(--line-2);border-radius:8px;background:var(--surface);color:var(--ink-2);cursor:pointer}
+.codex-mini-btn svg{width:14px;height:14px}
+.codex-mini-btn:hover{background:var(--surface-mute)}
+.codex-sessions{flex:1;min-height:0;overflow-y:auto;padding:4px 8px 12px}
+.codex-rail-empty{padding:18px 10px;color:var(--ink-4);font-size:var(--text-meta)}
+.codex-session{position:relative;display:block;width:100%;padding:9px 30px 9px 10px;border:1px solid transparent;border-radius:9px;background:transparent;text-align:left;cursor:pointer;color:var(--ink-2)}
+.codex-session:hover{background:rgba(30,28,24,.045)}
+.codex-session.active{background:var(--surface);border-color:var(--line);box-shadow:var(--shadow-xs);color:var(--ink)}
+.codex-session-title{display:block;font-size:13.5px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.codex-session-meta{display:block;margin-top:2px;font-size:11.5px;color:var(--ink-4);font-family:var(--font-mono)}
+.codex-session-del{position:absolute;right:6px;top:50%;transform:translateY(-50%);display:grid;place-items:center;width:22px;height:22px;border-radius:6px;color:var(--ink-4);opacity:0}
+.codex-session-del svg{width:13px;height:13px}
+.codex-session.active:hover .codex-session-del{opacity:1}
+.codex-session-del:hover{background:var(--red-soft);color:var(--red)}
+.codex-rail-foot{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:10px 14px;border-top:1px solid var(--line);font-size:11.5px;color:var(--ink-3)}
+.codex-status{display:inline-flex;align-items:center;gap:5px}
+.codex-status svg{width:12px;height:12px}
+.codex-status.ok .codex-dot{width:6px;height:6px;box-shadow:none}
+.codex-status.warn{color:var(--accent-ink)}
+.codex-status.bad{color:var(--red)}
+.codex-link{border:0;background:none;padding:0;color:var(--blue);font-size:11.5px;cursor:pointer;text-decoration:underline;text-underline-offset:2px}
+
+/* ---------- 主区 ---------- */
+.codex-main{display:flex;flex-direction:column;min-width:0;min-height:0;background:var(--paper)}
+.codex-head{display:flex;align-items:flex-end;justify-content:space-between;gap:16px;flex-wrap:wrap;padding:16px 24px 12px;border-bottom:1px solid var(--line)}
+.codex-head-main{min-width:0}
+.codex-title{font-size:16px;font-weight:650;letter-spacing:-.01em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:46vw}
+.codex-sub{margin-top:3px;font-family:var(--font-mono);font-size:11.5px;color:var(--ink-4);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:46vw}
+.codex-fields{display:flex;align-items:flex-end;gap:10px;flex-wrap:wrap}
+.codex-field{display:flex;flex-direction:column;gap:3px;font-size:11px;color:var(--ink-4)}
+.codex-field input,.codex-field select{height:28px;padding:0 8px;border:1px solid var(--line-2);border-radius:7px;background:var(--surface);color:var(--ink-2);font-family:var(--font-mono);font-size:11.5px;outline:none}
+.codex-field input{width:190px}
+.codex-field input:focus,.codex-field select:focus{border-color:var(--ink-4);box-shadow:0 0 0 3px rgba(30,28,24,.06)}
+.codex-field select{width:200px}
+
+.codex-transcript{flex:1;min-height:0;overflow-y:auto;padding:26px 32px 36px;scroll-behavior:smooth}
+.codex-turn{max-width:860px;margin:0 auto 22px}
+.codex-turn.user{display:flex;gap:10px;align-items:flex-start;padding:10px 12px;border-radius:10px;background:var(--paper-2)}
+.codex-caret{font-family:var(--font-mono);font-weight:700;color:var(--accent-strong);line-height:1.6}
+.codex-user-text{min-width:0;white-space:pre-wrap;word-break:break-word;font-size:15px;color:var(--ink)}
+.codex-turn.assistant{position:relative}
+.codex-muted{color:var(--ink-4)}
+
+.codex-part-msg{margin:10px 0 0;font-size:14.8px;line-height:1.72;color:var(--ink-2);word-break:break-word}
+.codex-part-msg h1,.codex-part-msg h2,.codex-part-msg h3{margin:16px 0 8px;color:var(--ink);font-size:15px;line-height:1.5}
+.codex-part-msg p{margin:8px 0}
+.codex-part-msg ul,.codex-part-msg ol{margin:8px 0;padding-left:22px}
+.codex-part-msg code{padding:1px 5px;border-radius:4px;background:var(--surface-mute);font-family:var(--font-mono);font-size:.88em}
+.codex-part-msg blockquote{margin:10px 0;padding:2px 12px;border-left:2px solid var(--line-2);color:var(--ink-3)}
+
+.codex-part-reason{margin:10px 0;border-left:2px solid var(--line-2);padding:0 0 0 12px;color:var(--ink-3)}
+.codex-part-reason summary{display:flex;align-items:center;gap:6px;cursor:pointer;font-size:12px;list-style:none;color:var(--ink-4)}
+.codex-part-reason summary::-webkit-details-marker{display:none}
+.codex-part-reason summary svg{width:13px;height:13px}
+.codex-reason-body{margin-top:6px;font-size:13px;line-height:1.7;font-style:italic;white-space:pre-wrap;word-break:break-word}
+
+.codex-part-cmd{margin:10px 0;border:1px solid #1c1f26;border-radius:10px;overflow:hidden;background:#0f1115;color:#d8dee9}
+.codex-part-cmd summary{display:flex;align-items:center;gap:8px;padding:8px 12px;cursor:pointer;list-style:none;background:rgba(255,255,255,.035)}
+.codex-part-cmd summary::-webkit-details-marker{display:none}
+.codex-prompt{font-family:var(--font-mono);color:var(--accent);font-weight:700}
+.codex-part-cmd summary code{flex:1;min-width:0;font-family:var(--font-mono);font-size:12.5px;color:#e8edf5;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.codex-badge{flex:0 0 auto;padding:1px 7px;border-radius:99px;background:rgba(255,255,255,.09);color:#aab4c3;font-family:var(--font-mono);font-size:10.5px}
+.codex-badge.ok{background:rgba(45,155,108,.18);color:#7fd7b3}
+.codex-badge.bad{background:rgba(210,84,60,.2);color:#f0a08c}
+.codex-pre{margin:0;padding:10px 12px;border-top:1px solid rgba(255,255,255,.06);font-family:var(--font-mono);font-size:12px;line-height:1.6;white-space:pre-wrap;word-break:break-word;max-height:360px;overflow:auto;color:#c9d3e0}
+
+.codex-part-file{margin:10px 0;border:1px solid var(--line-2);border-radius:10px;overflow:hidden;background:var(--surface)}
+.codex-file-head{display:flex;align-items:center;gap:7px;padding:8px 12px;border-bottom:1px solid var(--line);font-size:12.5px;font-weight:600;color:var(--ink-2)}
+.codex-file-head svg{width:14px;height:14px;color:var(--ink-3)}
+.codex-part-file ul{margin:0;padding:0;list-style:none}
+.codex-part-file li{padding:7px 12px;border-top:1px solid var(--line)}
+.codex-part-file li:first-child{border-top:0}
+.codex-file-kind{display:inline-block;min-width:52px;margin-right:8px;padding:1px 6px;border-radius:4px;background:var(--surface-mute);font-family:var(--font-mono);font-size:10px;color:var(--ink-3);text-align:center}
+.codex-file-kind.add{background:var(--green-soft);color:var(--green)}
+.codex-file-kind.delete{background:var(--red-soft);color:var(--red)}
+.codex-part-file code{font-family:var(--font-mono);font-size:12px;color:var(--ink-2);word-break:break-all}
+.codex-diff{display:block;margin:7px 0 0;padding:8px 10px;border-radius:6px;background:var(--paper-2);font-family:var(--font-mono);font-size:11.5px;line-height:1.55;overflow-x:auto;white-space:pre}
+.codex-diff-line{display:block;white-space:pre}
+.codex-diff-line.add{background:rgba(45,155,108,.12);color:#1c7a52}
+.codex-diff-line.del{background:rgba(210,84,60,.1);color:#a53a28}
+.codex-diff-line.hunk{color:var(--blue)}
+
+.codex-part-tool{margin:10px 0;border:1px solid var(--line-2);border-radius:10px;background:var(--surface);overflow:hidden}
+.codex-part-tool summary{display:flex;align-items:center;gap:7px;padding:8px 12px;font-size:12.5px;cursor:pointer;color:var(--ink-2);list-style:none}
+.codex-part-tool summary::-webkit-details-marker{display:none}
+.codex-part-tool summary svg{width:14px;height:14px;color:var(--ink-3)}
+.codex-part-tool .codex-pre{background:var(--paper-2);color:var(--ink-2);border-top:1px solid var(--line)}
+.codex-part-search{display:flex;align-items:center;gap:7px;margin:10px 0;font-size:12.5px;color:var(--ink-3)}
+.codex-part-search svg{width:14px;height:14px}
+.codex-part-todo{margin:10px 0;font-size:13px;color:var(--ink-2)}
+.codex-part-todo ul{margin:4px 0 0;padding-left:20px}
+.codex-part-todo li.done{color:var(--ink-4);text-decoration:line-through}
+
+.codex-error{display:flex;align-items:flex-start;gap:8px;margin:10px 0;padding:9px 12px;border-radius:8px;background:var(--red-soft);color:var(--red);font-size:13px;line-height:1.6}
+.codex-error svg{width:14px;height:14px;flex:0 0 14px;margin-top:2px}
+
+.codex-turn-foot{display:flex;align-items:center;gap:12px;margin-top:10px;font-family:var(--font-mono);font-size:11px;color:var(--ink-4)}
+.codex-pending{display:inline-flex;align-items:center;gap:6px;color:var(--ink-3)}
+.codex-spinner{width:10px;height:10px;border-radius:99px;border:1.5px solid var(--line-2);border-top-color:var(--ink-3);animation:codex-spin .8s linear infinite}
+@keyframes codex-spin{to{transform:rotate(360deg)}}
+
+/* ---------- 空态与横幅 ---------- */
+.codex-banner{max-width:860px;margin:0 auto 18px;padding:11px 14px;border:1px solid var(--line-2);border-radius:10px;background:var(--paper-2);font-size:13px;line-height:1.65;color:var(--ink-2);display:flex;flex-direction:column;gap:3px}
+.codex-banner b{color:var(--ink)}
+.codex-banner code{padding:1px 5px;border-radius:4px;background:var(--surface);border:1px solid var(--line);font-family:var(--font-mono);font-size:.88em}
+.codex-banner.bad{border-color:#F1C8BE;background:var(--red-soft);color:#8C3220}
+.codex-banner.bad b{color:#8C3220}
+.codex-banner.warn{border-color:#EFE0A8;background:var(--accent-soft);color:var(--accent-ink)}
+.codex-banner-detail{font-family:var(--font-mono);font-size:11.5px;opacity:.8;word-break:break-all}
+
+.codex-empty{max-width:860px;margin:8vh auto 0;padding:0 8px}
+.codex-empty-mark{font-family:var(--font-mono);font-size:26px;color:var(--ink-4)}
+.codex-empty h2{margin:10px 0 6px;font-size:20px;letter-spacing:-.02em}
+.codex-empty p{margin:0 0 14px;color:var(--ink-3);font-size:14px;line-height:1.7}
+.codex-empty ul{margin:0;padding-left:20px;color:var(--ink-3);font-size:13.5px;line-height:1.9}
+.codex-empty code{padding:1px 5px;border-radius:4px;background:var(--surface-mute);font-family:var(--font-mono);font-size:.9em}
+
+/* ---------- 输入区 ---------- */
+.codex-composer{flex:0 0 auto;padding:10px 32px 20px;background:linear-gradient(to top,var(--paper) 70%,rgba(255,255,255,0))}
+.codex-composer textarea{display:block;width:100%;max-width:860px;margin:0 auto;min-height:52px;max-height:220px;padding:12px 14px;border:1px solid var(--line-2);border-radius:12px;background:var(--surface);color:var(--ink);font-family:var(--font-sans);font-size:14.5px;line-height:1.55;resize:none;outline:none;box-shadow:var(--shadow-xs)}
+.codex-composer textarea:focus{border-color:var(--ink-4);box-shadow:0 0 0 3px rgba(30,28,24,.06)}
+.codex-composer-bar{display:flex;align-items:center;justify-content:space-between;gap:10px;width:100%;max-width:860px;margin:7px auto 0}
+.codex-hint{font-size:11.5px;color:var(--ink-4)}
+.codex-composer-actions{display:flex;align-items:center;gap:8px}
+.codex-btn{height:30px;padding:0 14px;border-radius:8px;border:1px solid var(--line-2);background:var(--surface);color:var(--ink-2);font-size:12.5px;font-weight:600;cursor:pointer}
+.codex-btn:hover{background:var(--surface-mute)}
+.codex-btn.primary{background:var(--ink);border-color:var(--ink);color:#fff}
+.codex-btn.primary:hover{background:#000}
+.codex-btn.primary:disabled{opacity:.4;cursor:not-allowed}
+.codex-btn.ghost{color:var(--red);border-color:#F1C8BE;background:var(--red-soft)}
+
+/* ---------- 响应式 ---------- */
+@media (max-width:900px){
+  .codex-shell{grid-template-columns:1fr}
+  .codex-rail{display:none}
+  .codex-transcript{padding:18px 18px 28px}
+  .codex-head{padding:12px 18px 10px}
+  .codex-title,.codex-sub{max-width:70vw}
+  .codex-field input{width:150px}
+  .codex-field select{width:160px}
+  .codex-composer{padding:8px 18px 16px}
+}
