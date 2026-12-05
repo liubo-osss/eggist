@@ -297,8 +297,10 @@ const Api = (() => {
     },
 
     /* 流式生成成果：边生成边回调 Markdown 全文，最后返回 result 对象 */
-    async generateResultStream({ cards, type, title, onDelta }) {
+    async generateResultStream({ cards, type, title, onDelta, signal, model }) {
       const ok = await checkProxy();
+      signal?.throwIfAborted();
+      if (!ok) throw new Error("模型服务暂不可用，Work 尚未生成，请检查连接后重试");
       const names = cards.map((c) => c.title).filter(Boolean);
       const finalTitle = (title && title.trim()) || `${type} · ${names[0] || "未命名调研"}`;
       const coverMap = { "调研文档": "landscape", "竞品报告": "abstract", "痛点观察": "portrait", "IDEA": "grid", "PPT": "dark" };
@@ -310,40 +312,20 @@ const Api = (() => {
           const full = await realStream(
             [{ role: "system", content: sys }, { role: "user", content: usr }],
             onDelta,
-            { temperature: 0.5, max_tokens: 4096 }
+            { temperature: 0.5, max_tokens: 4096, signal, model }
           );
           const meta = deriveResultMeta(full, finalTitle);
           const result = {
-            id: "r_" + Date.now().toString(36), type,
+            id: "r_" + Date.now().toString(36) + Math.random().toString(36).slice(2, 7), type,
             title: meta.title, summary: meta.summary,
             words: countTokens(full) * 2, updated: "刚刚", starred: false,
             cover: coverMap[type] || "landscape", body: full, sourceCard: null
           };
           return { code: 0, data: result, tokens: countTokens(full) * 2 };
         } catch (e) {
-          console.warn("[Eggist] 流式成果生成失败，回退 mock：", e.message);
-          setProxyStatus(false);
+          throw e;
         }
       }
-      /* mock 回退：模拟流式逐字输出 */
-      const lead = "由 " + names.length + " 张卡片生成的" + type + "。";
-      const body = `# ${finalTitle}\n\n## 一、结论先行\n${lead}\n\n## 二、输入材料\n${names.map((n, i) => `${i + 1}. ${n}`).join("\n")}\n\n## 三、核心发现\n- 形成一条相对清晰的主线：先拆问题，再做验证。\n- 仍有未验证的假设，需最小成本测试。\n\n## 四、下一步\n1. 为未验证假设设计最小验证动作。\n2. 补齐一手资料。`;
-      if (onDelta) {
-        for (let i = 0; i <= body.length; i += 24) {
-          onDelta(body.slice(0, i));
-          await wait(28);
-        }
-        onDelta(body);
-      }
-      return {
-        code: 0,
-        data: {
-          id: "r_" + Date.now().toString(36), type, title: finalTitle,
-          summary: lead, words: countTokens(body) * 2, updated: "刚刚",
-          starred: false, cover: coverMap[type] || "landscape", body, sourceCard: null
-        },
-        tokens: 1800
-      };
     },
 
     /* 对比分析（结构化） */

@@ -86,7 +86,9 @@ const Store = (() => {
   }
   function recoverInterruptedReplies(card) {
     card.thinking = false;
+    if (card.workStatus === "running") { card.workStatus = "interrupted"; card.desc = "上次生成已中断，请重新创建 Work"; }
     for (const message of card.messages || []) {
+      delete message.queued;
       if (message.summaryStatus === "pending") message.summaryStatus = "failed";
       if (!message.pending) continue;
       delete message.pending;
@@ -201,6 +203,7 @@ const Store = (() => {
     }
   }
   function reset() {
+    if (typeof window !== "undefined" && typeof window.dispatchEvent === "function" && typeof Event === "function") window.dispatchEvent(new Event("eggist-reset"));
     try {
       localStorage.removeItem(KEY);
       localStorage.removeItem(DRAFT_KEY);
@@ -250,6 +253,11 @@ const Store = (() => {
             if (Object.hasOwn(current, key)) snapshot[key] = current[key];
           }
           if (current.meta?.rounds != null) snapshot.meta = { ...snapshot.meta, rounds: current.meta.rounds };
+        }
+        if (current.workTaskId && current.workTaskId === snapshot.workTaskId) {
+          for (const key of ["workTaskId", "workStatus", "title", "desc", "result", "tokens", "model"]) {
+            if (Object.hasOwn(current, key)) snapshot[key] = current[key];
+          }
         }
         for (const key of Object.keys(current)) {
           if (key !== "messages" && !Object.hasOwn(snapshot, key)) delete current[key];

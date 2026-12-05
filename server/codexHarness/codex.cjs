@@ -78,14 +78,14 @@ function fromPath() {
   const out = IS_WIN
     ? runSync("where.exe", ["codex.exe", "codex.cmd", "codex.bat"], 6000)
     : runSync("which", ["codex"], 6000);
-  if (out.status !== 0) return null;
   const frontend = path.join(PROJECT_ROOT, "codex.js");
-  const first = String(out.stdout || "").split(/\r?\n/).map(line => line.trim()).filter(Boolean)
-    .find(candidate => path.resolve(candidate) !== frontend);
-  if (!first) return null;
+  const candidates = String(out.stdout || "").split(/\r?\n/).map(line => line.trim()).filter(Boolean)
+    .filter(candidate => path.resolve(candidate) !== frontend && isFile(candidate));
   // npm 全局安装会生成 codex.cmd；优先使用同一包内的 JS 入口，避免 cmd 转义问题。
-  const shim = path.join(path.dirname(first), "node_modules", "@openai", "codex", "bin", "codex.js");
-  return isFile(shim) ? shim : first;
+  return candidates.map(candidate => {
+    const shim = path.join(path.dirname(candidate), "node_modules", "@openai", "codex", "bin", "codex.js");
+    return /\.(cmd|bat)$/i.test(candidate) && isFile(shim) ? shim : candidate;
+  });
 }
 
 function npmGlobalShim() {
@@ -110,28 +110,28 @@ function npmGlobalShim() {
 function resolveCodex(force = false) {
   if (!force && cachedInfo && Date.now() - cachedInfo.at < 5000) return cachedInfo.info;
 
-  let found = "";
+  let candidates = [];
   if (process.env.CODEX_BIN) {
     const configured = path.resolve(process.env.CODEX_BIN);
-    if (isFile(configured)) found = configured;
+    if (isFile(configured)) candidates = [configured];
   }
-  if (!found) found = fromPath() || "";
-  if (!found) found = npmGlobalShim() || "";
-
-  const info = { found: !!found, path: found || "", version: "", error: "" };
-  if (found) {
+  if (!candidates.length) candidates = fromPath();
+  if (!candidates.length) { const shim = npmGlobalShim(); if (shim) candidates.push(shim); }
+  let info = { found: false, path: "", version: "", error: "未找到 codex CLI，请先安装或在 server/.env 设置 CODEX_BIN" };
+  for (const found of new Set(candidates)) {
     const out = runSync(found, ["--version"], 12000);
     const text = String((out.stdout || "") + (out.stderr || "")).trim();
     const match = text.match(/\b(\d+\.\d+\.\d+(?:[-+][\w.]+)?)\b/);
     /* 必须是 codex 自己的版本输出，避免误判成同名脚本或 node 版本。 */
-    if (match && /\bcodex\b/i.test(text)) {
-      info.version = match[1];
-    } else {
-      info.found = false;
-      info.error = "找到的文件不是 codex CLI：" + found;
+    if (out.status === 0 && match && /\bcodex\b/i.test(text)) {
+      const parts = version => version.split(/[.\-+]/).slice(0, 3).map(Number);
+      const version = match[1];
+      const current = parts(info.version || "0.0.0"), next = parts(version);
+      const newer = next[0] > current[0] || (next[0] === current[0] && (next[1] > current[1] || (next[1] === current[1] && next[2] > current[2])));
+      if (!info.found || newer) info = { found: true, path: found, version, error: "" };
+    } else if (!info.found) {
+      info.error = "找到的文件不是可运行的 codex CLI：" + found;
     }
-  } else {
-    info.error = "未找到 codex CLI，请先安装或在 server/.env 设置 CODEX_BIN";
   }
 
   cachedInfo = { at: Date.now(), info };
@@ -164,11 +164,79 @@ function normalizeSessionId(value) {
 }
 
 function turnArgs({ sessionId, cwd, model, sandbox }) {
-  const options = ["--json", "--skip-git-repo-check", "--sandbox", sandbox, "--cd", cwd];
+  const globalOptions = ["--sandbox", sandbox, "--cd", cwd];
+  const options = ["--json", "--skip-git-repo-check"];
   if (model) options.push("--model", model);
   /* 提示词通过 stdin 传入（"-"），避免 Windows 命令行转义问题。
      --all 让 resume 不受当前目录过滤，切换目录后仍能续接同一会话。 */
-  return sessionId ? ["exec", "resume", "--all", ...options, sessionId, "-"] : ["exec", ...options, "-"];
+  return [...globalOptions, ...(sessionId ? ["exec", "resume", "--all", ...options, sessionId, "-"] : ["exec", ...options, "-"])];
+}
+
+/* 使用与任务相同的 CLI/账号查询目录，避免把其他版本的本地缓存当作可用模型。 */
+function listModels() {
+  const info = resolveCodex();
+  if (!info.found) return Promise.reject(new Error(info.error));
+  return new Promise((resolve, reject) => {
+    const spec = spawnSpecFor(info.path, ["app-server"]);
+    const child = spawn(spec.file, spec.args, {
+      cwd: PROJECT_ROOT, env: childEnv(), windowsHide: true,
+      stdio: ["pipe", "pipe", "pipe"], ...spec.options
+    });
+    let buffer = "", finished = false, nextId = 2, pendingId = 0;
+    const models = new Map(), cursors = new Set();
+    const timer = setTimeout(() => finish(new Error("读取模型列表超时，请稍后刷新")), 20000);
+    function finish(error) {
+      if (finished) return;
+      finished = true;
+      clearTimeout(timer);
+      killTree(child);
+      if (error) reject(error);
+      else {
+        const data = [...models.values()];
+        if (!data.length) reject(new Error("当前 CLI 未返回可选模型，请检查登录状态或更新 CLI"));
+        else resolve({ data, defaultModel: data.find(m => m.isDefault)?.id || data[0].id });
+      }
+    }
+    function send(message) {
+      if (!finished) child.stdin.write(JSON.stringify(message) + "\n");
+    }
+    function page(cursor) {
+      pendingId = nextId++;
+      send({ id: pendingId, method: "model/list", params: { limit: 100, includeHidden: false, ...(cursor ? { cursor } : {}) } });
+    }
+    child.stdin.on("error", () => {});
+    child.stderr.on("data", () => {});
+    child.on("error", error => finish(new Error("无法启动模型探测：" + error.message)));
+    child.on("close", () => { if (!finished) finish(new Error("模型探测进程提前退出，请检查 CLI 和登录状态")); });
+    const decoder = new StringDecoder("utf8");
+    child.stdout.on("data", chunk => {
+      buffer += decoder.write(chunk);
+      if (buffer.length > 4 * 1024 * 1024) return finish(new Error("模型目录响应过大"));
+      let index;
+      while (!finished && (index = buffer.indexOf("\n")) >= 0) {
+        const line = buffer.slice(0, index); buffer = buffer.slice(index + 1);
+        let message;
+        try { message = JSON.parse(line); } catch { continue; }
+        if (message.id !== 1 && message.id !== pendingId) continue;
+        if (message.error) return finish(new Error(message.error.message || "Codex 无法读取模型目录"));
+        if (message.id === 1) {
+          send({ method: "initialized" }); page();
+        } else {
+          if (!Array.isArray(message.result?.data)) return finish(new Error("Codex 返回的模型目录格式无效"));
+          for (const model of message.result.data) {
+            const id = model.model || model.id;
+            if (model.hidden || typeof id !== "string" || !/^[\w.\-:\/]{1,80}$/.test(id)) continue;
+            models.set(id, { id, name: typeof model.displayName === "string" ? model.displayName : id, isDefault: !!model.isDefault });
+          }
+          const cursor = message.result.nextCursor;
+          if (!cursor) return finish();
+          if (cursors.has(cursor) || cursors.size >= 20) return finish(new Error("模型目录分页异常"));
+          cursors.add(cursor); page(cursor);
+        }
+      }
+    });
+    send({ id: 1, method: "initialize", params: { clientInfo: { name: "eggist_model_picker", version: "1.0" } } });
+  });
 }
 
 /* ---------- 启动一轮 ---------- */
@@ -199,7 +267,8 @@ function startTurn({ sessionId, cwd, model, sandbox }, { onEvent, onExit } = {})
 
   const emit = (event) => {
     if (finished) return;
-    if (event && (event.type === "error" || event.type === "turn.failed")) sawFailure = true;
+    const notice = /Skill descriptions were shortened|Model metadata for .+ not found.*fallback metadata|reconnecting|falling back/i.test(event?.message || "");
+    if (event && (event.type === "turn.failed" || (event.type === "error" && !notice))) sawFailure = true;
     try { onEvent?.(event); } catch (error) { /* 忽略下游写入失败 */ }
   };
 
@@ -254,7 +323,8 @@ function writePrompt(child, prompt) {
 function killTree(child) {
   if (!child || child.killed || !child.pid) return;
   if (IS_WIN) {
-    spawnSync("taskkill.exe", ["/pid", String(child.pid), "/t", "/f"], { windowsHide: true });
+    const result = spawnSync("taskkill.exe", ["/pid", String(child.pid), "/t", "/f"], { windowsHide: true, timeout: 5000 });
+    if (result.status !== 0) { try { child.kill(); } catch {} }
     return;
   }
   try { child.kill("SIGTERM"); } catch (error) { /* 忽略 */ }
@@ -280,4 +350,4 @@ function authState() {
   return { apiKey: !!process.env.OPENAI_API_KEY || storedKey, chatgpt };
 }
 
-module.exports = { resolveCodex, startTurn, writePrompt, killTree, defaults, authState, normalizeCwd };
+module.exports = { resolveCodex, startTurn, writePrompt, killTree, defaults, authState, normalizeCwd, listModels };

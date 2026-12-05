@@ -1875,6 +1875,16 @@ body[data-mode=split] .dock-bottom .model-btn{max-width:45%}
   .object-toolbar.wb-compact select,.object-toolbar.wb-compact button{min-height:26px;height:26px;padding:2px 5px}
 }
 
+/* Background Work tasks stay available when previews and pages change. */
+#work-task-tray{position:fixed;right:20px;bottom:90px;z-index:90;width:min(310px,calc(100vw - 32px));max-height:30vh;overflow:auto;border:1px solid var(--line);border-radius:12px;background:var(--paper);box-shadow:var(--shadow-md);padding:5px}
+#work-task-tray[hidden]{display:none}
+.work-task-row{display:flex;align-items:center;gap:4px;padding:3px}
+.work-task-row button{display:flex;align-items:center;gap:8px;border:0;border-radius:6px;background:transparent;padding:8px;cursor:pointer;color:var(--ink-2);font:inherit;min-width:0}
+.work-task-row button:first-child{flex:1;text-align:left}
+.work-task-row button span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px}
+.work-task-row button:hover{background:var(--paper-2)}
+.work-task-row svg{width:15px;height:15px;flex-shrink:0}
+.task-queue-status{font-size:11px;color:var(--ink-3);white-space:nowrap}
 /* Iteration A: message cards, reactions, and sidebar. Root card structure is retained. */
 .legacy-card-reaction{position:absolute;right:14px;bottom:10px;border:0;background:transparent;padding:0;cursor:pointer}
 .legacy-card-reaction img{width:25px;height:25px}

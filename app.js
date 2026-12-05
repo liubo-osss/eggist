@@ -2,6 +2,9 @@
    app.js · 渲染与交互
    ========================================================= */
 const S = Store.state;
+const chatTurns = new Map();
+const chatQueues = new Map();
+const workTasks = new Map();
 
 /* ---------------- 基础工具 ---------------- */
 const $ = (sel, root = document) => root.querySelector(sel);
@@ -82,6 +85,7 @@ function toast(msg, ico = "i-check") {
 
 function openModal(html, cls = "") {
   const root = $("#modal-root");
+  delete root.dataset.workTaskId;
   root.innerHTML = '<div class="modal ' + cls + '">' + html + "</div>";
   root.classList.add("open");
   root.setAttribute("aria-hidden", "false");
@@ -90,6 +94,7 @@ function openModal(html, cls = "") {
 }
 function closeModal() {
   const root = $("#modal-root");
+  delete root.dataset.workTaskId;
   root.classList.remove("open");
   root.setAttribute("aria-hidden", "true");
   root.innerHTML = "";
@@ -473,6 +478,7 @@ function renderWorkspace(keepChat) {
 }
 
 function renderAll({ keepChat = false } = {}) {
+  pruneTasks();
   WhiteboardObjects.trackWorkspace();
   if (!WhiteboardObjects.finishEdit(false)) return;
   if (S.inputCardId && !composerCard()) setComposerTarget("new");
@@ -489,6 +495,7 @@ function renderAll({ keepChat = false } = {}) {
   renderWorkspace(keepChat);
   if (S.view === "codex") window.CodexUI?.render();
   renderDock(selection);
+  renderWorkTasks();
   renderRightPanel();
   restoreChatPosition(chatEndingPosition);
   if (S.view === "home") renderHome();
@@ -637,6 +644,11 @@ function cardHTML(c, idx) {
         '<button class="ra-icon" data-action="export-md" data-id="' + (r.refId || "") + '" title="导出 Markdown">' + icon("i-download") + "</button>" +
         '<button class="ra-icon" data-action="share" data-id="' + (r.refId || "") + '" title="分享">' + icon("i-share") + "</button>" +
       "</div>";
+    if (c.workStatus && c.workStatus !== "completed") {
+      const task = workTasks.get(c.workTaskId);
+      body = '<div class="card-body"><h3 class="card-title">' + esc(c.title) + '</h3><p class="card-desc">' + esc(c.desc) + '</p></div>' +
+        (task ? '<div class="result-actions"><button class="ra-main" data-action="view-work-task" data-task-id="' + esc(task.id) + '">查看进度</button><button class="btn sm" data-action="stop-work" data-task-id="' + esc(task.id) + '">停止</button></div>' : '');
+    }
   } else if (c.type === "folder") {
     const f = c.folder || { count: 0, items: [] };
     body =
@@ -1353,6 +1365,7 @@ function renderSelectionBar() {
 
 /* ---------------- 底部输入区 ---------------- */
 function renderDock(selection) {
+  S.generating = !!currentChatJob();
   const modeHadFocus = document.activeElement?.closest('.node-chip, .composer-mode-option');
   if (popoverAnchor?.dataset.action === "node-mode") closePopover();
   const dockWrap = $("#dock-wrap");
@@ -1407,6 +1420,8 @@ function renderDock(selection) {
         (S.generating ? "停止生成" : "发送 (Enter)") + '"' +
         (composerCanSend() ? "" : " disabled") + ">" +
         icon(S.generating ? "i-stop" : "i-arrow-up") + "</button>" +
+      (S.generating ? '<button class="btn sm" data-action="stop-chat" title="只停止当前对话">停止</button>' : '') +
+      ((chatQueues.get(nodeCard) || []).length ? '<span class="task-queue-status">' + chatQueues.get(nodeCard).length + ' 条等待中</span>' : '') +
     "</div>";
 
   const input = $("#dock-input");
@@ -1420,15 +1435,24 @@ function renderDock(selection) {
     }
   }
   if (modeHadFocus && S.view === "workspace") $(".node-chip", dock).focus({ preventScroll: true });
+  updateSendAvailability();
 }
 
 function composerCanSend() {
-  return S.generating || (!S.readingAttachments && !!(S.draft.trim() || S.attachments.length));
+  return !!currentChatJob() || (!S.readingAttachments && !!(S.draft.trim() || S.attachments.length));
 }
 
 function updateSendAvailability() {
   const send = $('[data-action="send"]');
-  if (send) send.disabled = !composerCanSend();
+  if (send) {
+    const busy = !!currentChatJob();
+    const hasDraft = !!(S.draft.trim() || S.attachments.length);
+    const stopping = busy && !hasDraft;
+    send.disabled = !!S.readingAttachments || !composerCanSend();
+    send.classList.toggle("generating", stopping);
+    send.title = stopping ? "停止生成" : busy ? "加入当前对话队列 (Enter)" : "发送 (Enter)";
+    send.innerHTML = icon(stopping ? "i-stop" : "i-arrow-up");
+  }
 }
 
 function messageFilesHTML(message) {
@@ -1549,7 +1573,7 @@ function messageHTML(m) {
         '<div class="msg-meta"><b>' + esc(m.demo ? "演示回复" : model.name || model.short) + '</b><span class="msg-model">' +
         '' + "</span><span>" + esc(m.time || "") + "</span></div>" +
         thinking +
-        '<div class="msg-text">' + (streaming && !m.text ? "正在生成…" : mdToHtml(m.text)) + "</div>" +
+        '<div class="msg-text">' + (streaming && !m.text ? (m.queued ? "等待前一条消息完成…" : "正在生成…") : mdToHtml(m.text)) + "</div>" +
         (sources.length ? '<div class="source-row">' + sources.join("") + "</div>" : "") +
         failure +
         (m.sticker ? '<div class="sticker">' + esc(m.sticker) + "</div>" : "") +
@@ -2046,78 +2070,89 @@ function openGenerateModal() {
 
 async function runGenerate() {
   const p = Store.project();
+  if (!p) return;
   const modelId = S.modelId;
   const titleEl = $("#gen-title");
   const title = titleEl ? titleEl.value.trim() : "";
   const type = S.genType || "调研文档";
-  const cards = (S.genCards || (S.genCardIds || S.selectedCardIds).map(id => Store.card(id))).filter(c => c && c.type !== "image");
+  const cards = JSON.parse(JSON.stringify((S.genCards || (S.genCardIds || S.selectedCardIds).map(id => Store.card(id))).filter(c => c && c.type !== "image")));
   if (!cards.length) { closeModal(); return; }
-  const bodyEl = $("#modal-root .modal-body");
-  if (bodyEl) {
-    bodyEl.innerHTML =
-      '<div class="gen-stream">' +
-        '<div class="gs-head"><span class="gl-ring"></span><b>正在生成 Work ·「' + esc(type) + '」</b><i>边写边预览，完成后自动归档</i></div>' +
-        '<div class="gs-preview" id="gs-preview"></div>' +
-      "</div>";
-  }
-  const foot = $("#modal-root .modal-foot");
-  if (foot) foot.style.display = "none";
-
-  const preview = $("#gs-preview");
-  const closePreview = () => { if (preview?.isConnected && $("#gs-preview") === preview) closeModal(); };
-  let tick = 0;
-  let pending = "";
-  const flush = () => {
-    if (preview && pending) preview.innerHTML = mdToHtml(pending);
-  };
-
-  let res;
-  try {
-    res = await Api.generateResultStream({
-      cards, type, title,
-      onDelta: (full) => {
-        pending = full;
-        tick++;
-        if (tick % 3 === 0) flush();
-      }
-    });
-  } catch (e) { res = null; }
-  flush();
-
-  if (!res?.data) {
-    closePreview();
-    toast("生成没有完成，请再试一次", "i-x");
-    return;
-  }
-  const result = res.data;
-  const maxX = Math.max(...cards.map((c) => c.x + (c.w || 250)));
-  const avgY = Math.round(cards.reduce((a, c) => a + c.y, 0) / cards.length);
-  const foreground = Store.project() === p;
-  if (foreground) Store.pushHistory();
-  p.results.unshift(result);
-
+  const id = uid("work");
   const card = {
-    id: uid("c"), type: "result", x: maxX + 52, y: avgY, w: 252, expand: 0,
-    kicker: "Work", title: result.title, desc: result.summary,
-    meta: { rounds: 0, branches: 0 }, model: modelId,
-    result: { type: result.type, refId: result.id, words: result.words, updated: "刚刚" },
-    tokens: res.tokens || 0,
-    messages: []
+    id: uid("c"), type: "result", x: Math.max(...cards.map(c => c.x + (c.w || 250))) + 52,
+    y: Math.round(cards.reduce((sum, c) => sum + c.y, 0) / cards.length), w: 252, expand: 0,
+    kicker: "Work", title: title || type, desc: "正在生成…", model: modelId,
+    result: { type, refId: "" }, messages: [], meta: { rounds: 0, branches: 0 }, workTaskId: id, workStatus: "running"
   };
+  Store.pushHistory();
   p.board.cards.push(card);
   const sourceIds = new Set(cards.map(c => c.id));
   for (const source of p.board.cards) {
     if (sourceIds.has(source.id)) p.board.links.push({ id: uid("l"), from: source.id, to: card.id });
   }
-  if (foreground) setCardSelection([card.id]);
-  S.usage.today.results += 1;
-  const wk = S.usage.week[S.usage.week.length - 1];
-  if (wk) wk.results += 1;
-  p.updated = "刚刚";
-  Store.save();
-  closePreview();
-  renderAll();
-  toast("Work 已生成，并归档到成果库", "i-sparkles");
+  const job = { id, p, card, title: card.title, type, text: "", controller: new AbortController() };
+  workTasks.set(id, job);
+  Store.save(); renderAll(); openWorkTask(id);
+  try {
+    const res = await Api.generateResultStream({
+      cards, type, title, model: modelId, signal: job.controller.signal,
+      onDelta: (full) => {
+        if (workTasks.get(id) !== job || job.controller.signal.aborted) return;
+        job.text = full;
+        updateWorkPreview(job);
+      }
+    });
+    if (workTasks.get(id) !== job || job.controller.signal.aborted || !S.projects.includes(p) || !p.board.cards.includes(card)) return;
+    if (!res?.data) throw new Error("生成没有完成，请再试一次");
+    const result = res.data;
+    p.results.unshift(result);
+    Object.assign(card, { title: result.title, desc: result.summary, workStatus: "completed", tokens: res.tokens || 0,
+      result: { type: result.type, refId: result.id, words: result.words, updated: "刚刚" } });
+    job.text = result.body;
+    S.usage.today.results += 1;
+    const wk = S.usage.week.at(-1); if (wk) wk.results += 1;
+    p.updated = "刚刚";
+    updateWorkPreview(job);
+    if ($("#modal-root").dataset.workTaskId === id) closeModal();
+    toast("Work「" + card.title + "」已归档", "i-sparkles");
+  } catch (error) {
+    if (workTasks.get(id) !== job || !S.projects.includes(p) || !p.board.cards.includes(card)) return;
+    card.workStatus = job.controller.signal.aborted ? "stopped" : "failed";
+    card.desc = job.controller.signal.aborted ? "已停止生成" : error.message || "生成失败，可重新创建 Work";
+    updateWorkPreview(job);
+  } finally {
+    if (workTasks.get(id) === job) {
+      workTasks.delete(id); Store.save(); renderAll();
+    }
+  }
+}
+
+function renderWorkTasks() {
+  let tray = $("#work-task-tray");
+  if (!tray) { tray = document.createElement("aside"); tray.id = "work-task-tray"; tray.setAttribute("aria-label", "后台 Work"); document.body.append(tray); }
+  tray.hidden = !workTasks.size;
+  tray.innerHTML = [...workTasks.values()].map(job => '<div class="work-task-row"><button data-action="view-work-task" data-task-id="' + esc(job.id) + '">' + icon("i-clock") + '<span>' + esc(job.title) + '</span></button><button data-action="stop-work" data-task-id="' + esc(job.id) + '" aria-label="停止 ' + esc(job.title) + '">' + icon("i-stop") + '</button></div>').join("");
+}
+
+function openWorkTask(id) {
+  const job = workTasks.get(id); if (!job) return;
+  openModal(modalShell(esc(job.title), "关闭预览后仍会继续生成，完成后归档到原项目。",
+    '<div class="gen-stream"><div class="gs-head"><span class="gl-ring"></span><b>正在生成 Work</b></div><div class="gs-preview" id="gs-preview"></div></div>',
+    '<button class="btn" data-action="close-modal">后台继续</button><button class="btn" data-action="stop-work" data-task-id="' + esc(id) + '">停止此任务</button>'));
+  $("#modal-root").dataset.workTaskId = id; updateWorkPreview(job);
+}
+
+function updateWorkPreview(job) {
+  if ($("#modal-root").dataset.workTaskId !== job.id) return;
+  const preview = $("#gs-preview");
+  if (preview) preview.innerHTML = job.card.workStatus === "running" ? mdToHtml(job.text) : esc(job.card.desc);
+  const label = $("#modal-root .gs-head b"); if (label && job.card.workStatus !== "running") label.textContent = job.card.workStatus === "completed" ? "已完成" : job.card.desc;
+}
+
+function stopWork(id) {
+  const job = workTasks.get(id); if (!job) return;
+  job.controller.abort(); job.card.workStatus = "stopped"; job.card.desc = "已停止生成";
+  updateWorkPreview(job); workTasks.delete(id); Store.save(); renderAll();
 }
 
 /* =========================================================
@@ -2311,7 +2346,7 @@ function removeBoardCards(p, ids) {
   p.board.cards = p.board.cards.filter(c => !group.has(c.id));
   p.board.links = (p.board.links || []).filter(l => !group.has(l.from) && !group.has(l.to));
   p.chats = (p.chats || []).filter(h => !group.has(h.cardId));
-  if (activeTurn?.p === p && group.has(activeTurn.card.id)) stopTurn();
+  pruneTasks();
   setCardSelection(S.selectedCardIds.filter(id => !group.has(id)));
   if (group.has(S.activeChatCardId)) S.activeChatCardId = null;
   if (!S.selectedCardIds.length) {
@@ -2469,7 +2504,7 @@ function sendMessage(override) {
   const text = String(useDraft ? (input?.value ?? S.draft) : override).trim();
   const attachments = useDraft ? S.attachments.slice() : [];
 
-  if (activeTurn || S.generating || (useDraft && S.readingAttachments)) return;
+  if (useDraft && S.readingAttachments) return;
   if (!text && !attachments.length) {
     toast("先写点什么，再发给 AI", "i-edit");
     if (input) input.focus();
@@ -2495,7 +2530,47 @@ function sendMessage(override) {
   runTurn(target, text, null, attachments, useDraft);
 }
 
-let activeTurn = null;
+function currentChatJob() {
+  return chatTurns.get(composerCard()) || null;
+}
+
+function liveChatJob(job) {
+  return S.projects.includes(job.p) && job.p.board.cards.includes(job.card) &&
+    job.card.messages.includes(job.ai) && job.card.messages.includes(job.user);
+}
+
+function pruneTasks() {
+  for (const [card, queue] of chatQueues) {
+    const keep = queue.filter(job => {
+      if (liveChatJob(job)) return true;
+      job.controller.abort(); job.resolve?.(); return false;
+    });
+    if (keep.length) chatQueues.set(card, keep); else chatQueues.delete(card);
+  }
+  for (const [card, job] of chatTurns) {
+    if (liveChatJob(job)) continue;
+    chatTurns.delete(card); job.controller.abort(); job.resolve?.();
+    if (chatQueues.has(card)) queueMicrotask(() => { startNextChat(card); renderAll(); });
+  }
+  for (const [id, job] of workTasks) {
+    if (!S.projects.includes(job.p) || !job.p.board.cards.includes(job.card)) {
+      workTasks.delete(id); job.controller.abort();
+    }
+  }
+}
+
+function startNextChat(card) {
+  if (chatTurns.has(card)) return;
+  const queue = chatQueues.get(card);
+  const job = queue?.shift();
+  if (!queue?.length) chatQueues.delete(card);
+  if (!job) return;
+  if (!liveChatJob(job)) { job.resolve?.(); startNextChat(card); return; }
+  chatTurns.set(card, job);
+  card.thinking = true;
+  delete job.ai.queued;
+  executeChat(job);
+}
 
 function messageContent(message) {
   return [message.text, ...(message.attachments || []).map(file => "附件「" + file.name + "」\n" + file.text)]
@@ -2524,8 +2599,9 @@ function chatHistory(p, card, before) {
 
 async function runTurn(card, text, retry, attachments = [], consumeDraft = false) {
   const p = Store.project();
-  if (!p || !card || activeTurn) return;
-  const model = Store.model(S.modelId);
+  if (!p || !card || !p.board.cards.includes(card)) return;
+  if (retry && (chatTurns.get(card)?.ai === retry || (chatQueues.get(card) || []).some(job => job.ai === retry))) return;
+  const model = { ...Store.model(S.modelId) };
   const controller = new AbortController();
   const user = retry
     ? card.messages.find(m => m.id === retry.replyTo && m.role === "user")
@@ -2536,8 +2612,6 @@ async function runTurn(card, text, retry, attachments = [], consumeDraft = false
   card.chatThread = true;
   delete card.forceHistoryFold;
   card.messages = card.messages || [];
-  const before = retry ? card.messages.indexOf(user) : card.messages.length;
-  const history = chatHistory(p, card, before);
   const ai = retry || { id: uid("m"), role: "ai", replyTo: user.id };
   if (!retry) card.messages.push(user, ai);
   if (consumeDraft) {
@@ -2545,7 +2619,7 @@ async function runTurn(card, text, retry, attachments = [], consumeDraft = false
     S.attachments = [];
   }
   Object.assign(ai, {
-    text: "", reasoning: "", sources: [], sticker: null, pending: true,
+    text: "", reasoning: "", sources: [], sticker: null, pending: true, queued: true,
     model: model.id, time: nowTime(), replyVersion: uid("reply")
   });
   delete ai.error;
@@ -2553,9 +2627,10 @@ async function runTurn(card, text, retry, attachments = [], consumeDraft = false
   delete ai.summaryStatus;
   delete ai.summarySourceVersion;
 
-  const job = { p, card, ai, controller, model, retry: !!retry };
-  activeTurn = job;
-  S.generating = true;
+  const job = { p, card, ai, user, controller, model, retry: !!retry };
+  const done = new Promise(resolve => { job.resolve = resolve; });
+  const queue = chatQueues.get(card) || [];
+  queue.push(job); chatQueues.set(card, queue);
   card.thinking = true;
   if (S.mode !== "chat") S.selectedMessageId = ai.id;
   if (!card.title || card.title === "新的对话") card.title = (text || user.attachments?.[0]?.name || "新的对话").slice(0, 20);
@@ -2563,20 +2638,26 @@ async function runTurn(card, text, retry, attachments = [], consumeDraft = false
   const saved = Store.save();
   if (consumeDraft && saved) Store.saveDraft();
   job.draftNeedsSave = consumeDraft && !saved;
+  startNextChat(card);
   renderAll();
   if (text && !retry) correctBoardView();
+  return done;
+}
 
+async function executeChat(job) {
+  const { p, card, ai, user, controller, model } = job;
+  const history = chatHistory(p, card, card.messages.indexOf(user));
   let frame = 0;
   try {
     const result = await Api.askAI({
-      prompt: messageContent(user), model: S.availableModels.find(m => m.id === model.id), history, signal: controller.signal,
+      prompt: messageContent(user), model, history, signal: controller.signal,
       onDelta: (fullText, reasoning) => {
-        if (activeTurn !== job) return;
+        if (chatTurns.get(card) !== job || !liveChatJob(job)) return;
         ai.text = fullText;
         ai.reasoning = reasoning || "";
         if (!frame) frame = requestAnimationFrame(() => {
           frame = 0;
-          if (activeTurn === job && Store.project() === p) updateStreamingReply(card, ai);
+          if (chatTurns.get(card) === job && liveChatJob(job) && Store.project() === p) updateStreamingReply(card, ai);
         });
       }
     });
@@ -2589,13 +2670,15 @@ async function runTurn(card, text, retry, attachments = [], consumeDraft = false
 }
 
 function finishTurn(job, result, error) {
-  if (activeTurn !== job) return;
-  activeTurn = null;
-  S.generating = false;
+  if (chatTurns.get(job.card) !== job) return;
+  chatTurns.delete(job.card);
+  job.resolve?.();
+  queueMicrotask(() => { startNextChat(job.card); renderAll(); });
   const { p, card, ai, model } = job;
-  if (!p.board.cards.includes(card)) { renderAll(); return; }
+  if (!liveChatJob(job)) { pruneTasks(); renderAll(); return; }
   card.thinking = false;
   delete ai.pending;
+  delete ai.queued;
   if (!result) {
     ai.error = error;
     if (Store.save() && job.draftNeedsSave) Store.saveDraft();
@@ -2637,8 +2720,7 @@ function finishTurn(job, result, error) {
   }
 }
 
-function stopTurn() {
-  const job = activeTurn;
+function stopTurn(job = currentChatJob()) {
   if (!job) return;
   job.controller.abort();
   finishTurn(job, null, "已停止生成，可重试");
@@ -2646,7 +2728,7 @@ function stopTurn() {
 
 function applyBoardHistory(action) {
   if (!Store[action]()) return false;
-  if (activeTurn?.p === Store.project() && !activeTurn.p.board.cards.includes(activeTurn.card)) stopTurn();
+  pruneTasks();
   Store.save();
   renderAll();
   return true;
@@ -2654,7 +2736,7 @@ function applyBoardHistory(action) {
 
 function updateStreamingReply(card, message) {
   const scroll = $("#chat-scroll");
-  const reply = S.activeChatCardId === card.id && scroll.querySelector("[data-stream-reply] .msg-text");
+  const reply = S.activeChatCardId === card.id && scroll.querySelector('[data-message-id="' + message.id + '"] .msg-text');
   if (reply) {
     const follow = chatAtBottom(scroll);
     reply.innerHTML = message.text ? mdToHtml(message.text) : "正在生成…";
@@ -2666,7 +2748,7 @@ function updateStreamingReply(card, message) {
     if (chatEndingPosition) restoreChatPosition(chatEndingPosition);
     else if (follow) scroll.scrollTop = scroll.scrollHeight;
   }
-  const streamingCard = boardThreadEl(card.id)?.querySelector("[data-board-stream]");
+  const streamingCard = boardThreadEl(card.id)?.querySelector('[data-message-id="' + message.id + '"][data-board-stream]');
   if (streamingCard) {
     streamingCard.querySelector("p").textContent = stripMd(message.text || message.reasoning) || "正在生成…";
     streamingCard.querySelector(".board-reason").hidden = !!message.text || !message.reasoning;
@@ -3703,8 +3785,11 @@ function handleAction(el) {
 
     /* 输入区 */
     case "send":
-      if (S.generating) stopTurn();
+      if (currentChatJob() && !S.draft.trim() && !S.attachments.length) stopTurn();
       else sendMessage();
+      break;
+    case "stop-chat":
+      stopTurn();
       break;
     case "retry-turn": {
       const threadId = el.closest("[data-thread-id]")?.dataset.threadId || S.activeChatCardId;
@@ -3846,6 +3931,12 @@ function handleAction(el) {
     case "gen-confirm":
       runGenerate();
       break;
+    case "view-work-task":
+      openWorkTask(el.dataset.taskId);
+      break;
+    case "stop-work":
+      stopWork(el.dataset.taskId);
+      break;
     case "create-project":
       createProjectFromModal();
       break;
@@ -3871,7 +3962,7 @@ function dupAndRefresh(id) {
 }
 
 function quickStart(text) {
-  if (!text || activeTurn || S.generating || !Store.project()) return;
+  if (!text || !Store.project()) return;
   S.mode = "chat";
   S.view = "workspace";
   sendMessage(text);
@@ -4112,6 +4203,11 @@ function bindEvents() {
 }
 
 function boot() {
+  window.addEventListener("eggist-reset", () => {
+    const tasks = [...chatTurns.values(), ...[...chatQueues.values()].flat(), ...workTasks.values()];
+    chatTurns.clear(); chatQueues.clear(); workTasks.clear();
+    tasks.forEach(job => { job.controller.abort(); job.resolve?.(); });
+  });
   // 清理上次未完成的生成状态
   (S.projects || []).forEach((p) => {
     ((p.board && p.board.cards) || []).forEach(Store.recoverInterruptedReplies);

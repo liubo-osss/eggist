@@ -6,8 +6,8 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
 <title>先有蛋 Eggist · 快速发散，快速验证，快速找回</title>
 <meta name="description" content="Eggist 先有蛋 —— 面向项目前期调研的 AI 对话 + 无限白板工作台。" />
-<link rel="stylesheet" href="./styles.css?v=20261201fix2" />
-<link rel="stylesheet" href="./codex.css?v=20261203codex" />
+<link rel="stylesheet" href="./styles.css?v=20261205parallel" />
+<link rel="stylesheet" href="./codex.css?v=20261205models" />
 </head>
 <body data-view="workspace" data-mode="chat">
 
@@ -322,7 +322,7 @@ SOFTWARE.
 <input type="file" id="file-input" accept=".txt,.md,.markdown,.csv,.json" multiple hidden />
 
 <script src="./mock.js?v=20261201b"></script>
-<script src="./api.js?v=20261201b"></script>
+<script src="./api.js?v=20261205parallel"></script>
 <script id="whiteboard-objects">
 /* Whiteboard objects share the board coordinates and history, but never the
    conversation card shell. Loaded before Store; DOM work starts after boot. */
@@ -866,8 +866,8 @@ const WhiteboardObjects = (() => {
 
 </script>
 <script src="./assets/emoji/fluent/catalog.js?v=20261201b"></script>
-<script src="./state.js?v=20261201b"></script>
-<script src="./app.js?v=20261201fix2"></script>
-<script src="./codex.js?v=20261203codex"></script>
+<script src="./state.js?v=20261205parallel"></script>
+<script src="./app.js?v=20261205parallel"></script>
+<script src="./codex.js?v=20261205parallel"></script>
 </body>
 </html>
