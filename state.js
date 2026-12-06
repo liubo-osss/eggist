@@ -109,6 +109,24 @@ const Store = (() => {
       }
     }
   }
+  function applyData(data) {
+    if (Array.isArray(data.projects) && data.projects.length) state.projects = data.projects;
+    if (data.activeProjectId && state.projects.some((p) => p.id === data.activeProjectId)) {
+      state.activeProjectId = data.activeProjectId;
+    }
+    if (data.modelId) state.modelId = data.modelId;
+    if (typeof data.sidebarCollapsed === "boolean") state.sidebarCollapsed = data.sidebarCollapsed;
+    if (data.usage) state.usage = data.usage;
+    if (Array.isArray(data.notifications)) state.notifications = data.notifications;
+    if (data.lastWebQuery) state.lastWebQuery = data.lastWebQuery;
+  }
+
+  function normalizeProjects() {
+    state.projects.forEach(migrateProject);
+    state.projects.forEach(ensureMessageIds);
+    state.projects.forEach(p => p.board.cards.forEach(c => WhiteboardObjects.normalize(c)));
+  }
+
   function load() {
     try {
       const raw = localStorage.getItem(KEY);
@@ -133,34 +151,31 @@ const Store = (() => {
           console.warn("[Eggist] 旧数据备份失败，已暂停覆盖存档", error);
         }
       }
-      if (Array.isArray(data.projects) && data.projects.length) state.projects = data.projects;
-      if (data.activeProjectId && state.projects.some((p) => p.id === data.activeProjectId)) {
-        state.activeProjectId = data.activeProjectId;
-      }
-      if (data.modelId) state.modelId = data.modelId;
-      if (typeof data.sidebarCollapsed === "boolean") state.sidebarCollapsed = data.sidebarCollapsed;
-      if (data.usage) state.usage = data.usage;
-      if (Array.isArray(data.notifications)) state.notifications = data.notifications;
-      if (data.lastWebQuery) state.lastWebQuery = data.lastWebQuery;
+      applyData(data);
     } catch (e) {
       console.warn("[Eggist] 本地数据读取失败，使用初始数据", e);
     }
   }
+  function makePayload(projects = state.projects) {
+    return {
+      dataVersion: 2,
+      projects,
+      activeProjectId: state.activeProjectId,
+      modelId: state.modelId,
+      sidebarCollapsed: state.sidebarCollapsed,
+      usage: state.usage,
+      notifications: state.notifications,
+      lastWebQuery: state.lastWebQuery,
+      savedAt: new Date().toISOString()
+    };
+  }
+
   function save(projects = state.projects) {
     try {
       if (migrationBlocked) throw new Error("请先导出旧数据备份并释放存储空间，再重新打开页面");
-      const payload = {
-        dataVersion: 2,
-        projects,
-        activeProjectId: state.activeProjectId,
-        modelId: state.modelId,
-        sidebarCollapsed: state.sidebarCollapsed,
-        usage: state.usage,
-        notifications: state.notifications,
-        lastWebQuery: state.lastWebQuery,
-        savedAt: new Date().toISOString()
-      };
+      const payload = makePayload(projects);
       localStorage.setItem(KEY, JSON.stringify(payload));
+      pushToDisk(payload);
       if (typeof window !== "undefined" && typeof window.__onSaved === "function") window.__onSaved();
       return true;
     } catch (e) {
@@ -175,6 +190,52 @@ const Store = (() => {
     saveTimer = setTimeout(() => {
       save();
     }, 320);
+  }
+  function storageUrl(name) {
+    const base = typeof location !== "undefined" && location.protocol === "file:"
+      ? "http://localhost:3001" : "";
+    return base + "/storage/" + name;
+  }
+  let diskTimer = null;
+  function pushToDisk(payload = makePayload()) {
+    clearTimeout(diskTimer);
+    diskTimer = setTimeout(() => {
+      try {
+        fetch(storageUrl("state"), {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ data: payload })
+        }).catch(() => {});
+      } catch (error) { /* 代理未启动时退回 localStorage */ }
+    }, 500);
+  }
+  async function hydrateFromDisk() {
+    let disk = null;
+    try {
+      const response = await fetch(storageUrl("state"), { cache: "no-store" });
+      if (!response.ok) return false;
+      disk = (await response.json())?.data;
+    } catch (error) {
+      return false;
+    }
+    if (!disk || !Array.isArray(disk.projects) || !disk.projects.length) {
+      // 本地文件还没有存档：把当前 localStorage 数据写过去。
+      pushToDisk(makePayload());
+      return false;
+    }
+    let localSavedAt = 0;
+    try {
+      localSavedAt = Date.parse(JSON.parse(localStorage.getItem(KEY) || "{}").savedAt || 0) || 0;
+    } catch (error) { localSavedAt = 0; }
+    const diskSavedAt = Date.parse(disk.savedAt || 0) || 0;
+    if (localSavedAt && diskSavedAt && diskSavedAt < localSavedAt) {
+      pushToDisk(makePayload());
+      return false;
+    }
+    applyData(disk);
+    normalizeProjects();
+    try { localStorage.setItem(KEY, JSON.stringify(disk)); } catch (error) { /* 空间不足时仍可用文件存储 */ }
+    return true;
   }
   function loadDraft() {
     try {
@@ -330,9 +391,7 @@ const Store = (() => {
 
   load();
   loadDraft();
-  state.projects.forEach(migrateProject);
-  state.projects.forEach(ensureMessageIds);
-  state.projects.forEach(p => p.board.cards.forEach(c => WhiteboardObjects.normalize(c)));
+  normalizeProjects();
 
   return {
     state, DB, KEY,
@@ -340,6 +399,7 @@ const Store = (() => {
     migrationBlocked: () => migrationBlocked,
     originalData: () => originalData || localStorage.getItem(BACKUP_KEY),
     snapshotProjects, recoverInterruptedReplies, save, scheduleSave, saveDraft, reset,
+    hydrateFromDisk,
     pushHistory, undo, redo, clearHistory, commitBoard
   };
 })();

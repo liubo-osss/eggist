@@ -31,7 +31,8 @@
     runId: "",
     health: null,
     healthError: "",
-    healthLoading: false
+    healthLoading: false,
+    localSavedAt: 0
   };
   let root = null;
   let autoScroll = true;
@@ -45,6 +46,7 @@
       if (data && Array.isArray(data.sessions)) {
         state.sessions = data.sessions.filter(s => s && typeof s.id === "string");
         state.activeId = data.activeId || state.sessions[0]?.id || "";
+        state.localSavedAt = Date.parse(data.savedAt || 0) || 0;
       }
     } catch (error) {
       console.warn("[Eggist] Codex 会话读取失败", error);
@@ -53,6 +55,7 @@
 
   function snapshot() {
     return {
+      savedAt: new Date().toISOString(),
       activeId: state.activeId,
       sessions: state.sessions.slice(0, MAX_SESSIONS).map(session => ({
         ...session,
@@ -69,9 +72,49 @@
     };
   }
 
+  let diskTimer = 0;
   function save() {
-    try { localStorage.setItem(KEY, JSON.stringify(snapshot())); }
+    const data = snapshot();
+    try { localStorage.setItem(KEY, JSON.stringify(data)); }
     catch (error) { console.warn("[Eggist] Codex 会话保存失败", error); }
+    pushToDisk(data);
+  }
+
+  function pushToDisk(data = snapshot()) {
+    clearTimeout(diskTimer);
+    diskTimer = setTimeout(() => {
+      try {
+        fetch(PROXY_URL + "/storage/codex", {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ data })
+        }).catch(() => {});
+      } catch (error) { /* 代理未启动时保留 localStorage */ }
+    }, 700);
+  }
+
+  async function hydrateFromDisk() {
+    let disk = null;
+    try {
+      const response = await fetch(PROXY_URL + "/storage/codex", { cache: "no-store" });
+      if (!response.ok) return false;
+      disk = (await response.json())?.data;
+    } catch (error) {
+      return false;
+    }
+    if (!disk || !Array.isArray(disk.sessions) || !disk.sessions.length) {
+      pushToDisk();
+      return false;
+    }
+    const diskSavedAt = Date.parse(disk.savedAt || 0) || 0;
+    if (state.localSavedAt && diskSavedAt && diskSavedAt < state.localSavedAt) {
+      pushToDisk();
+      return false;
+    }
+    state.sessions = disk.sessions.filter(s => s && typeof s.id === "string");
+    state.activeId = disk.activeId || state.sessions[0]?.id || "";
+    try { localStorage.setItem(KEY, JSON.stringify(disk)); } catch (error) { /* 忽略 */ }
+    return true;
   }
   function saveSoon() {
     clearTimeout(saveTimer);
@@ -671,8 +714,9 @@
   }
 
   /* ---------------- 入口 ---------------- */
-  function init() {
+  async function init() {
     load();
+    await hydrateFromDisk();
     if (!activeSession()) {
       // 先建一个空会话，避免首屏空白；目录等健康检查回来后再补。
       const session = {

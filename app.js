@@ -4111,7 +4111,9 @@ function bindEvents() {
   };
 }
 
-function boot() {
+async function boot() {
+  // 优先读取用户本地文件（~/.eggist/state.json），失败时回退 localStorage。
+  try { await Store.hydrateFromDisk(); } catch (error) { console.warn("[Eggist] 本地文件读取失败", error); }
   // 清理上次未完成的生成状态
   (S.projects || []).forEach((p) => {
     ((p.board && p.board.cards) || []).forEach(Store.recoverInterruptedReplies);

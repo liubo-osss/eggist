@@ -43,7 +43,7 @@ const SERPAPI_KEY = process.env.SERPAPI_KEY || "";
 function corsHeaders(origin) {
   return {
     "Access-Control-Allow-Origin": origin && origin !== "null" ? origin : "*",
-    "Access-Control-Allow-Methods": "GET,POST,OPTIONS",
+    "Access-Control-Allow-Methods": "GET,POST,PUT,OPTIONS",
     "Access-Control-Allow-Headers": "Content-Type",
     "Access-Control-Max-Age": "86400"
   };
@@ -247,6 +247,7 @@ function callSerpAPI(query, num) {
 
 /* ---------- Codex 接入路由 ---------- */
 const codexRoutes = require("./codexHarness/index.cjs")({ sendJson, readBody, corsHeaders });
+const localStore = require("./localStore.cjs")({ sendJson, readBody });
 
 /* ---------- 请求处理 ---------- */
 const server = http.createServer(async (req, res) => {
@@ -260,6 +261,11 @@ const server = http.createServer(async (req, res) => {
 
   const url = new URL(req.url, "http://localhost");
   const pathname = url.pathname;
+
+  if (pathname.startsWith("/storage/")) {
+    const handled = await localStore.handle(req, res, pathname);
+    if (handled) return;
+  }
 
   if (pathname.startsWith("/codex/")) {
     const handled = await codexRoutes.handle(req, res, pathname);
@@ -452,4 +458,5 @@ server.listen({ port: PORT, host: HOST }, () => {
   console.log("[Eggist Proxy] listening on http://" + HOST + ":" + PORT);
   console.log("[Eggist Proxy] model:", DEFAULT_MODEL);
   console.log("[Eggist Proxy] configured:", !!API_KEY);
+  console.log("[Eggist Proxy] data:", localStore.dir);
 });
