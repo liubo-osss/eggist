@@ -27,16 +27,17 @@
   const state = {
     sessions: [],
     activeId: "",
-    running: false,
-    runId: "",
     health: null,
     healthError: "",
     healthLoading: false,
-    localSavedAt: 0
+    localSavedAt: 0,
+    models: [], modelDefault: "", modelsLoading: false, modelsError: ""
   };
   let root = null;
   let autoScroll = true;
   let saveTimer = 0;
+  const runs = new Map();
+  const queues = new Map();
 
   /* ---------------- 持久化 ---------------- */
   function load() {
@@ -45,6 +46,10 @@
       const data = raw ? JSON.parse(raw) : null;
       if (data && Array.isArray(data.sessions)) {
         state.sessions = data.sessions.filter(s => s && typeof s.id === "string");
+        state.sessions.forEach(session => (session.messages || []).forEach(message => {
+          if (message.pending) { message.pending = false; message.error = "上次任务已中断，请重新发送"; }
+          delete message.queued;
+        }));
         state.activeId = data.activeId || state.sessions[0]?.id || "";
         state.localSavedAt = Date.parse(data.savedAt || 0) || 0;
       }
@@ -127,18 +132,18 @@
   }
 
   function newSession(patch = {}) {
-    if (state.running) { toast("当前任务还在运行，先停止再新建会话", "i-stop"); return null; }
     const previous = activeSession();
+    if (previous) previous.draft = q("#codex-input")?.value || "";
     const defaults = state.health?.defaults || {};
     const session = {
       id: uid("cx"),
       threadId: "",
       title: "新会话",
       cwd: patch.cwd ?? previous?.cwd ?? defaults.cwd ?? "",
-      model: patch.model ?? previous?.model ?? defaults.model ?? "",
+      model: patch.model ?? previous?.model ?? state.modelDefault ?? defaults.model ?? "",
       sandbox: patch.sandbox ?? previous?.sandbox ?? defaults.sandbox ?? "workspace-write",
       createdAt: Date.now(),
-      messages: []
+      messages: [], draft: ""
     };
     state.sessions.unshift(session);
     state.activeId = session.id;
@@ -154,8 +159,9 @@
   }
 
   function selectSession(id) {
-    if (state.running) { toast("当前任务还在运行，先停止再切换会话", "i-stop"); return; }
     if (id === state.activeId) return;
+    const previous = activeSession();
+    if (previous) previous.draft = q("#codex-input")?.value || "";
     state.activeId = id;
     autoScroll = true;
     save();
@@ -163,7 +169,9 @@
   }
 
   function deleteSession(id) {
-    if (state.running && id === state.activeId) { toast("当前任务还在运行，先停止再删除", "i-stop"); return; }
+    const session = state.sessions.find(s => s.id === id);
+    queues.delete(session);
+    stop(session);
     state.sessions = state.sessions.filter(session => session.id !== id);
     if (state.activeId === id) state.activeId = state.sessions[0]?.id || "";
     save();
@@ -182,6 +190,7 @@
       const session = activeSession();
       if (session && !session.cwd && data?.defaults?.cwd) session.cwd = data.defaults.cwd;
       if (session && !session.sandbox && data?.defaults?.sandbox) session.sandbox = data.defaults.sandbox;
+      if (data.ok) await refreshModels();
     } catch (error) {
       state.health = null;
       state.healthError = "无法连接本地代理，请先运行 node server/proxy.js";
@@ -194,9 +203,37 @@
     return !!state.health?.ok;
   }
 
+  async function refreshModels() {
+    if (state.modelsLoading) return;
+    state.modelsLoading = true;
+    state.modelsError = "";
+    renderHeader(true); renderComposer();
+    try {
+      const response = await fetch(PROXY_URL + "/codex/models", { cache: "no-store", signal: AbortSignal.timeout(30000) });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.message || "无法读取模型列表");
+      const seen = new Set();
+      state.models = (Array.isArray(data.data) ? data.data : []).filter(model => {
+        if (typeof model?.id !== "string" || seen.has(model.id)) return false;
+        seen.add(model.id); return true;
+      });
+      if (!state.models.length) throw new Error("当前 CLI 未返回可选模型");
+      state.modelDefault = state.models.find(m => m.id === data.defaultModel)?.id || state.models[0].id;
+      state.sessions.forEach(session => { if (!session.model) session.model = state.modelDefault; });
+      save();
+    } catch (error) {
+      state.modelsError = error.message || "模型列表读取失败，请刷新重试";
+    }
+    state.modelsLoading = false;
+    renderHeader(true); renderComposer();
+  }
+
+  function modelReady(session = activeSession()) {
+    return !state.modelsLoading && !state.modelsError && state.models.some(model => model.id === session?.model);
+  }
+
   /* ---------------- 发送 ---------------- */
   async function send() {
-    if (state.running) return;
     const session = ensureSession();
     const input = q("#codex-input");
     const prompt = (input?.value || "").trim();
@@ -206,33 +243,55 @@
       refreshHealth();
       return;
     }
+    if (!modelReady(session)) {
+      toast(state.modelsError || "请先在右上角选择可用模型", "i-x");
+      return;
+    }
 
     const message = {
       id: uid("m"), role: "assistant", parts: [], text: "", usage: null,
-      error: "", pending: true, at: Date.now()
+      error: "", pending: true, queued: true, at: Date.now()
     };
     session.messages.push({ id: uid("m"), role: "user", text: prompt, at: Date.now() }, message);
     if (!session.title || session.title === "新会话") {
       session.title = prompt.replace(/\s+/g, " ").slice(0, 30);
     }
     if (input) { input.value = ""; input.style.height = ""; }
-    state.running = true;
-    state.runId = uid("run");
+    session.draft = "";
+    const job = { session, message, prompt, runId: uid("run"), controller: new AbortController(),
+      cwd: session.cwd, model: session.model, sandbox: session.sandbox };
+    const queue = queues.get(session) || [];
+    queue.push(job); queues.set(session, queue);
     autoScroll = true;
     save();
+    startNext(session);
     render();
+  }
 
+  function startNext(session) {
+    if (!state.sessions.includes(session) || runs.has(session)) return;
+    const queue = queues.get(session);
+    const job = queue?.shift();
+    if (!queue?.length) queues.delete(session);
+    if (!job) return;
+    runs.set(session, job); delete job.message.queued;
+    execute(job);
+  }
+
+  async function execute(job) {
+    const { session, message, prompt, runId, controller } = job;
     try {
       const response = await fetch(PROXY_URL + "/codex/turn", {
         method: "POST",
+        signal: controller.signal,
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          runId: state.runId,
+          runId,
           prompt,
           threadId: session.threadId,
-          cwd: session.cwd,
-          model: session.model,
-          sandbox: session.sandbox
+          cwd: job.cwd,
+          model: job.model,
+          sandbox: job.sandbox
         })
       });
       if (!response.ok || !response.body) {
@@ -243,15 +302,17 @@
       }
       await readStream(response, session, message);
     } catch (error) {
-      fail(message, "无法连接本地代理：" + (error.message || error));
+      if (runs.get(session) === job && state.sessions.includes(session)) {
+        fail(message, controller.signal.aborted ? "已停止" : "连接中断：" + (error.message || error));
+      }
+    } finally {
+      finish(message, session);
     }
   }
 
   function fail(message, text) {
     message.error = text;
     message.pending = false;
-    state.running = false;
-    state.runId = "";
     save();
     render();
   }
@@ -260,9 +321,11 @@
     const reader = response.body.getReader();
     const decoder = new TextDecoder();
     let buffer = "";
+    let terminal = false;
     try {
       while (true) {
         const { value, done } = await reader.read();
+        if (runs.get(session)?.message !== message || !state.sessions.includes(session) || runs.get(session).controller.signal.aborted) return;
         buffer += decoder.decode(value, { stream: !done });
         let separator;
         while ((separator = /\r?\n\r?\n/.exec(buffer))) {
@@ -274,10 +337,17 @@
           if (!data) continue;
           let payload;
           try { payload = JSON.parse(data); } catch (error) { continue; }
-          if (event === "done") { finish(message); return; }
+          if (event === "done") {
+            if (!terminal && !message.error) fail(message, "任务连接提前结束，请重新发送");
+            return;
+          }
+          if (payload.type === "turn.completed" || payload.type === "turn.failed") terminal = true;
           applyEvent(session, message, payload);
         }
-        if (done) { finish(message); return; }
+        if (done) {
+          if (!terminal && !message.error) fail(message, "任务连接提前结束，请重新发送");
+          return;
+        }
       }
     } finally {
       await reader.cancel().catch(() => {});
@@ -285,36 +355,36 @@
     }
   }
 
-  function finish(message) {
+  function finish(message, session) {
+    if (runs.get(session)?.message !== message) return;
     message.pending = false;
-    state.running = false;
-    state.runId = "";
+    delete message.queued;
+    runs.delete(session);
     save();
     render();
+    queueMicrotask(() => { startNext(session); render(); });
   }
 
-  async function stop() {
-    if (!state.running) return;
-    const runId = state.runId;
-    state.running = false;
-    state.runId = "";
-    const session = activeSession();
-    const message = session?.messages?.[session.messages.length - 1];
-    if (message?.role === "assistant") {
-      message.pending = false;
-      message.error = message.error || "已停止";
-    }
+  async function stop(session = activeSession()) {
+    const job = runs.get(session);
+    if (!job || job.stopping) return;
+    job.stopping = true;
+    const { runId, message } = job;
+    message.error = message.error || "已停止";
     save();
     render();
     if (runId) {
       try {
         await fetch(PROXY_URL + "/codex/cancel", {
           method: "POST",
+          signal: AbortSignal.timeout(8000),
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ runId })
         });
       } catch (error) { /* 本地进程可能已退出 */ }
     }
+    job.controller.abort();
+    finish(message, session);
   }
 
   /* ---------------- 事件归约 ---------------- */
@@ -361,12 +431,14 @@
       case "turn.failed":
         message.error = event.error?.message || event.message || "本轮执行失败";
         message.pending = false;
-        state.running = false;
-        state.runId = "";
         save();
         break;
       case "error":
         if (/^reconnecting/i.test(event.message || "")) break;
+        if (isNotice(event.message)) {
+          message.notices = [...new Set([...(message.notices || []), event.message])];
+          break;
+        }
         message.error = event.message || "codex 返回错误";
         break;
       default:
@@ -448,7 +520,7 @@
         const active = session.id === state.activeId ? " active" : "";
         return '<button type="button" class="codex-session' + active + '" data-codex-session="' + esc(session.id) + '">' +
           '<span class="codex-session-title">' + esc(session.title || "新会话") + '</span>' +
-          '<span class="codex-session-meta">' + count + ' 轮 · ' + timeLabel(session.createdAt) + '</span>' +
+          '<span class="codex-session-meta">' + (runs.has(session) ? '运行中 · ' : '') + ((queues.get(session) || []).length ? queues.get(session).length + ' 条等待 · ' : '') + count + ' 轮 · ' + timeLabel(session.createdAt) + '</span>' +
           (session.id === state.activeId ? '<span class="codex-session-del" data-codex-action="delete" data-id="' + esc(session.id) + '" title="删除会话">' + icon("i-trash") + '</span>' : '') +
         '</button>';
       }).join("");
@@ -471,10 +543,12 @@
     }
   }
 
-  function renderHeader() {
+  function renderHeader(force = false) {
     const head = q("#codex-head");
     if (!head) return;
-    if (head.contains(document.activeElement)) return;
+    const editing = head.contains(document.activeElement) && document.activeElement.matches('input[data-codex-field="cwd"]') ? document.activeElement : null;
+    if (editing && !force) return;
+    const draft = editing ? { value: editing.value, start: editing.selectionStart, end: editing.selectionEnd } : null;
     const session = activeSession();
     if (!session) { head.innerHTML = ""; return; }
     head.innerHTML =
@@ -484,11 +558,22 @@
       '</div>' +
       '<div class="codex-fields">' +
         '<label class="codex-field"><span>目录</span><input data-codex-field="cwd" value="' + esc(session.cwd) + '" placeholder="项目路径" spellcheck="false"></label>' +
-        '<label class="codex-field"><span>模型</span><input data-codex-field="model" value="' + esc(session.model) + '" placeholder="默认" spellcheck="false"></label>' +
+        '<div class="codex-model-field"><label class="codex-field"><span>模型</span><select aria-label="模型" data-codex-field="model"' +
+          (state.modelsLoading || state.modelsError ? ' disabled' : '') + '>' +
+          (!session.model ? '<option value="">' + (state.modelsLoading ? '正在读取模型…' : '请选择模型') + '</option>' : '') +
+          (session.model && !state.models.some(m => m.id === session.model) ? '<option value="' + esc(session.model) + '" selected disabled>' + esc(session.model) + '（当前目录未列出）</option>' : '') +
+          state.models.map(model => '<option value="' + esc(model.id) + '"' + (session.model === model.id ? ' selected' : '') + '>' +
+            esc(model.name || model.id) + (model.id === state.modelDefault ? '（推荐）' : '') + '</option>').join('') +
+          '</select></label><button type="button" class="codex-link" data-codex-action="models"' + (state.modelsLoading ? ' disabled' : '') + '>刷新模型</button>' +
+          (state.modelsError ? '<span class="codex-model-error" role="status">' + esc(state.modelsError) + '</span>' : '') + '</div>' +
         '<label class="codex-field"><span>沙箱</span><select data-codex-field="sandbox">' +
           SANDBOX_OPTIONS.map(([value, label]) => '<option value="' + value + '"' + (session.sandbox === value ? " selected" : "") + '>' + label + '</option>').join("") +
         '</select></label>' +
       '</div>';
+    if (draft) {
+      const input = q('[data-codex-field="cwd"]', head);
+      input.value = draft.value; input.focus({ preventScroll: true }); input.setSelectionRange(draft.start, draft.end);
+    }
   }
 
   function renderTranscript() {
@@ -504,13 +589,15 @@
   }
 
   function renderComposer() {
+    const session = activeSession();
+    const running = runs.has(session);
     const stopButton = q('[data-codex-action="stop"]');
     const sendButton = q('#codex-composer button[type="submit"]');
-    if (stopButton) stopButton.hidden = !state.running;
-    if (sendButton) sendButton.disabled = state.running;
+    if (stopButton) stopButton.hidden = !running;
+    if (sendButton) { sendButton.disabled = !modelReady(); sendButton.textContent = running ? "加入队列" : "发送"; }
     const input = q("#codex-input");
-    if (input) input.disabled = false;
-    if (root) root.classList.toggle("is-running", state.running);
+    if (input) { input.disabled = false; input.value = session?.draft || ""; }
+    if (root) root.classList.toggle("is-running", running);
   }
 
   function healthBannerHTML() {
@@ -553,7 +640,7 @@
     }
     const parts = (message.parts || []).map(partHTML).join("");
     const footer = [];
-    if (message.pending) footer.push('<span class="codex-pending"><span class="codex-spinner"></span>运行中…</span>');
+    if (message.pending) footer.push('<span class="codex-pending"><span class="codex-spinner"></span>' + (message.queued ? '等待前一项任务完成…' : '运行中…') + '</span>');
     if (message.usage) {
       const up = message.usage.input_tokens ?? 0;
       const down = message.usage.output_tokens ?? 0;
@@ -561,7 +648,8 @@
     }
     return '<div class="codex-turn assistant' + (message.error ? " has-error" : "") + '">' +
       (parts || '<div class="codex-part-msg codex-muted">' + (message.pending ? "等待 Codex 返回…" : "（无输出）") + '</div>') +
-      (message.error ? '<div class="codex-error">' + icon("i-x") + '<span>' + esc(message.error) + '</span></div>' : "") +
+      (message.notices || []).map(noticeHTML).join("") +
+      (message.error ? (isNotice(message.error) ? noticeHTML(message.error) : failureHTML(message.error)) : "") +
       (footer.length ? '<div class="codex-turn-foot">' + footer.join("") + '</div>' : "") +
     '</div>';
   }
@@ -590,7 +678,7 @@
           '<ul>' + (part.items || []).map(item => '<li class="' + (item.completed ? "done" : "") + '">' +
             (item.completed ? "✓" : "○") + ' ' + esc(item.text || item.step || "") + '</li>').join("") + '</ul></div>';
       case "error":
-        return '<div class="codex-error">' + icon("i-x") + '<span>' + esc(part.text || "执行失败") + '</span></div>';
+        return isNotice(part.text) ? noticeHTML(part.text) : failureHTML(part.text || "执行失败");
       case "unknown":
         return part.text ? '<div class="codex-part-msg">' + mdToHtml(part.text) + '</div>' : "";
       default:
@@ -636,6 +724,27 @@
     if (typeof value === "string") return value;
     try { return JSON.stringify(value, null, 2); } catch (error) { return String(value); }
   }
+  function isNotice(text) {
+    return /Skill descriptions were shortened|Model metadata for .+ not found.*fallback metadata/i.test(text || "");
+  }
+  function noticeHTML(text) {
+    const label = /Skill descriptions were shortened/i.test(text) ? "技能说明已缩短，任务仍可继续。" : "模型信息不完整，CLI 将使用备用信息继续执行。";
+    return '<details class="codex-notice"><summary>' + label + '</summary><pre>' + esc(text) + '</pre></details>';
+  }
+  function failureHTML(raw) {
+    let detail = typeof raw === "string" ? raw : stringify(raw);
+    try { const parsed = JSON.parse(detail); detail = parsed.error?.message || parsed.message || detail; } catch {}
+    let label = detail;
+    if (/model_not_found|model_not_in_accessible_catalog|model.+not supported|model.+not found/i.test(raw)) {
+      label = "当前登录方式或 CLI 无法使用这个模型，请刷新右上角模型列表并重新选择。";
+    } else if (/unexpected argument/i.test(detail)) {
+      label = "Codex 启动参数与当前 CLI 版本不兼容，请检查版本或联系维护者。";
+    } else if (/timed? out|timeout/i.test(detail)) {
+      label = "连接模型服务超时，请检查网络或代理后重试。";
+    }
+    return '<div class="codex-error">' + icon("i-x") + '<div><span>' + esc(label) + '</span>' +
+      (label !== raw ? '<details><summary>错误详情</summary><pre>' + esc(raw) + '</pre></details>' : '') + '</div></div>';
+  }
   function fmt(n) {
     if (n >= 1000000) return (n / 1000000).toFixed(1) + "M";
     if (n >= 1000) return (n / 1000).toFixed(1) + "K";
@@ -662,6 +771,7 @@
         else if (name === "stop") stop();
         else if (name === "delete") deleteSession(action.dataset.id);
         else if (name === "health") refreshHealth();
+        else if (name === "models") refreshModels();
         return;
       }
       if (sessionButton) {
@@ -703,6 +813,7 @@
     root.addEventListener("input", (event) => {
       const input = event.target.closest("#codex-input");
       if (!input) return;
+      const session = activeSession(); if (session) { session.draft = input.value; saveSoon(); }
       input.style.height = "auto";
       input.style.height = Math.min(220, input.scrollHeight) + "px";
     });
@@ -715,6 +826,11 @@
 
   /* ---------------- 入口 ---------------- */
   async function init() {
+    window.addEventListener("eggist-reset", () => {
+      queues.clear();
+      for (const job of runs.values()) { job.controller.abort(); }
+      runs.clear();
+    });
     load();
     await hydrateFromDisk();
     if (!activeSession()) {
