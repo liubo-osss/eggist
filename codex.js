@@ -498,6 +498,7 @@
         '</div>' +
       '</div>';
     bind();
+    window.WindowMirror?.mount(root, PROXY_URL);
     return true;
   }
 

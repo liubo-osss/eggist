@@ -2,6 +2,34 @@
    Codex 面板 · 本地 CLI 会话
    ========================================================= */
 .view-codex{overflow:hidden;background:var(--paper)}
+#codex-shell[hidden],.codex-window[hidden]{display:none!important}
+.codex-window{display:flex;flex-direction:column;height:100%;min-height:0;color:var(--ink,#292723);background:var(--paper,#fbfaf7)}
+.codex-window-main{display:flex;flex-direction:column;min-width:0;min-height:0;flex:1;background:#fff;color:#202124}
+.codex-window.with-project{display:grid;grid-template-columns:248px minmax(0,1fr)}
+.codex-project-rail{display:flex;flex-direction:column;min-height:0;background:var(--paper-2,#f8f9fa);border-right:1px solid var(--line,#e6e6e6);padding:16px 12px}
+.codex-project-rail[hidden]{display:none!important}.codex-project-heading{display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:14px}.codex-project-root{font-size:11px;color:var(--ink-3,#777);overflow-wrap:anywhere;line-height:1.5;margin:6px 4px 16px}.codex-project-threads{flex:1;min-height:0;overflow:auto}.codex-project-threads .codex-session{display:block;width:100%;text-align:left;overflow-wrap:anywhere;font-size:13px;padding:12px 10px}.codex-project-foot{font-size:11px;color:var(--ink-3,#777);padding:14px 4px 0;border-top:1px solid var(--line,#e6e6e6)}
+.codex-official-project{display:flex;align-items:center;gap:9px;background:transparent;border:0;border-radius:9px;margin:4px 12px 10px;padding:11px 8px;color:inherit;font:inherit;font-size:13px;text-align:left;cursor:pointer}.codex-official-project:hover{background:var(--paper-3,#eceef0)}.codex-official-project svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.7;flex-shrink:0}
+.codex-richtext{font-size:15px;line-height:1.75}.codex-richtext>:first-child{margin-top:0}.codex-richtext>:last-child{margin-bottom:0}.codex-richtext p{margin:0 0 16px;white-space:pre-wrap}.codex-richtext h1,.codex-richtext h2,.codex-richtext h3,.codex-richtext h4{font-weight:650;line-height:1.4;margin:26px 0 14px}.codex-richtext h1{font-size:23px}.codex-richtext h2{font-size:21px}.codex-richtext h3{font-size:18px}.codex-richtext h4{font-size:16px}.codex-richtext strong{font-weight:650}.codex-richtext a{color:#0969da;text-decoration:none}.codex-richtext a:hover{text-decoration:underline}.codex-richtext ul,.codex-richtext ol{padding-left:26px;margin:0 0 18px}.codex-richtext li{padding-left:3px;margin:5px 0}.codex-richtext li>ul,.codex-richtext li>ol{margin:4px 0}.codex-richtext code{font-family:var(--font-mono,monospace);font-size:.88em;background:#f1f2f4;border-radius:4px;padding:2px 5px}.codex-richtext pre{overflow:auto;padding:16px;border:1px solid #e5e7eb;border-radius:12px;background:#f7f8fa;line-height:1.6;margin:18px 0}.codex-richtext pre code{padding:0;border:0;background:transparent;white-space:pre}.codex-richtext blockquote{margin:18px 0;padding:2px 16px;border-left:3px solid #d5d9df;color:#64696f}.codex-richtext hr{border:0;border-top:1px solid #e5e7eb;margin:24px 0}.codex-window-message.tool{font-size:12px;color:#626872;border-left:2px solid #d8dde3;padding-left:12px}
+@media(max-width:900px){.codex-window.with-project{grid-template-columns:190px minmax(0,1fr)}.codex-window-head{flex-wrap:wrap}.codex-window-actions{flex-wrap:wrap}}
+@media(max-width:600px){.codex-window.with-project{grid-template-columns:minmax(0,1fr)}.codex-project-rail{max-height:180px;border-right:0;border-bottom:1px solid var(--line)}.codex-project-root,.codex-project-foot{display:none}.codex-project-threads{display:flex;gap:6px}.codex-project-threads .codex-session{min-width:120px}.codex-project-heading{margin-bottom:8px}}
+.codex-window-launch{font-size:11px;white-space:nowrap}
+.codex-window-note{font-size:11px;color:var(--ink-3,#73767b);line-height:1.5;border-left:2px solid var(--line,#dfe2e6);padding-left:9px;margin:0 0 12px}
+.codex-window-head{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:18px 24px;border-bottom:1px solid var(--line,#ddd)}
+.codex-window-head h2{font-size:17px;margin:0 0 5px}.codex-window-head p{font-size:12px;color:var(--ink-3,#777);margin:0;overflow-wrap:anywhere}
+.codex-window-actions{display:flex;gap:8px;flex-shrink:0}
+.codex-window-conflict{padding:12px 20px;border-top:1px solid var(--line,#ddd);font-size:13px}.codex-window-conflict[hidden]{display:none}.codex-window-conflict pre{white-space:pre-wrap;max-height:100px;overflow:auto}
+#codex-window-status{padding:8px 24px;color:var(--ink-3,#777);font-size:12px;background:var(--paper-2,#f5f4f0)}
+#codex-window-status.has-error{color:var(--red,#ad3030)}
+#codex-window-transcript{flex:1;min-height:0;overflow:auto;scrollbar-gutter:stable;padding:24px max(24px,calc((100% - 780px)/2));overflow-anchor:none}
+.codex-window-message{margin:0 0 24px;font-size:15px;line-height:1.75;overflow-wrap:anywhere;min-width:0}
+.codex-window-message.user{margin-left:auto;max-width:85%;width:fit-content;padding:10px 16px;background:var(--paper-2,#f1f0ec);border-radius:18px;white-space:pre-wrap}
+.codex-window-paragraph,.codex-window-list{white-space:pre-wrap;margin:0 0 12px}
+.codex-window-code{font-family:var(--font-mono,monospace);font-size:13px;white-space:pre;overflow:auto;padding:16px;border:1px solid var(--line,#ddd);border-radius:14px;background:var(--paper-2,#f4f3ef);line-height:1.6}
+.codex-window-table{overflow:auto;margin-bottom:16px}.codex-window-table table{border-collapse:collapse;width:100%;font-size:14px}.codex-window-table th,.codex-window-table td{border-bottom:1px solid var(--line,#ddd);padding:9px 12px;text-align:left;white-space:pre-wrap;min-width:90px}
+#codex-window-composer{margin:0 max(20px,calc((100% - 820px)/2)) 18px;padding:14px 16px;border:1px solid var(--line,#ddd);border-radius:20px;background:var(--surface,#fff);box-shadow:0 3px 15px #00000005}
+#codex-window-input{resize:none;width:100%;min-height:55px;max-height:220px;border:0;outline:0;background:transparent;color:inherit;font:inherit;line-height:1.65}
+#codex-window-sync{font-size:11px;color:var(--ink-3,#777)}
+@media(max-width:700px){.codex-window-head{padding:14px;align-items:flex-start;flex-wrap:wrap}#codex-window-transcript{padding:20px 14px}#codex-window-composer{margin:0 10px 12px}.codex-window-actions{flex-wrap:wrap}}
 .codex-shell{display:grid;grid-template-columns:248px minmax(0,1fr);height:100%;min-height:0}
 
 /* ---------- 左栏 ---------- */

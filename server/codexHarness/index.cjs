@@ -14,6 +14,7 @@ function text(value, limit = 200) {
 }
 
 module.exports = function createCodexRoutes({ sendJson, readBody, corsHeaders }) {
+  const windowRoutes = require('./window-routes.cjs')({ sendJson, readBody });
   const runs = new Map();
   const threads = new Map();
   let modelRequest = null;
@@ -38,6 +39,7 @@ module.exports = function createCodexRoutes({ sendJson, readBody, corsHeaders })
   }
 
   async function handle(req, res, pathname) {
+    if (pathname.startsWith('/codex/window/')) return windowRoutes.handle(req, res, pathname);
     if (req.method === "GET" && pathname === "/codex/models") {
       try {
         if (!modelRequest) modelRequest = listModels().finally(() => { modelRequest = null; });
