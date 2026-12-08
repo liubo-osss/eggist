@@ -7,7 +7,7 @@
 <title>先有蛋 Eggist · 快速发散，快速验证，快速找回</title>
 <meta name="description" content="Eggist 先有蛋 —— 面向项目前期调研的 AI 对话 + 无限白板工作台。" />
 <link rel="stylesheet" href="./styles.css?v=20261205parallel" />
-<link rel="stylesheet" href="./codex.css?v=20261205models" />
+<link rel="stylesheet" href="./codex.css?v=20261208appserver" />
 </head>
 <body data-view="workspace" data-mode="chat">
 
@@ -303,7 +303,7 @@ SOFTWARE.
       <div class="page-scroll"><div class="page-inner" id="history-inner"></div></div>
     </section>
 
-    <!-- Codex（本地 CLI 会话） -->
+    <!-- Codex 工作区 -->
     <section class="view view-codex" id="view-codex"></section>
     <aside class="right-panel" id="right-panel" aria-hidden="true" inert>
       <div class="right-head" id="right-head"></div>
@@ -868,6 +868,7 @@ const WhiteboardObjects = (() => {
 <script src="./assets/emoji/fluent/catalog.js?v=20261201b"></script>
 <script src="./state.js?v=20261205parallel"></script>
 <script src="./app.js?v=20261205parallel"></script>
-<script src="./codex.js?v=20261205parallel"></script>
+<script src="./codex-renderer.js?v=20261208appserver"></script>
+<script src="./codex.js?v=20261208appserver"></script>
 </body>
 </html>

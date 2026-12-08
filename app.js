@@ -451,7 +451,7 @@ function renderTopbar() {
   if (S.view === "home") {
     crumb.innerHTML = '<span class="brand-cn">Eggist</span><span class="crumb-sep">/</span><span class="crumb-sub">首页</span>';
   } else if (S.view === "codex") {
-    crumb.innerHTML = '<b>Codex</b><span class="crumb-sep">/</span><span class="crumb-sub">本地 CLI 会话</span>';
+    crumb.innerHTML = '<b>Codex</b><span class="crumb-sep">/</span><span class="crumb-sub">工作区</span>';
   } else {
     crumb.innerHTML =
       '<b>' + esc(p ? p.name : "项目") + "</b>" +
