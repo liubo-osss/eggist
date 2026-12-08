@@ -16,7 +16,7 @@ const bad=(message,status=400)=>Object.assign(Error(message),{httpStatus:status}
 const validId=value=>typeof value==="string" && /^[A-Za-z0-9_-]{6,128}$/.test(value);
 const permissions=new Set(["read-only","workspace-write"]);
 
-function createCodexRoutes({sendJson,readBody,client=new AppServerClient(),projects=new ProjectStore()}) {
+function createCodexRoutes({sendJson,readBody,client=new AppServerClient(),projects=new ProjectStore(),prefix="/codex/"}) {
   const runs=new Map(),byThread=new Map(),receipts=new Set(),approvals=new Map();
   let modelsRequest,modelsCache,requirementsCache,accountCache;
   const configs=new Map();
@@ -285,7 +285,8 @@ function createCodexRoutes({sendJson,readBody,client=new AppServerClient(),proje
     client.respond(item.nativeId,result);approvals.delete(body.id);item.run.status="running";publish(item.run,{type:"approval.resolved",id:body.id});
   }
   async function handle(req,res,pathname) {
-    if(!pathname.startsWith("/codex/"))return false;
+    if(!pathname.startsWith(prefix))return false;
+    pathname="/codex/"+pathname.slice(prefix.length);
     if(!localRequest(req)){sendJson(res,403,{message:"请从本机 Eggist 页面访问 Codex"});return true;}
     res.setHeader("Cache-Control","no-store");
     try{

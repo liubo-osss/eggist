@@ -154,7 +154,7 @@ function viewLabel() {
   if (S.view === "home") return "首页";
   if (S.view === "results") return "成果库";
   if (S.view === "history") return "聊天记录";
-  if (S.view === "codex") return "Codex";
+  if (S.view === "codex") return "ChatGPT";
   return S.mode === "split" ? "双栏" : S.mode === "board" ? "白板" : "对话";
 }
 
@@ -451,7 +451,7 @@ function renderTopbar() {
   if (S.view === "home") {
     crumb.innerHTML = '<span class="brand-cn">Eggist</span><span class="crumb-sep">/</span><span class="crumb-sub">首页</span>';
   } else if (S.view === "codex") {
-    crumb.innerHTML = '<b>Codex</b><span class="crumb-sep">/</span><span class="crumb-sub">工作区</span>';
+    crumb.innerHTML = '<b>ChatGPT</b><span class="crumb-sep">/</span><span class="crumb-sub">' + (window.CodexUI?.mode() || "Codex") + '</span>';
   } else {
     crumb.innerHTML =
       '<b>' + esc(p ? p.name : "项目") + "</b>" +

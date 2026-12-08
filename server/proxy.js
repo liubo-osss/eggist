@@ -248,6 +248,8 @@ function callSerpAPI(query, num) {
 /* ---------- Codex 接入路由 ---------- */
 const createCodexRoutes = require("./codexHarness/index.cjs");
 const codexRoutes = createCodexRoutes({ sendJson, readBody, corsHeaders });
+const { ChatProjectStore } = require("./codexHarness/chat-project-store.cjs");
+const chatRoutes = createCodexRoutes({ sendJson, readBody, projects: new ChatProjectStore(), prefix: "/codex/chat/" });
 const localStore = require("./localStore.cjs")({ sendJson, readBody });
 
 /* ---------- 请求处理 ---------- */
@@ -264,7 +266,7 @@ const server = http.createServer(async (req, res) => {
   const pathname = url.pathname;
 
   if (pathname.startsWith("/storage/")) {
-    if (pathname === "/storage/codex" && !createCodexRoutes.isLocalRequest(req)) {
+    if (["/storage/codex", "/storage/chatgpt"].includes(pathname) && !createCodexRoutes.isLocalRequest(req)) {
       sendJson(res, 403, { message: "请从本机 Eggist 页面访问 Codex 记录" });
       return;
     }
@@ -273,7 +275,8 @@ const server = http.createServer(async (req, res) => {
   }
 
   if (pathname.startsWith("/codex/")) {
-    const handled = await codexRoutes.handle(req, res, pathname);
+    const routes = pathname.startsWith("/codex/chat/") ? chatRoutes : codexRoutes;
+    const handled = await routes.handle(req, res, pathname);
     if (handled) return;
   }
 

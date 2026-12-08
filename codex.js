@@ -1,14 +1,17 @@
 (function () {
   "use strict";
-  const KEY = "eggist.codex.v2", OLD_KEY = "eggist.codex.v1", BACKUP_KEY = "eggist.codex.v1.backup";
+  function createWorkspace(mode, root, switchWorkspace) {
+  const isChat = mode === "chatgpt", label = isChat ? "ChatGPT" : "Codex";
+  const KEY = isChat ? "eggist.chatgpt.v1" : "eggist.codex.v2", OLD_KEY = "eggist.codex.v1", BACKUP_KEY = "eggist.codex.v1.backup";
   const BASE = location.protocol === "file:" ? "http://localhost:3001" : "";
   const R = window.CodexRenderer, esc = R.escape;
   const icon = name => '<svg aria-hidden="true"><use href="#' + name + '"></use></svg>';
   const uid = () => "run_" + (crypto.randomUUID ? crypto.randomUUID() : Date.now().toString(36) + Math.random().toString(36).slice(2));
   const q = selector => root?.querySelector(selector);
   const jobs = new Map(), history = new Map(), stoppingRuns = new Set();
-  let root, started = false, refreshRequest, listRequest, nextListAt=0, saveTimer, paintFrame;
+  let started = false, refreshRequest, listRequest, nextListAt=0, saveTimer, paintFrame;
   let composing = false, followLatest = true, lastTranscript = "", lastThreads = "", selectionEpoch = 0;
+  let savedScroll = null;
   const state = {
     projects:[], projectId:"", threadId:"", localId:"", threads:[], extraThreads:[], threadsCursor:null, loadedThreadPages:false,
     models:[], model:"", sandbox:"read-only", health:null, approvals:[], drafts:{},
@@ -18,14 +21,15 @@
   const draftKey = (projectId = state.projectId, threadId = state.threadId, localId = state.localId) => projectId + ":" + (threadId || (localId ? "local:" + localId : "new"));
   const directoryKey = cwd => String(cwd || "").replace(/\\/g,"/").replace(/\/+$/,"").toLowerCase();
   const project = () => state.projects.find(item=>item.id === state.projectId);
-  const visible = () => root?.classList.contains("active") && !document.hidden;
+  const visible = () => root.isConnected && root.parentElement?.classList.contains("active") && !document.hidden;
+  const endpoint = route => isChat ? route.replace(/^\/codex\//,"/codex/chat/").replace(/^\/storage\/codex$/, "/storage/chatgpt") : route;
   const currentJob = () => [...jobs.values()].find(job => job.projectId === state.projectId &&
     (job.threadId ? job.threadId === state.threadId : !state.threadId && (job.sourceLegacyId ? job.sourceLegacyId === state.localId : !state.localId)));
   const currentHistory = () => history.get(state.threadId);
   const localSession = () => state.legacy.find(item=>item.id === state.localId);
 
   async function api(route, options = {}) {
-    const response = await fetch(BASE + route, {cache:"no-store",signal:AbortSignal.timeout(25000),...options,
+    const response = await fetch(BASE + endpoint(route), {cache:"no-store",signal:AbortSignal.timeout(25000),...options,
       headers:{"Content-Type":"application/json",...options.headers}});
     const body = await response.json().catch(()=>({}));
     if (!response.ok) throw new Error(body.message || body.error?.message || "请求失败，请稍后重试");
@@ -63,7 +67,7 @@
   }
 
   function loadLocal() {
-    for (const key of [KEY,OLD_KEY]) {
+    for (const key of (isChat ? [KEY] : [KEY,OLD_KEY])) {
       try {
         const raw = localStorage.getItem(key);
         if (!raw) continue;
@@ -112,7 +116,8 @@
   function shell() {
     if (q(".cx-shell")) return;
     root.innerHTML = '<div class="cx-shell">' +
-      '<aside class="cx-rail" aria-label="项目与会话"><div class="cx-project-row"><div class="cx-project-select">' +
+      '<aside class="cx-rail" aria-label="' + label + ' 项目与会话"><div class="cx-surface-row"><select id="codex-surface" aria-label="选择工作区">' +
+      '<option value="codex">Codex</option><option value="chatgpt">ChatGPT</option></select></div><div class="cx-project-row"><div class="cx-project-select">' +
       icon("i-folder") + '<select id="codex-project-select" aria-label="选择项目"></select></div>' +
       '<button class="cx-icon-button" type="button" data-action="add-project" aria-label="添加项目">' + icon("i-plus") + '</button></div>' +
       '<button type="button" class="cx-new-chat" data-action="new">' + icon("i-plus") + '<span>新建聊天</span></button>' +
@@ -130,15 +135,16 @@
       '<div id="codex-transcript" class="cx-transcript" aria-label="聊天记录"><div class="cx-reading"></div></div>' +
       '<div class="cx-bottom"><button type="button" id="codex-latest" class="cx-latest" data-action="latest" hidden>回到最新消息 ↓</button>' +
       '<div id="codex-approvals" class="cx-approvals" aria-live="polite"></div>' +
-      '<form id="codex-composer" class="cx-composer"><textarea id="codex-input" aria-label="给 Codex 的任务" placeholder="描述你想完成的事…" rows="2"></textarea>' +
+      '<form id="codex-composer" class="cx-composer"><textarea id="codex-input" aria-label="' + (isChat ? '给 ChatGPT 的消息' : '给 Codex 的任务') + '" placeholder="' + (isChat ? '有什么想聊的？' : '描述你想完成的事…') + '" rows="2"></textarea>' +
       '<div class="cx-composer-toolbar"><div class="cx-settings"><label><span class="cx-sr">模型</span><select id="codex-model" aria-label="模型"></select></label>' +
       '<label><span class="cx-sr">执行权限</span><select id="codex-permission" aria-label="执行权限">' +
       '<option value="read-only">只读</option><option value="workspace-write">项目内编辑</option></select></label></div>' +
       '<div class="cx-submit-actions"><button type="button" class="cx-steer" data-action="steer" hidden>补充指令</button>' +
       '<button type="button" class="cx-send is-stop" data-action="stop" aria-label="停止生成" hidden>' + icon("i-stop") + '</button>' +
       '<button type="submit" class="cx-send" aria-label="发送">' + icon("i-arrow-up") + '</button></div></div></form>' +
-      '<div class="cx-composer-note"><span id="codex-run-status">Enter 发送 · Shift+Enter 换行</span><span>Codex</span></div></div></div></div>' +
+      '<div class="cx-composer-note"><span id="codex-run-status">Enter 发送 · Shift+Enter 换行</span><span>' + label + '</span></div></div></div></div>' +
       '<dialog id="codex-dialog" class="cx-dialog"></dialog>';
+    q("#codex-surface").value = mode;
     root.addEventListener("click",onClick);
     root.addEventListener("change",onChange);
     root.addEventListener("input",event=>{
@@ -155,6 +161,7 @@
       }
     });
     q("#codex-transcript").addEventListener("scroll",()=>{
+      if (!root.isConnected) return;
       const node = q("#codex-transcript");
       followLatest = node.scrollHeight - node.scrollTop - node.clientHeight < 100;
       q("#codex-latest").hidden = followLatest;
@@ -199,7 +206,7 @@
     const current = state.threads.find(item=>item.id === state.threadId);
     q("#codex-title").textContent = state.localId ? localSession()?.title || "本地记录" :
       state.threadId ? currentHistory()?.title || titleFor(current) : "新聊天";
-    q("#codex-directory").textContent = project()?.cwd || "添加项目后开始";
+    q("#codex-directory").textContent = (isChat ? project()?.name : project()?.cwd) || "添加项目后开始";
     for (const action of ["rename","fork","archive"]) q('[data-action="' + action + '"]').disabled = !state.threadId || !!currentJob();
     q(".cx-shell").classList.toggle("is-rail-open",state.railOpen);
   }
@@ -232,8 +239,8 @@
     if (state.localId) html += '<div class="cx-history-note">这是保留的本地记录，尚无官方聊天编号。继续时会创建新聊天，并在输入区带入可编辑的文字上下文。' +
       '<button type="button" class="cx-text-button" data-action="continue-local">用这份记录新建聊天</button></div>';
     if (messages.length) html += messages.map(R.message).join("");
-    else html += '<div class="cx-empty">' + icon("i-sparkles") + '<h2>' + (state.threadId ? "正在读取聊天" : "开始一项工作") +
-      '</h2><p>' + (state.threadId ? "正在加载已保存的内容。" : project() ? "在 " + esc(project().name) + " 中，和 Codex 一起完成任务。" : "添加项目，将聊天与工作目录放在一起。") + "</p></div>";
+    else html += '<div class="cx-empty">' + icon("i-sparkles") + '<h2>' + (state.threadId ? "正在读取聊天" : isChat ? "今天想聊些什么？" : "开始一项工作") +
+      '</h2><p>' + (state.threadId ? "正在加载已保存的内容。" : project() ? isChat ? "在「" + esc(project().name) + "」中开启一段聊天。" : "在 " + esc(project().name) + " 中，和 Codex 一起完成任务。" : "添加项目，将聊天与工作目录放在一起。") + "</p></div>";
     const signature = (state.localId || state.threadId || state.projectId) + html;
     if (signature === lastTranscript) return;
     const selection = window.getSelection();
@@ -295,8 +302,6 @@
     }
   }
   function render() {
-    root = document.getElementById("view-codex");
-    if (!root) return;
     shell();renderProjects();renderThreads();renderHeader();renderStatus();renderTranscript();renderComposer();renderApprovals();
   }
   function resizeInput() {
@@ -524,7 +529,7 @@
       job.message.phase = event.type === "turn.interrupted" ? "已停止" : event.type === "turn.failed" ? "执行失败" : "";
       if (event.error || event.message) job.message.error = R.errorText(event.error || event.message);
       if (!job.confirmed) { jobs.delete(job.runId);setMessage(job.message.error || "消息尚未提交，输入已保留。"); }
-      sync();
+      save();sync();
     }
     renderHeader();paint();
   }
@@ -535,7 +540,7 @@
       message:{id:uid(),role:"assistant",parts:[],pending:true},controller:new AbortController()};
     jobs.set(job.runId,job);state.message = "";followLatest = true;save();render();
     try {
-      const response = await fetch(BASE + "/codex/turn",{method:"POST",headers:{"Content-Type":"application/json"},
+      const response = await fetch(BASE + endpoint("/codex/turn"),{method:"POST",headers:{"Content-Type":"application/json"},
         body:JSON.stringify({projectId:job.projectId,threadId:job.threadId,runId:job.runId,prompt,
           ...state.preferences[state.projectId]}),signal:job.controller.signal});
       if (!response.ok || !response.body) {
@@ -621,7 +626,7 @@
       '</h2><button type="button" class="cx-icon-button" data-action="close-dialog" aria-label="关闭">' + icon("i-x") + '</button></div>' +
       '<label class="cx-dialog-field"><span>' + (create ? "项目名称" : "会话名称") + '</span><input name="name" required maxlength="120" value="' +
       esc(create ? "" : currentHistory()?.title || titleFor(state.threads.find(item=>item.id === state.threadId))) + '"></label>' +
-      (create ? '<label class="cx-dialog-field"><span>工作目录</span><input name="cwd" required placeholder="例如 D:\\Projects\\MyProject" autocomplete="off"></label>' : "") +
+      (create && !isChat ? '<label class="cx-dialog-field"><span>工作目录</span><input name="cwd" required placeholder="例如 D:\\Projects\\MyProject" autocomplete="off"></label>' : "") +
       '<div class="cx-dialog-error" role="status"></div><div class="cx-dialog-actions"><button type="button" class="cx-button" data-action="close-dialog">取消</button>' +
       '<button class="cx-button primary" type="submit">' + (create ? "添加项目" : "保存") + "</button></div></form>";
     modal.querySelector("form").addEventListener("submit",async event=>{
@@ -631,7 +636,7 @@
       try {
         const name = form.elements.name.value.trim();
         if (create) {
-          const result = await api("/codex/projects",{method:"POST",body:JSON.stringify({name,cwd:form.elements.cwd.value.trim()})});
+          const result = await api("/codex/projects",{method:"POST",body:JSON.stringify({name,...(!isChat && {cwd:form.elements.cwd.value.trim()})})});
           state.projects.push(result.project);modal.close();selectProject(result.project.id);
         } else {
           await api("/codex/thread",{method:"PATCH",body:JSON.stringify({projectId:state.projectId,threadId:state.threadId,title:name})});
@@ -702,6 +707,7 @@
     }
   }
   function onChange(event) {
+    if (event.target.id === "codex-surface") { switchWorkspace(event.target.value);return; }
     if (event.target.id === "codex-project-select") selectProject(event.target.value);
     if (event.target.id === "codex-model" || event.target.id === "codex-permission") {
       const preference = state.preferences[state.projectId] ||= {};
@@ -740,7 +746,50 @@
     });
     window.addEventListener("eggist-reset",()=>{state.message = "";connect();});
   }
-  window.CodexUI = {render(){render();if (!started) init();else sync();},init};
+  return {root,deactivate(){
+    const transcript = q("#codex-transcript");
+    if (transcript) savedScroll = {top:transcript.scrollTop,follow:transcript.scrollHeight-transcript.scrollTop-transcript.clientHeight<100};
+  },render(){
+    render();resizeInput();
+    if (savedScroll !== null) {
+      const transcript = q("#codex-transcript");
+      followLatest = savedScroll.follow;
+      transcript.scrollTop = followLatest ? transcript.scrollHeight : savedScroll.top;savedScroll = null;
+      q("#codex-latest").hidden = followLatest;
+    }
+    if (!started) init();else sync();
+  }};
+  }
+
+  const MODE_KEY = "eggist.codex.surface", workspaces = new Map();
+  let activeMode = "codex", mountedWorkspace;
+  try { if (localStorage.getItem(MODE_KEY) === "chatgpt") activeMode = "chatgpt"; } catch {}
+  function switchWorkspace(mode) {
+    if (!["codex","chatgpt"].includes(mode)) return;
+    activeMode = mode;
+    try { localStorage.setItem(MODE_KEY,mode); } catch {}
+    renderActive();
+  }
+  function renderActive() {
+    const host = document.getElementById("view-codex");
+    if (!host) return;
+    if (!workspaces.has(activeMode)) {
+      const panel = document.createElement("div");
+      panel.className = "cx-panel";panel.dataset.workspace = activeMode;
+      workspaces.set(activeMode,createWorkspace(activeMode,panel,switchWorkspace));
+    }
+    const workspace = workspaces.get(activeMode);
+    if (host.firstElementChild !== workspace.root) {
+      mountedWorkspace?.deactivate();host.replaceChildren(workspace.root);mountedWorkspace = workspace;
+    }
+    workspace.render();
+    if (host.classList.contains("active")) {
+      const crumb = document.querySelector("#crumb .crumb-sub");
+      if (crumb) crumb.textContent = activeMode === "chatgpt" ? "ChatGPT" : "Codex";
+    }
+  }
+  const init = renderActive;
+  window.CodexUI = {render:renderActive,init,mode:()=>activeMode === "chatgpt" ? "ChatGPT" : "Codex"};
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded",init);
   else init();
 })();
