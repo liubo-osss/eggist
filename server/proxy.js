@@ -64,7 +64,7 @@ const PUBLIC_FILES = new Map([
   ["/index.html", "text/html; charset=utf-8"],
   ["/styles.css", "text/css; charset=utf-8"],
   ["/codex.css", "text/css; charset=utf-8"],
-  ...["/app.js", "/state.js", "/api.js", "/mock.js", "/codex.js"].map(file => [file, "application/javascript; charset=utf-8"])
+  ...["/app.js", "/state.js", "/api.js", "/mock.js", "/codex.js", "/codex-renderer.js"].map(file => [file, "application/javascript; charset=utf-8"])
 ]);
 for (const name of ["eggist-logo.png", "eggist-logo@1.5x.png", "eggist-logo@2x.png", "eggist-logo@3x.png", "eggist-logo@4x.png"]) {
   PUBLIC_FILES.set("/assets/brand/" + name, "image/png");
@@ -246,7 +246,8 @@ function callSerpAPI(query, num) {
 }
 
 /* ---------- Codex 接入路由 ---------- */
-const codexRoutes = require("./codexHarness/index.cjs")({ sendJson, readBody, corsHeaders });
+const createCodexRoutes = require("./codexHarness/index.cjs");
+const codexRoutes = createCodexRoutes({ sendJson, readBody, corsHeaders });
 const localStore = require("./localStore.cjs")({ sendJson, readBody });
 
 /* ---------- 请求处理 ---------- */
@@ -263,6 +264,10 @@ const server = http.createServer(async (req, res) => {
   const pathname = url.pathname;
 
   if (pathname.startsWith("/storage/")) {
+    if (pathname === "/storage/codex" && !createCodexRoutes.isLocalRequest(req)) {
+      sendJson(res, 403, { message: "请从本机 Eggist 页面访问 Codex 记录" });
+      return;
+    }
     const handled = await localStore.handle(req, res, pathname);
     if (handled) return;
   }

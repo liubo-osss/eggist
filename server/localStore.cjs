@@ -26,6 +26,7 @@ module.exports = function createLocalStore({ sendJson, readBody }) {
     try {
       return JSON.parse(fs.readFileSync(fileFor(name), "utf8"));
     } catch (error) {
+      if (name === "codex" && error.code !== "ENOENT") throw new Error("Codex 记录无法读取，已保留原文件");
       return null;
     }
   }
@@ -33,6 +34,12 @@ module.exports = function createLocalStore({ sendJson, readBody }) {
   function write(name, data) {
     fs.mkdirSync(dir, { recursive: true });
     const target = fileFor(name);
+    if (name === "codex" && fs.existsSync(target)) {
+      const old = read(name);
+      const backup = path.join(dir, "codex.v1.backup.json");
+      if (data.schemaVersion === 2 && old?.schemaVersion !== 2 && !fs.existsSync(backup))
+        fs.copyFileSync(target, backup, fs.constants.COPYFILE_EXCL);
+    }
     const temp = target + ".tmp";
     fs.writeFileSync(temp, JSON.stringify(data), "utf8");
     fs.renameSync(temp, target);
@@ -48,8 +55,12 @@ module.exports = function createLocalStore({ sendJson, readBody }) {
     }
 
     if (req.method === "GET") {
-      const data = read(name);
-      sendJson(res, 200, { ok: true, exists: data !== null, path: fileFor(name), data });
+      try {
+        const data = read(name);
+        sendJson(res, 200, { ok: true, exists: data !== null, path: fileFor(name), data });
+      } catch (error) {
+        sendJson(res, 500, { ok: false, message: error.message });
+      }
       return true;
     }
 
