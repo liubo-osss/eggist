@@ -8,6 +8,8 @@
 <meta name="description" content="Eggist 先有蛋 —— 面向项目前期调研的 AI 对话 + 无限白板工作台。" />
 <link rel="stylesheet" href="./styles.css?v=20261205parallel" />
 <link rel="stylesheet" href="./codex.css?v=20261208appserver" />
+<link rel="stylesheet" href="./project-ai.css?v=20261210" />
+<link rel="stylesheet" href="./project-model-picker.css?v=20261210" />
 </head>
 <body data-view="workspace" data-mode="chat">
 
@@ -245,7 +247,7 @@ SOFTWARE.
             </div>
             <div class="board-tool-group" aria-label="功能">
               <button class="tool-btn" data-tool="chat" title="对话卡片 (C)"><svg><use href="#i-message"/></svg></button>
-              <button class="tool-btn" data-tool="result" title="新 Work"><svg><use href="#i-egg-cracked"/></svg></button>
+              <button class="tool-btn" data-tool="work" title="Work (W)" aria-label="Work (W)"><svg><use href="#i-bolt"/></svg></button>
               <button class="tool-btn" data-tool="sticky" title="便签 (S)"><svg><use href="#i-sticky"/></svg></button>
               <button class="tool-btn" data-tool="text" title="文字 (T)"><svg><use href="#i-type"/></svg></button>
               <button class="tool-btn" data-action="open-search" title="查找 IDEA"><svg><use href="#i-search"/></svg></button>
@@ -322,7 +324,7 @@ SOFTWARE.
 <input type="file" id="file-input" accept=".txt,.md,.markdown,.csv,.json" multiple hidden />
 
 <script src="./mock.js?v=20261201b"></script>
-<script src="./api.js?v=20261205parallel"></script>
+<script src="./api.js?v=20261210project"></script>
 <script id="whiteboard-objects">
 /* Whiteboard objects share the board coordinates and history, but never the
    conversation card shell. Loaded before Store; DOM work starts after boot. */
@@ -866,8 +868,10 @@ const WhiteboardObjects = (() => {
 
 </script>
 <script src="./assets/emoji/fluent/catalog.js?v=20261201b"></script>
-<script src="./state.js?v=20261205parallel"></script>
-<script src="./app.js?v=20261205parallel"></script>
+<script src="./state.js?v=20261210project"></script>
+<script src="./project-ai.js?v=20261210"></script>
+<script src="./project-model-picker.js?v=20261210"></script>
+<script src="./app.js?v=20261210project"></script>
 <script src="./codex-renderer.js?v=20261208appserver"></script>
 <script src="./codex.js?v=20261208appserver"></script>
 </body>

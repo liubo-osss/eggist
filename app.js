@@ -4,7 +4,6 @@
 const S = Store.state;
 const chatTurns = new Map();
 const chatQueues = new Map();
-const workTasks = new Map();
 
 /* ---------------- 基础工具 ---------------- */
 const $ = (sel, root = document) => root.querySelector(sel);
@@ -34,6 +33,124 @@ function boardAnswerPreview(text) {
 }
 function uid(prefix) {
   return prefix + "_" + Date.now().toString(36) + Math.random().toString(36).slice(2, 5);
+}
+
+/* Project business integration owns its controls and storage; CodexUI is a frozen test surface. */
+const businessCatalogs = new Map();
+let projectPicker, businessPaintFrame;
+const businessPaintQueue = new Map();
+const businessAI = window.ProjectAI?.create({
+  contains: (p, c) => S.projects.includes(p) && p.board.cards.includes(c),
+  onChange(p, card) {
+    syncChatEntry(card, p);
+    Store.scheduleSave();
+    businessPaintQueue.set(p.id + ":" + card.id, {p, card});
+    if (businessPaintFrame) return;
+    businessPaintFrame = requestAnimationFrame(() => {
+      businessPaintFrame = null;
+      for (const {p, card} of businessPaintQueue.values()) {
+        if (Store.project() !== p || S.view !== "workspace" || !p.board.cards.includes(card)) continue;
+        renderSidebar();
+        const node = getCardEl(card.id);
+        if (card.type === "work" && node) {
+          node.dataset.workStatus = card.aiStatus || "idle";
+          node.querySelector(".pa-orbit")?.classList.toggle("is-running", card.aiStatus === "running");
+          const label = node.querySelector(".pa-work-head>span:nth-child(2)");
+          if (label) label.textContent = businessStatus(card);
+          const title = node.querySelector(".pa-work-title"); if (title) title.textContent = card.title;
+          const item = node.querySelector(".pa-work-item>span:last-child");
+          if (item) item.textContent = card.aiItem ? ProjectAI.itemSummary(card.aiItem) : businessStatus(card);
+        } else if (S.mode !== "chat") renderBoard();
+        if (S.mode !== "board" && S.activeChatCardId === card.id) renderChat();
+        updateSendAvailability();
+      }
+      businessPaintQueue.clear(); updateBusinessTimes();
+    });
+  }
+});
+function businessStatus(card) {
+  return ({idle:"尚未开始",starting:"正在连接",running:"进行中",approval:"等待审批",stopping:"正在停止",reconciling:"正在核对",completed:"已完成",failed:"执行失败",interrupted:"已停止"})[card.aiStatus] || "尚未开始";
+}
+function businessSelection() {
+  return S.aiSelection || {kind:"chat",provider:"deepseek",modelId:S.modelId,effort:null};
+}
+function rememberBusinessSelection(selection) {
+  S.aiSelection = {...selection};
+  const p = Store.project(); if (p) p.aiSelection = {...selection};
+  if (selection.provider === "deepseek") S.modelId = selection.modelId;
+  Store.save();
+}
+function businessCatalog(p = Store.project(), kind = businessSelection().kind) {
+  return businessCatalogs.get(p?.id + ":" + kind);
+}
+function refreshBusinessModels(p = Store.project(), kind = businessSelection().kind, force = false) {
+  if (!p || !businessAI) return;
+  const key = p.id + ":" + kind, old = businessCatalogs.get(key);
+  if (old?.pending || (!force && old && Date.now() - old.at < 30000)) return old?.pending;
+  const entry = {at:Date.now(), models:old?.models || {data:[]}};
+  businessCatalogs.set(key,entry);
+  entry.pending = businessAI.context(p,kind,force).then(data => {
+    Object.assign(entry, data); delete entry.error;
+    if (Store.project() === p && businessSelection().kind === kind) {
+      let selection = businessSelection();
+      if (selection.provider === "chatgpt" && !selection.modelId) {
+        const preset = ProjectModelPicker.buildPresets(data.models)[0];
+        selection = {...selection,...preset};
+      }
+      rememberBusinessSelection(ProjectModelPicker.normalizeSelection(selection, data.models, S.availableModels));
+    }
+  }).catch(error => {entry.error = error.message;}).finally(() => {
+    delete entry.pending;
+    if (Store.project() === p && S.view === "workspace" && businessSelection().kind === kind) {
+      projectPicker?.update({selection:businessSelection(),models:entry.models,deepseekModels:S.availableModels});
+      updateBusinessPermission();
+    }
+  });
+  return entry.pending;
+}
+function updateBusinessTimes() {
+  for (const el of document.querySelectorAll('#view-workspace [data-topic-time]')) {
+    const card = Store.card(el.dataset.topicTime); if (card) el.textContent = ProjectAI.formatTime(card.aiTiming);
+  }
+}
+function updateBusinessPermission() {
+  const select=$("#project-ai-permission");if(!select)return;
+  select.hidden=businessSelection().kind!=="work";
+  const modes=businessCatalog()?.health?.allowedSandboxModes || ["read-only"];
+  select.innerHTML=modes.map(mode=>'<option value="'+esc(mode)+'">'+(mode==="workspace-write"?'项目内编辑':'只读')+'</option>').join('');
+  select.value=Store.project()?.aiSandbox || businessCatalog()?.health?.defaults?.sandbox || modes[0];
+}
+function createWorkCard(opts = {}) {
+  const source = opts.from;
+  const card = createChatCard({point:opts.point, title:opts.title || "新的 Work"});
+  if (!card) return null;
+  Object.assign(card,{type:"work",w:284,chatThread:false,kicker:"Work",aiStatus:"idle",model:"",aiTiming:{elapsedMs:0,activeSince:null}});
+  if (source) card.boardContext = [source.title,source.desc,...(source.messages || []).map(m => m.text)].filter(Boolean).join("\n\n");
+  const previous = businessSelection();
+  rememberBusinessSelection({kind:"work",provider:"chatgpt",modelId:previous.provider === "chatgpt" ? previous.modelId : "",effort:previous.provider === "chatgpt" ? previous.effort : null});
+  syncChatEntry(card); Store.save(); refreshBusinessModels(Store.project(),"work");
+  return card;
+}
+function newWorkFromSelection() {
+  const cards = boardContextCards();
+  Store.pushHistory();
+  const card = createWorkCard({from:cards[0],title:cards[0] ? "关于「"+cards[0].title+"」的 Work" : "新的 Work"});
+  if (card && cards.length > 1) card.boardContext = cards.map(c => [c.title,c.desc,...(c.messages || []).map(m=>m.text)].filter(Boolean).join("\n")).join("\n\n");
+  closeModal(); closePopover(); renderAll(); focusDock();
+}
+async function sendBusinessTurn(card,p,text,attachments,selection,useDraft) {
+  const originalDraft = S.draft, originalAttachments = S.attachments;
+  renderAll();
+  try {await businessAI.send(card,p,text,attachments,{...selection,sandbox:p.aiSandbox,onAccepted() {
+    if (useDraft && Store.project() === p && composerCard() === card && S.draft === originalDraft && S.attachments === originalAttachments && S.attachments.length===attachments.length && S.attachments.every((a,i)=>a===attachments[i])) {
+      S.draft="";S.attachments=[];Store.saveDraft();
+      const input=$("#dock-input");if(input){input.value="";input.style.height="28px";}
+      $(".attach-row",$("#view-workspace"))?.remove();updateSendAvailability();
+    }
+  }});}
+  catch (error) {
+    toast(error.message,"i-x");
+  }
 }
 
 /* 轻量 Markdown → HTML */
@@ -324,7 +441,7 @@ function animateWorkspace(before, previous) {
   });
 }
 function openSection(section) {
-  if (section === "results") { S.view = "results"; renderAll(); return; }
+  if (section === "results") { setMode("board"); return; }
   if (section === "chat" && !S.activeChatCardId) {
     const p = Store.project();
     const first = (p?.chats || []).find((h) => h.cardId && Store.card(h.cardId));
@@ -345,6 +462,7 @@ function openProject(id, opts = {}) {
       inputMode: S.inputMode, inputCardId: S.inputCardId
     });
     S.activeProjectId = id;
+    S.aiSelection = Store.project()?.aiSelection || {kind:"chat",provider:"deepseek",modelId:S.modelId,effort:null};
     const last = projectSessions.get(id);
     S.activeChatCardId = Store.card(last?.activeChatCardId)?.id || null;
     setCardSelection((last?.selectedCardIds || []).filter(cardId => Store.card(cardId)));
@@ -380,12 +498,12 @@ function renderSidebar() {
     const isActive = p.id === S.activeProjectId;
     const open = openProjects[p.id] ?? isActive;
     const chatsOpen = openChatLists[p.id] ?? true;
-    const cards = p.board.cards.length;
+    const cards = p.board.cards.filter(c=>!["result","folder"].includes(c.type)).length;
     const chats = (p.chats || []).length;
     const threadRows = isActive && open ? (p.chats || []).filter(h => h.cardId && Store.card(h.cardId)).map(h =>
       '<button class="project-thread' + (S.activeChatCardId === h.cardId ? " active" : "") +
       '" data-action="select-chat" data-id="' + esc(h.id) + '" title="' + esc(h.title) + '">' +
-      icon("i-message") + '<span>' + esc(h.title) + "</span></button>").join("") : "";
+      icon(Store.card(h.cardId)?.type === "work" ? "i-bolt" : "i-message") + '<span>' + esc(h.title) + "</span></button>").join("") : "";
     const results = (p.results || []).length;
     return (
       '<div class="project-item ' + (isActive ? "active " : "") + (open ? "open" : "") + '" data-project="' + p.id + '">' +
@@ -400,7 +518,6 @@ function renderSidebar() {
           '<button class="icon-btn tiny" data-action="toggle-chats" data-id="' + esc(p.id) + '" aria-label="' + (chatsOpen ? "收起对话列表" : "展开对话列表") + '" title="' + (chatsOpen ? "收起对话列表" : "展开对话列表") + '" aria-expanded="' + chatsOpen + '" aria-controls="project-threads-' + esc(p.id) + '">' + icon("i-chevron-right", "chat-chev") + '</button>' +
           '<button class="icon-btn tiny" data-action="new-chat" data-id="' + esc(p.id) + '" title="新建对话" aria-label="新建对话">' + icon("i-plus") + "</button></div>" +
           '<div class="project-threads" id="project-threads-' + esc(p.id) + '"' + (chatsOpen ? "" : " hidden") + '>' + threadRows + "</div>" +
-          '<button class="project-child ' + (isActive && S.view === "results" ? "active" : "") + '" data-section="results">' + icon("i-egg-cracked") + "<span>成果库</span><span class=\"child-count\">" + results + "</span></button>" +
         "</div>" +
       "</div>"
     );
@@ -495,11 +612,9 @@ function renderAll({ keepChat = false } = {}) {
   renderWorkspace(keepChat);
   if (S.view === "codex") window.CodexUI?.render();
   renderDock(selection);
-  renderWorkTasks();
   renderRightPanel();
   restoreChatPosition(chatEndingPosition);
   if (S.view === "home") renderHome();
-  if (S.view === "results") renderResults();
   if (S.view === "history") renderHistory();
 }
 
@@ -596,6 +711,7 @@ function cancelBoardTool() {
 
 /* ---------------- 白板：卡片 ---------------- */
 const TYPE_META = {
+  work: { icon: "i-bolt", label: "Work" },
   chat: { icon: "i-message", label: "对话集" },
   passage: { icon: "i-message", label: "对话片段" },
   user: { icon: "i-user", label: "用户" },
@@ -613,6 +729,8 @@ function cardIcon(c) {
 
 function cardHTML(c, idx) {
   if (WhiteboardObjects.isObject(c)) return WhiteboardObjects.html(c);
+  if (c.type === "work") return ProjectAI.workCardHTML(c, S.selectedCardIds.includes(c.id), icon);
+  if (c.type === "result" || c.type === "folder") return "";
   const threaded = isConversationCard(c);
   const typeMeta = TYPE_META[c.type] || TYPE_META.chat;
   const model = Store.model(c.model || S.modelId);
@@ -630,46 +748,10 @@ function cardHTML(c, idx) {
   if (c.reaction) headRight += '<button class="generic-card-reaction" data-action="reaction-card" data-id="' + esc(c.id) + '" aria-label="更换或清除卡片表情">' + emojiImage(c.reaction) + "</button>";
   headRight += '<button class="card-menu-btn" data-action="card-menu" data-id="' + c.id + '" title="更多">' + icon("i-more") + "</button>";
 
-  let body = "";
-  if (c.type === "result") {
-    const r = c.result || {};
-    body =
-      '<div class="result-thumb">' +
-        '<span class="rt-sun"></span><span class="rt-hill"></span><span class="rt-hill two"></span><span class="rt-line"></span>' +
-        '<span class="rt-label">' + esc(r.type || "调研文档") + "</span>" +
-      "</div>" +
-      '<div class="card-body"><h3 class="card-title">' + esc(c.title) + '</h3><p class="card-desc">' + esc(c.desc || "") + "</p></div>" +
-      '<div class="result-actions">' +
-        '<button class="ra-main" data-action="open-result" data-id="' + (r.refId || "") + '">' + icon("i-arrow-up-right") + "打开 Work</button>" +
-        '<button class="ra-icon" data-action="export-md" data-id="' + (r.refId || "") + '" title="导出 Markdown">' + icon("i-download") + "</button>" +
-        '<button class="ra-icon" data-action="share" data-id="' + (r.refId || "") + '" title="分享">' + icon("i-share") + "</button>" +
-      "</div>";
-    if (c.workStatus && c.workStatus !== "completed") {
-      const task = workTasks.get(c.workTaskId);
-      body = '<div class="card-body"><h3 class="card-title">' + esc(c.title) + '</h3><p class="card-desc">' + esc(c.desc) + '</p></div>' +
-        (task ? '<div class="result-actions"><button class="ra-main" data-action="view-work-task" data-task-id="' + esc(task.id) + '">查看进度</button><button class="btn sm" data-action="stop-work" data-task-id="' + esc(task.id) + '">停止</button></div>' : '');
-    }
-  } else if (c.type === "folder") {
-    const f = c.folder || { count: 0, items: [] };
-    body =
-      '<div class="folder-stack">' +
-        '<div class="folder-sheet"></div>' +
-        '<div class="folder-sheet"></div>' +
-        '<div class="folder-sheet"><b>' + esc((f.items && f.items[0]) || c.title) + "</b><i>" + esc((f.items && f.items[1]) || "共 " + f.count + " 份成果") + "</i></div>" +
-      "</div>" +
-      '<div class="card-body"><h3 class="card-title">' + esc(c.title) + '</h3><p class="card-desc">' + esc(c.desc || "") + "</p>" +
-        '<div class="folder-count">' + icon("i-folder") + "共 " + f.count + " 份成果</div></div>";
-  } else {
-    const tags = (c.tags || []).map((t) =>
-      '<span class="tag ' + (t.tone || "") + '">' + esc(t.text) + "</span>"
-    ).join("");
-    body =
-      '<div class="card-body">' +
-        '<h3 class="card-title">' + esc(c.title || "") + "</h3>" +
-        (description ? '<p class="card-desc">' + esc(description) + "</p>" : "") +
-        (tags ? '<div class="card-tags">' + tags + "</div>" : "") +
-      "</div>";
-  }
+  const tags = (c.tags || []).map(t => '<span class="tag ' + (t.tone || '') + '">' + esc(t.text) + '</span>').join('');
+  const body = '<div class="card-body"><h3 class="card-title">' + esc(c.title || '') + '</h3>' +
+    (description ? '<p class="card-desc">' + esc(description) + '</p>' : '') +
+    (tags ? '<div class="card-tags">' + tags + '</div>' : '') + '</div>';
 
   let expandHTML = "";
   if (hasMsgs && expand > 0 && !threaded) {
@@ -749,7 +831,7 @@ function renderBoardTool() {
   if (S.tool !== "select") {
     const tips = {
       chat: "点击画布任意位置，创建一张对话卡片",
-      result: "选择一张卡片创建 Work",
+      work: "点击画布，创建一个 Work 工作话题",
       sticky: "点击画布，放下一张便签",
       text: "点击画布，开始写一段文本",
       frame: "点击画布，框住一组卡片",
@@ -775,6 +857,13 @@ function setComposerTarget(mode, cardId = null) {
 }
 
 function selectComposerCard(card) {
+  if (card?.aiBinding || card?.type === "work") {
+    const kind = card.type === "work" ? "work" : "chat";
+    const last = businessSelection();
+    S.aiSelection = {kind,provider:"chatgpt",modelId:card.aiBinding?.model || card.model || (last.provider === "chatgpt" ? last.modelId : ""),effort:card.aiEffort || (last.provider === "chatgpt" ? last.effort : null)};
+  } else if (card?.messages?.length && !card.aiBinding) {
+    S.aiSelection = {kind:"chat",provider:"deepseek",modelId:card.model || S.modelId,effort:null};
+  }
   const mode = card?.messages?.length ? "continue" : card?.branchFrom ? "branch" : "new";
   setComposerTarget(mode, card?.id);
 }
@@ -992,7 +1081,7 @@ function renderBoard() {
   const p = Store.project();
   if (!p) return;
   const layer = $("#cards-layer");
-  const cards = p.board.cards || [];
+  const cards = (p.board.cards || []).filter(c=>!["result","folder"].includes(c.type));
   renderBoardTool();
   layer.innerHTML = cards.map((c, i) => {
     const root = cardHTML(c, i);
@@ -1018,7 +1107,7 @@ function ensureBoardView(silent) {
   if (!p) return;
   if (p.board.view && !silent) return;
   if (!p.board.view) {
-    const cards = p.board.cards || [];
+    const cards = (p.board.cards || []).filter(c=>!["result","folder"].includes(c.type));
     if (!cards.length) {
       p.board.view = { x: 80, y: 120, scale: 1 };
     } else {
@@ -1365,7 +1454,7 @@ function renderSelectionBar() {
 
 /* ---------------- 底部输入区 ---------------- */
 function renderDock(selection) {
-  S.generating = !!currentChatJob();
+  S.generating = !!currentChatJob() || !!businessAI?.isBusy(composerCard());
   const modeHadFocus = document.activeElement?.closest('.node-chip, .composer-mode-option');
   if (popoverAnchor?.dataset.action === "node-mode") closePopover();
   const dockWrap = $("#dock-wrap");
@@ -1413,16 +1502,25 @@ function renderDock(selection) {
         '" aria-expanded="false" aria-controls="popover-root">' +
         '<span class="mode-dot" aria-hidden="true"></span><span class="nc-text">' + modeLabel + "</span>" + icon("i-chevron-down") + "</button>" +
       '<span class="spacer"></span>' +
-      '<button class="model-btn" data-action="pick-model" title="切换模型">' +
-        '<span class="m-dot" style="background:' + model.color + '"></span><span class="m-name">' +
-        esc(S.availableModels.length ? model.short : S.modelStatus === "checking" ? "检测模型…" : "模型") + "</span>" + icon("i-chevron-down") + "</button>" +
+      '<span class="project-picker-host" id="project-model-picker"></span>' +
+      ('<select class="pa-permission" id="project-ai-permission" aria-label="Work 执行权限"'+(businessSelection().kind === "work"?'':' hidden')+'>' +
+        (businessCatalog()?.health?.allowedSandboxModes || ["read-only"]).map(mode => '<option value="'+esc(mode)+'"'+((Store.project()?.aiSandbox || businessCatalog()?.health?.defaults?.sandbox || "read-only")===mode?' selected':'')+'>'+(mode==="workspace-write"?'项目内编辑':'只读')+'</option>').join('')+'</select>') +
       '<button class="send-btn ' + (S.generating ? "generating" : "") + '" data-action="send" title="' +
         (S.generating ? "停止生成" : "发送 (Enter)") + '"' +
         (composerCanSend() ? "" : " disabled") + ">" +
         icon(S.generating ? "i-stop" : "i-arrow-up") + "</button>" +
       (S.generating ? '<button class="btn sm" data-action="stop-chat" title="只停止当前对话">停止</button>' : '') +
       ((chatQueues.get(nodeCard) || []).length ? '<span class="task-queue-status">' + chatQueues.get(nodeCard).length + ' 条等待中</span>' : '') +
-    "</div>";
+    "</div>" + (businessCatalog()?.error && businessSelection().provider === "chatgpt" ? '<div class="pa-model-error" role="status">'+esc(businessCatalog().error)+'</div>' : '');
+
+  projectPicker?.destroy();
+  if (window.ProjectModelPicker) {
+    projectPicker = ProjectModelPicker.mount($("#project-model-picker"), {selection:businessSelection(), models:businessCatalog()?.models || {data:[]},deepseekModels:S.availableModels,
+      onChange(next) {rememberBusinessSelection(next);refreshBusinessModels(Store.project(),next.kind);updateBusinessPermission();}});
+    const permission = $("#project-ai-permission");
+    permission?.addEventListener("change", () => {Store.project().aiSandbox=permission.value;Store.save();});
+    refreshBusinessModels();
+  }
 
   const input = $("#dock-input");
   if (input) {
@@ -1439,18 +1537,18 @@ function renderDock(selection) {
 }
 
 function composerCanSend() {
-  return !!currentChatJob() || (!S.readingAttachments && !!(S.draft.trim() || S.attachments.length));
+  return !!currentChatJob() || !!businessAI?.isBusy(composerCard()) || (!S.readingAttachments && !!(S.draft.trim() || S.attachments.length));
 }
 
 function updateSendAvailability() {
   const send = $('[data-action="send"]');
   if (send) {
-    const busy = !!currentChatJob();
+    const busy = !!currentChatJob() || !!businessAI?.isBusy(composerCard());
     const hasDraft = !!(S.draft.trim() || S.attachments.length);
     const stopping = busy && !hasDraft;
     send.disabled = !!S.readingAttachments || !composerCanSend();
     send.classList.toggle("generating", stopping);
-    send.title = stopping ? "停止生成" : busy ? "加入当前对话队列 (Enter)" : "发送 (Enter)";
+    send.title = stopping ? "停止生成" : busy ? "当前话题仍在执行" : "发送 (Enter)";
     send.innerHTML = icon(stopping ? "i-stop" : "i-arrow-up");
   }
 }
@@ -1509,6 +1607,8 @@ function renderChat() {
   let card = S.activeChatCardId ? Store.card(S.activeChatCardId) : null;
   if (S.activeChatCardId && !card) S.activeChatCardId = null;
   const threadKey = card ? p.id + ":" + card.id : "";
+  if (scroll.dataset.thread === threadKey && scroll.contains(document.activeElement) && document.activeElement.matches('input,select,textarea') && document.activeElement.closest('.pa-approval')) return;
+  const openParts = new Set([...scroll.querySelectorAll('details[data-part-id][open]')].map(el=>el.dataset.partId));
   const follow = scroll.dataset.thread !== threadKey || chatAtBottom(scroll);
   const previousTop = scroll.scrollTop;
   scroll.dataset.thread = threadKey;
@@ -1540,16 +1640,18 @@ function renderChat() {
         '<span class="msg-model">' + esc(model.short) + "</span>" +
         '<span class="text-meta" style="margin-left:auto;color:var(--ink-4)">' + msgs.length + " 条消息</span>" +
       "</div>" +
+      (card.aiBinding || card.type === "work" ? ProjectAI.controlsHTML(card,icon) : "") +
       msgs.map(m => messageHTML(m)).join("") +
     "</div>";
   scroll.scrollTop = follow ? scroll.scrollHeight : previousTop;
+  for (const part of scroll.querySelectorAll('details[data-part-id]')) if (openParts.has(part.dataset.partId)) part.open=true;
 }
 
 function messageHTML(m) {
   if (m.role === "user") {
     return '<div class="msg user" data-message-id="' + esc(m.id || "") + '"><div class="msg-body">' + esc(m.text) + messageFilesHTML(m) + "</div></div>";
   }
-  const model = Store.model(m.model || S.modelId);
+  const model = m.projectAI && !m.model ? {name:"ChatGPT",short:"ChatGPT"} : Store.model(m.model || S.modelId);
   const streaming = m.pending;
   const sources = (m.sources || []).flatMap(source => {
     const link = typeof source === "string" ? source : source?.url || source?.link;
@@ -1572,8 +1674,8 @@ function messageHTML(m) {
       '<div class="msg-body">' +
         '<div class="msg-meta"><b>' + esc(m.demo ? "演示回复" : model.name || model.short) + '</b><span class="msg-model">' +
         '' + "</span><span>" + esc(m.time || "") + "</span></div>" +
-        thinking +
-        '<div class="msg-text">' + (streaming && !m.text ? (m.queued ? "等待前一条消息完成…" : "正在生成…") : mdToHtml(m.text)) + "</div>" +
+        (m.projectAI ? '' : thinking) +
+        '<div class="msg-text">' + (m.projectAI && m.parts?.length ? ProjectAI.partsHTML(m.parts,mdToHtml) : streaming && !m.text ? (m.queued ? "等待前一条消息完成…" : "正在生成…") : mdToHtml(m.text)) + "</div>" +
         (sources.length ? '<div class="source-row">' + sources.join("") + "</div>" : "") +
         failure +
         (m.sticker ? '<div class="sticker">' + esc(m.sticker) + "</div>" : "") +
@@ -1678,11 +1780,11 @@ function renderHome() {
     '<div class="s-label">' + label + "</div></div>";
 
   $("#home-inner").innerHTML =
-    '<div class="home-greet"><div><h1>' + greet + "</h1><p>这些是你最近在 Eggist 里留下的思路与成果。</p></div>" +
+    '<div class="home-greet"><div><h1>' + greet + "</h1><p>这些是你最近在 Eggist 里留下的思路与工作。</p></div>" +
       '<span class="date-pill">' + icon("i-calendar") + dateStr + "</span></div>" +
     '<div class="stat-grid">' +
       stat("i-message", t.rounds, "轮", "今日对话轮次", "+" + u.delta.rounds + "%") +
-      stat("i-file", t.results, "份", "今日产出成果", "+" + u.delta.results) +
+      stat("i-bolt", S.projects.reduce((n,p)=>n+p.board.cards.filter(c=>c.type==="work").length,0), "个", "Work 话题", "") +
       stat("i-coins", fmtTokens(t.tokens), "", "消耗 Token", "+" + u.delta.tokens + "%") +
       stat("i-flame", t.streak, "天", "连续调研", "保持") +
     "</div>" +
@@ -1711,39 +1813,6 @@ function renderHome() {
           '<span class="profile-tag">LOCAL</span></div>' +
       "</div>" +
     "</div>";
-}
-
-/* ---------------- 成果库 ---------------- */
-function renderResults() {
-  const p = Store.project();
-  const filters = ["全部", "调研文档", "竞品报告", "痛点观察", "IDEA", "PPT"];
-  const all = p.results || [];
-  const list = S.resultFilter === "全部" ? all : all.filter((r) => r.type === S.resultFilter);
-
-  $("#results-inner").innerHTML =
-    '<div class="page-head"><div><div class="page-eyebrow">Results · ' + esc(p.name) + '</div><h1 class="page-title">成果库</h1>' +
-      '<p class="page-sub">从白板上的对话与卡片沉淀而来，共 ' + all.length + " 份成果。</p></div>" +
-      '<button class="btn" data-action="back-to-board">' + icon("i-grid") + "回到白板</button></div>" +
-    '<div class="results-toolbar">' +
-      filters.map((f) => '<button class="filter-chip ' + (S.resultFilter === f ? "active" : "") + '" data-filter="' + f + '">' + f + "</button>").join("") +
-      '<span class="text-meta" style="margin-left:auto;color:var(--ink-4)">共 ' + list.length + " 份</span>" +
-    "</div>" +
-    (list.length
-      ? '<div class="results-grid">' + list.map((r, i) =>
-          '<article class="result-item" data-result-id="' + r.id + '" style="--i:' + i + '">' +
-            '<div class="ri-cover"><div class="cover-art" style="' + coverStyle(r.cover) + '"></div>' +
-              '<span class="ri-type">' + esc(r.type) + "</span>" +
-              '<button class="ri-star ' + (r.starred ? "on" : "") + '" data-action="star-result" data-id="' + r.id + '" title="收藏">' + icon("i-bookmark") + "</button></div>" +
-            '<div class="ri-body"><h3>' + esc(r.title) + "</h3><p>" + esc(r.summary) + "</p>" +
-              '<div class="ri-meta"><span>' + r.words + " 字</span><span class=\"dot\"></span><span>" + esc(r.updated) + '</span><span class="dot"></span><span>Markdown</span></div></div>' +
-            '<div class="ri-actions"><button class="ri-btn" data-action="open-result" data-id="' + r.id + '">' + icon("i-arrow-up-right") + "打开</button>" +
-              '<button class="ri-btn" data-action="export-md" data-id="' + r.id + '">' + icon("i-download") + "MD</button>" +
-              '<span class="spacer"></span><button class="ri-btn" data-action="share" data-id="' + r.id + '">' + icon("i-share") + "分享</button></div>" +
-          "</article>"
-        ).join("") + "</div>"
-      : '<div class="empty-state">' + '<span class="es-ico">' + icon("i-folder") + "</span>" +
-        "<b>还没有这类成果</b><p>回到白板，框选几张对话卡片，点「新 Work」就能沉淀第一份调研文档。</p>" +
-        '<button class="btn primary" data-action="back-to-board">' + icon("i-grid") + "去白板框选卡片</button></div>");
 }
 
 /* ---------------- 聊天记录 ---------------- */
@@ -1790,7 +1859,7 @@ function setTool(tool) {
 function openNewProjectModal() {
   openModal(modalShell(
     "新建项目",
-    "给项目起个名字，白板与成果都会归档在这里。",
+    "给项目起个名字，白板与对话都会归档在这里。",
     '<div class="field"><label>项目名称</label><input type="text" id="np-name" placeholder="例如：城市骑行调研" autofocus /></div>' +
     '<div class="field"><label>一句话描述（可选）</label><input type="text" id="np-desc" placeholder="想弄清楚什么？" /></div>',
     '<span class="spacer"></span><button class="btn" data-action="close-modal">取消</button>' +
@@ -1867,7 +1936,7 @@ function openSearch() {
   overlay.innerHTML =
     '<div class="search-box">' +
       '<div class="search-input-row">' + icon("i-search") +
-        '<input id="search-input" placeholder="搜索对话、卡片、成果…" autocomplete="off" />' +
+        '<input id="search-input" placeholder="搜索对话、卡片、Work…" autocomplete="off" />' +
         "<kbd>ESC</kbd></div>" +
       '<div class="search-results" id="search-results"></div>' +
       '<div class="search-foot"><span><kbd>↑</kbd><kbd>↓</kbd> 浏览</span><span><kbd>Enter</kbd> 打开</span><span style="margin-left:auto">在 ' + esc(Store.project().name) + " 中搜索</span></div>" +
@@ -1890,10 +1959,11 @@ function renderSearchResults(q) {
   const p = Store.project();
   const query = q.trim().toLowerCase();
   const cardMatches = (p.board.cards || []).filter((c) => {
+    if (["result", "folder"].includes(c.type)) return false;
     if (!query) return true;
     return (c.title + " " + (c.desc || "") + " " + (c.messages || []).map((m) => m.text).join(" ")).toLowerCase().includes(query);
   }).slice(0, query ? 8 : 4);
-  const resultMatches = (p.results || []).filter((r) => !query || (r.title + r.summary + r.body).toLowerCase().includes(query)).slice(0, query ? 6 : 3);
+  const resultMatches = [];
   const chatMatches = (p.chats || []).filter((h) => !query || (h.title + h.preview).toLowerCase().includes(query)).slice(0, query ? 6 : 3);
 
   const item = (kind, id, ico, title, sub) =>
@@ -1905,20 +1975,17 @@ function renderSearchResults(q) {
   if (!query) {
     box.innerHTML =
       '<div class="search-group-label">最近卡片</div>' +
-      cardMatches.map((c) => item("card", c.id, cardIcon(c), c.title, TYPE_META[c.type] ? TYPE_META[c.type].label : "卡片")).join("") +
-      '<div class="search-group-label">成果</div>' +
-      resultMatches.map((r) => item("result", r.id, "i-file", r.title, r.type + " · " + r.words + " 字")).join("");
+      cardMatches.map((c) => item("card", c.id, cardIcon(c), c.title, TYPE_META[c.type] ? TYPE_META[c.type].label : "卡片")).join("");
     return;
   }
   if (!cardMatches.length && !resultMatches.length && !chatMatches.length) {
     box.innerHTML = '<div class="empty-state" style="border:0;background:transparent;padding:34px 20px">' +
       '<span class="es-ico">' + icon("i-search") + "</span><b>没有找到「" + esc(q) + "」</b>" +
-      "<p>试试搜索「土楼」「成果」「分支」等关键词。</p></div>";
+      "<p>试试搜索话题名称、Work 或分支。</p></div>";
     return;
   }
   box.innerHTML =
     (cardMatches.length ? '<div class="search-group-label">白板卡片</div>' + cardMatches.map((c) => item("card", c.id, cardIcon(c), c.title, stripMd(c.desc || "").slice(0, 46))).join("") : "") +
-    (resultMatches.length ? '<div class="search-group-label">成果</div>' + resultMatches.map((r) => item("result", r.id, "i-file", r.title, r.summary.slice(0, 46))).join("") : "") +
     (chatMatches.length ? '<div class="search-group-label">聊天记录</div>' + chatMatches.map((h) => item("chat", h.id, "i-message", h.title, h.preview.slice(0, 46))).join("") : "");
 }
 
@@ -1935,7 +2002,7 @@ function jumpTo(kind, id) {
     toast("已定位到卡片「" + card.title + "」", "i-search");
   } else if (kind === "result") {
     closeSearch();
-    openResultPreview(id);
+    setMode("board");
   } else if (kind === "chat") {
     closeSearch();
     openChatById(id);
@@ -1959,25 +2026,6 @@ function centerCard(id) {
   Store.scheduleSave();
 }
 
-/* ---------------- 结果相关 ---------------- */
-function openResultPreview(id) {
-  const r = Store.result(id);
-  if (!r) { toast("没有找到这份成果", "i-file"); return; }
-  S.activeResultId = id;
-  const body = r.body.replace(/^#\s+.*\n+/, "");
-  openModal(modalShell(
-    esc(r.title),
-    r.type + " · " + r.words + " 字 · " + esc(r.updated),
-    '<div class="result-doc">' + mdToHtml(body) + "</div>",
-    '<button class="btn sm" data-action="star-result" data-id="' + r.id + '">' + icon("i-bookmark") + (r.starred ? "已收藏" : "收藏") + "</button>" +
-    '<button class="btn sm" data-action="share" data-id="' + r.id + '">' + icon("i-share") + "分享</button>" +
-    '<span class="spacer"></span>' +
-    '<button class="btn sm" data-action="export-md" data-id="' + r.id + '">' + icon("i-download") + "Markdown</button>" +
-    '<button class="btn sm primary" data-action="export-pdf" data-id="' + r.id + '">' + icon("i-presentation") + "导出 PDF</button>",
-    "wide"
-  ));
-}
-
 function downloadFile(filename, content, mime) {
   try {
     const blob = new Blob([content], { type: mime || "text/plain;charset=utf-8" });
@@ -1993,168 +2041,6 @@ function downloadFile(filename, content, mime) {
     return false;
   }
 }
-function exportMarkdown(id) {
-  const r = Store.result(id);
-  if (!r) { toast("没有找到这份成果"); return; }
-  const ok = downloadFile(r.title.replace(/[\\/:*?"<>|]/g, "-") + ".md", r.body, "text/markdown;charset=utf-8");
-  toast(ok ? "Markdown 已开始下载" : "导出失败，请稍后再试", ok ? "i-download" : "i-x");
-}
-function exportPDF(id) {
-  const r = Store.result(id);
-  if (!r) { toast("没有找到这份成果"); return; }
-  try {
-    const w = window.open("", "_blank", "width=880,height=1000");
-    if (!w) { toast("浏览器拦截了打印窗口，请允许弹窗", "i-x"); return; }
-    w.document.write("<!DOCTYPE html><html lang='zh-CN'><head><meta charset='utf-8'><title>" + esc(r.title) +
-      "</title><style>body{font-family:'PingFang SC','Microsoft YaHei',sans-serif;color:#1E1C18;max-width:720px;margin:48px auto;padding:0 28px;line-height:1.85;font-size:13px}h1{font-size:24px;margin-bottom:6px}h2{font-size:15px;margin-top:22px}h3{font-size:13.5px}blockquote{border-left:2px solid #F4B31C;background:#FFF7E0;margin:12px 0;padding:8px 12px;border-radius:0 6px 6px 0}li{margin:3px 0}@media print{body{margin:20px auto}}</style></head><body>" +
-      mdToHtml(r.body) + "</body></html>");
-    w.document.close();
-    setTimeout(() => { try { w.focus(); w.print(); } catch (e) { /* ignore */ } }, 350);
-    toast("已打开打印预览，可选择「另存为 PDF」", "i-presentation");
-  } catch (e) {
-    toast("当前环境不支持导出 PDF", "i-x");
-  }
-}
-function shareResult(id) {
-  const r = Store.result(id);
-  if (!r) return;
-  const link = "https://eggist.app/r/" + r.id;
-  const done = () => toast("分享链接已复制：" + link, "i-link");
-  if (navigator.clipboard && navigator.clipboard.writeText) {
-    navigator.clipboard.writeText(link).then(done).catch(() => toast("演示链接：" + link, "i-link"));
-  } else {
-    toast("演示链接：" + link, "i-link");
-  }
-}
-function toggleStar(id) {
-  const r = Store.result(id);
-  if (!r) return;
-  r.starred = !r.starred;
-  Store.save();
-  if (S.view === "results") renderResults();
-  if ($("#modal-root").classList.contains("open") && S.activeResultId === id) openResultPreview(id);
-  toast(r.starred ? "已收藏到成果库" : "已取消收藏", "i-bookmark");
-}
-
-/* ---------------- 生成成果 ---------------- */
-function openGenerateModal() {
-  const cards = WhiteboardObjects.modelCards(boardContextCards());
-  if (!cards.length) { toast("先框选或点选几张卡片", "i-pointer"); return; }
-  S.genCardIds = cards.map(c => c.id);
-  S.genCards = JSON.parse(JSON.stringify(cards));
-  S.genType = S.genType || "调研文档";
-  const types = [
-    { name: "调研文档", icon: "i-file", desc: "结构完整，可直接交付" },
-    { name: "竞品报告", icon: "i-layers", desc: "横向对照与结论" },
-    { name: "痛点观察", icon: "i-eye", desc: "从追问里提炼" },
-    { name: "IDEA", icon: "i-lightbulb", desc: "收敛成机会点" },
-    { name: "PPT", icon: "i-presentation", desc: "10 页评审提案" }
-  ];
-  openModal(modalShell(
-    "从 " + cards.length + " 张卡片创建 Work",
-    "AI 会保留原始对话中的判断与证据，生成后可直接导出。",
-    '<div class="selected-summary">' +
-      cards.map((c) => '<span class="ss-chip">' + icon("i-message") + esc(c.title) + "</span>").join("") +
-    "</div>" +
-    '<div class="field"><label>Work 类型</label><div class="gen-types">' +
-      types.map((t) =>
-        '<button class="gen-type ' + (S.genType === t.name ? "active" : "") + '" data-gen-type="' + t.name + '">' +
-          '<span class="gt-ico">' + icon(t.icon) + "</span><span><b>" + t.name + "</b><i>" + t.desc + "</i></span></button>"
-      ).join("") +
-    "</div></div>" +
-    '<div class="field"><label>Work 标题</label><input type="text" id="gen-title" value="' + esc((cards[0].title || "未命名调研") + " · " + S.genType) + '" /></div>',
-    '<span class="spacer"></span><button class="btn" data-action="close-modal">取消</button>' +
-    '<button class="btn primary" data-action="gen-confirm">' + icon("i-egg-cracked") + "开始生成 Work</button>"
-  ));
-}
-
-async function runGenerate() {
-  const p = Store.project();
-  if (!p) return;
-  const modelId = S.modelId;
-  const titleEl = $("#gen-title");
-  const title = titleEl ? titleEl.value.trim() : "";
-  const type = S.genType || "调研文档";
-  const cards = JSON.parse(JSON.stringify((S.genCards || (S.genCardIds || S.selectedCardIds).map(id => Store.card(id))).filter(c => c && c.type !== "image")));
-  if (!cards.length) { closeModal(); return; }
-  const id = uid("work");
-  const card = {
-    id: uid("c"), type: "result", x: Math.max(...cards.map(c => c.x + (c.w || 250))) + 52,
-    y: Math.round(cards.reduce((sum, c) => sum + c.y, 0) / cards.length), w: 252, expand: 0,
-    kicker: "Work", title: title || type, desc: "正在生成…", model: modelId,
-    result: { type, refId: "" }, messages: [], meta: { rounds: 0, branches: 0 }, workTaskId: id, workStatus: "running"
-  };
-  Store.pushHistory();
-  p.board.cards.push(card);
-  const sourceIds = new Set(cards.map(c => c.id));
-  for (const source of p.board.cards) {
-    if (sourceIds.has(source.id)) p.board.links.push({ id: uid("l"), from: source.id, to: card.id });
-  }
-  const job = { id, p, card, title: card.title, type, text: "", controller: new AbortController() };
-  workTasks.set(id, job);
-  Store.save(); renderAll(); openWorkTask(id);
-  try {
-    const res = await Api.generateResultStream({
-      cards, type, title, model: modelId, signal: job.controller.signal,
-      onDelta: (full) => {
-        if (workTasks.get(id) !== job || job.controller.signal.aborted) return;
-        job.text = full;
-        updateWorkPreview(job);
-      }
-    });
-    if (workTasks.get(id) !== job || job.controller.signal.aborted || !S.projects.includes(p) || !p.board.cards.includes(card)) return;
-    if (!res?.data) throw new Error("生成没有完成，请再试一次");
-    const result = res.data;
-    p.results.unshift(result);
-    Object.assign(card, { title: result.title, desc: result.summary, workStatus: "completed", tokens: res.tokens || 0,
-      result: { type: result.type, refId: result.id, words: result.words, updated: "刚刚" } });
-    job.text = result.body;
-    S.usage.today.results += 1;
-    const wk = S.usage.week.at(-1); if (wk) wk.results += 1;
-    p.updated = "刚刚";
-    updateWorkPreview(job);
-    if ($("#modal-root").dataset.workTaskId === id) closeModal();
-    toast("Work「" + card.title + "」已归档", "i-sparkles");
-  } catch (error) {
-    if (workTasks.get(id) !== job || !S.projects.includes(p) || !p.board.cards.includes(card)) return;
-    card.workStatus = job.controller.signal.aborted ? "stopped" : "failed";
-    card.desc = job.controller.signal.aborted ? "已停止生成" : error.message || "生成失败，可重新创建 Work";
-    updateWorkPreview(job);
-  } finally {
-    if (workTasks.get(id) === job) {
-      workTasks.delete(id); Store.save(); renderAll();
-    }
-  }
-}
-
-function renderWorkTasks() {
-  let tray = $("#work-task-tray");
-  if (!tray) { tray = document.createElement("aside"); tray.id = "work-task-tray"; tray.setAttribute("aria-label", "后台 Work"); document.body.append(tray); }
-  tray.hidden = !workTasks.size;
-  tray.innerHTML = [...workTasks.values()].map(job => '<div class="work-task-row"><button data-action="view-work-task" data-task-id="' + esc(job.id) + '">' + icon("i-clock") + '<span>' + esc(job.title) + '</span></button><button data-action="stop-work" data-task-id="' + esc(job.id) + '" aria-label="停止 ' + esc(job.title) + '">' + icon("i-stop") + '</button></div>').join("");
-}
-
-function openWorkTask(id) {
-  const job = workTasks.get(id); if (!job) return;
-  openModal(modalShell(esc(job.title), "关闭预览后仍会继续生成，完成后归档到原项目。",
-    '<div class="gen-stream"><div class="gs-head"><span class="gl-ring"></span><b>正在生成 Work</b></div><div class="gs-preview" id="gs-preview"></div></div>',
-    '<button class="btn" data-action="close-modal">后台继续</button><button class="btn" data-action="stop-work" data-task-id="' + esc(id) + '">停止此任务</button>'));
-  $("#modal-root").dataset.workTaskId = id; updateWorkPreview(job);
-}
-
-function updateWorkPreview(job) {
-  if ($("#modal-root").dataset.workTaskId !== job.id) return;
-  const preview = $("#gs-preview");
-  if (preview) preview.innerHTML = job.card.workStatus === "running" ? mdToHtml(job.text) : esc(job.card.desc);
-  const label = $("#modal-root .gs-head b"); if (label && job.card.workStatus !== "running") label.textContent = job.card.workStatus === "completed" ? "已完成" : job.card.desc;
-}
-
-function stopWork(id) {
-  const job = workTasks.get(id); if (!job) return;
-  job.controller.abort(); job.card.workStatus = "stopped"; job.card.desc = "已停止生成";
-  updateWorkPreview(job); workTasks.delete(id); Store.save(); renderAll();
-}
-
 /* =========================================================
    第三部分 · 交互
    ========================================================= */
@@ -2186,7 +2072,9 @@ function canvasCenterWorld() {
   };
 }
 function focusDock() {
+  const projectId=S.activeProjectId,cardId=S.inputCardId;
   setTimeout(() => {
+    if(S.view!=="workspace" || S.activeProjectId!==projectId || S.inputCardId!==cardId || document.activeElement?.closest('.project-model-picker, .pa-approval, #modal-root'))return;
     const el = $("#dock-input");
     if (el) el.focus();
   }, 80);
@@ -2299,6 +2187,7 @@ function createToolCard(tool, clientX, clientY) {
   let card;
   Store.pushHistory();
   if (tool === "chat") {
+    rememberBusinessSelection({...businessSelection(),kind:"chat"});
     card = createChatCard({ point: pt });
   } else if (tool === "sticky") {
     card = Object.assign(base, { type: "note", w: 210, kicker: "便签", title: "新便签", desc: "记下此刻的想法，稍后可以选中它创建 Work。" });
@@ -2362,6 +2251,7 @@ function duplicateCard(id) {
   const p = Store.project();
   const c = Store.card(id);
   if (!p || !c) return;
+  if (c.aiBinding || c.type === "work") {toast("工作话题保留唯一绑定，请新建话题或使用分支","i-message");return;}
   Store.pushHistory();
   const copy = JSON.parse(JSON.stringify(c));
   copy.id = uid("c");
@@ -2413,12 +2303,18 @@ function chatGroupIds(ids) {
 }
 
 function isConversationCard(card) {
+  if (card.type === "work") return false;
   return card.type === "chat" || card.chatThread || !!card.messages?.length;
 }
 
 function openBoardCard(cardId, messageId = null) {
   const card = Store.card(cardId);
   if (!card) return;
+  if (card.type === "work") {
+    setCardSelection([cardId]);S.selectedMessageId=null;S.activeChatCardId=cardId;selectComposerCard(card);setMode("split");
+    businessAI.sync(card,Store.project()).catch(error=>toast(error.message,"i-x"));
+    requestAnimationFrame(()=>{const scroll=$("#chat-scroll");scroll.scrollTop=scroll.scrollHeight;});return;
+  }
   if (!isConversationCard(card)) {
     openCardDetails(card);
     return;
@@ -2511,15 +2407,23 @@ function sendMessage(override) {
     return;
   }
   if (!Store.project()) return;
+  const project = Store.project(), selectedAI = {...businessSelection()};
+  if (selectedAI.provider === "deepseek" && !ProjectModelPicker.isSelectionAvailable(selectedAI,businessCatalog()?.models,S.availableModels)) {
+    toast("所选 Deepseek 模型当前不可用，请重新选择模型","i-x");return;
+  }
   const title = (text || attachments[0]?.name || "新的对话").slice(0, 20);
   let target = useDraft ? composerCard() : null;
-  if (!target && useDraft && S.inputMode !== "new") {
+  if (target && ((target.type === "work" ? "work" : "chat") !== selectedAI.kind ||
+      (target.aiBinding ? "chatgpt" : target.messages?.length ? "deepseek" : selectedAI.provider) !== selectedAI.provider)) {
+    target = null;
+  }
+  if (!target && useDraft && S.inputMode !== "new" && !composerCard()) {
     toast("当前发送目标不可用，请重新选择", "i-message");
     return;
   }
   if (!target) {
     Store.pushHistory();
-    target = createChatCard({ title });
+    target = selectedAI.kind === "work" ? createWorkCard({title}) : createChatCard({ title });
   }
   if (!target) return;
 
@@ -2527,7 +2431,13 @@ function sendMessage(override) {
   setCardSelection([target.id]);
   if (S.mode !== "board") S.activeChatCardId = target.id;
 
-  runTurn(target, text, null, attachments, useDraft);
+  if (selectedAI.provider === "chatgpt" || selectedAI.kind === "work") {
+    if (target.branchFrom && !target.aiBinding && !target.boardContext) target.boardContext=chatHistory(project,target,0).map(m=>m.role+": "+m.content).join("\n\n");
+    sendBusinessTurn(target,project,text,attachments,selectedAI,useDraft);
+  } else {
+    S.modelId = selectedAI.modelId || S.modelId;
+    runTurn(target, text, null, attachments, useDraft);
+  }
 }
 
 function currentChatJob() {
@@ -2552,11 +2462,7 @@ function pruneTasks() {
     chatTurns.delete(card); job.controller.abort(); job.resolve?.();
     if (chatQueues.has(card)) queueMicrotask(() => { startNextChat(card); renderAll(); });
   }
-  for (const [id, job] of workTasks) {
-    if (!S.projects.includes(job.p) || !job.p.board.cards.includes(job.card)) {
-      workTasks.delete(id); job.controller.abort();
-    }
-  }
+
 }
 
 function startNextChat(card) {
@@ -2650,7 +2556,7 @@ async function executeChat(job) {
   let frame = 0;
   try {
     const result = await Api.askAI({
-      prompt: messageContent(user), model, history, signal: controller.signal,
+      prompt: messageContent(user), model, history, signal: controller.signal, requireService:true,
       onDelta: (fullText, reasoning) => {
         if (chatTurns.get(card) !== job || !liveChatJob(job)) return;
         ai.text = fullText;
@@ -2799,14 +2705,8 @@ function onCanvasPointerDown(e) {
     return;
   }
   if (actionEl) return;
-  if (S.tool === "result") {
-    if (cardEl) {
-      setCardSelection([cardEl.dataset.cardId]);
-      S.selectedMessageId = null;
-      selectBoardComposerCard();
-      updateCardSelection();
-    }
-    openGenerateModal();
+  if (S.tool === "work") {
+    e.preventDefault();Store.pushHistory();createWorkCard({point:toWorld(e.clientX,e.clientY)});setTool("select");renderAll();focusDock();
     return;
   }
   const messageEl = e.target.closest(".board-message");
@@ -3137,6 +3037,10 @@ function popItem(action, id, ico, title, sub, cls) {
 function openCardMenu(id, anchor) {
   const c = Store.card(id);
   if (!c) return;
+  if (c.type === "work") {
+    showPopover(anchor,'<div class="popover-label">Work</div>'+popItem("open-card",id,"i-maximize","查看工作话题","定位最新工作情况")+
+      popItem("rename-business-topic",id,"i-edit","重命名话题","同步更新白板与左栏")+popItem("delete-card",id,"i-trash","移除卡片","保留后端话题记录"),248);return;
+  }
   if (WhiteboardObjects.isObject(c)) {
     showPopover(anchor,
       '<div class="popover-label">白板对象</div>' +
@@ -3153,7 +3057,7 @@ function openCardMenu(id, anchor) {
     popItem("open-card", id, "i-maximize", "打开卡片", isConversationCard(c) ? "在双栏查看对话" : "查看卡片详情") +
     popItem("continue-card", id, "i-message", "继续对话", "在对话视图中继续追问") +
     popItem("branch-card", id, "i-branch", "创建分支", "从这张卡片长出新节点") +
-    popItem("duplicate-card", id, "i-copy", "复制卡片", "保留一份副本") +
+    (c.aiBinding ? popItem("rename-business-topic",id,"i-edit","重命名话题","同步更新白板与左栏") : popItem("duplicate-card", id, "i-copy", "复制卡片", "保留一份副本")) +
     popItem("reaction-card", id, "i-sparkles", c.reaction ? "更换表情" : "添加表情", "在白板标记这张卡片") +
     '<div class="popover-sep"></div>' +
     popItem("generate-one", id, "i-egg-cracked", "新 Work", "引用这张卡片创建 Work") +
@@ -3201,6 +3105,7 @@ async function refreshAvailableModels() {
   if (label) label.textContent = S.availableModels.length ? Store.model().short : "模型";
   const status = $("#ai-status");
   if (status) status.innerHTML = renderAiStatus(S.availableModels.length > 0);
+  projectPicker?.update({selection:businessSelection(),models:businessCatalog()?.models || {data:[]},deepseekModels:S.availableModels});
 }
 
 function openNodeModePopover(anchor) {
@@ -3267,7 +3172,7 @@ async function compareSelection() {
     '<div class="selected-summary">' + cards.map((c) => '<span class="ss-chip">' + icon(cardIcon(c)) + esc(c.title) + "</span>").join("") + "</div>" +
     '<div id="compare-body"><div class="gen-loading"><span class="gl-ring"></span><b>正在交叉验证</b><i>对齐结论 · 找出冲突 · 给出判断</i></div></div>',
     '<span class="spacer"></span><button class="btn" data-action="close-modal">关闭</button>' +
-    '<button class="btn primary" data-action="compare-to-result">' + icon("i-file-spark") + "生成对比成果</button>",
+    '<button class="btn primary" data-action="compare-to-result">' + icon("i-bolt") + "交给 Work</button>",
     "wide"
   ));
 
@@ -3425,6 +3330,24 @@ async function onFilesPicked(e) {
 /* ---------------- 动作分发 ---------------- */
 function onClick(e) {
   if (!(e.target instanceof Element)) return;
+  const businessAction=e.target.closest("[data-project-ai-action]");
+  if (businessAction) {
+    e.preventDefault();
+    const card=Store.card(businessAction.dataset.projectAiCard),p=Store.project();if(!card)return;
+    const action=businessAction.dataset.projectAiAction;
+    if (action==="rename") {
+      openModal(modalShell("重命名话题","白板和左栏会同步更新。",'<div class="field"><label>话题名称</label><input id="business-topic-title" maxlength="200" value="'+esc(card.title)+'"></div>',
+        '<button class="btn" data-action="close-modal">取消</button><button class="btn primary" data-action="save-business-title" data-id="'+esc(card.id)+'" data-project="'+esc(p.id)+'">保存</button>'));return;
+    }
+    let answer;
+    if (action==="answer") {
+      const form=businessAction.closest('.pa-approval'),fields=[...form.querySelectorAll('[data-ai-question]')];
+      if(fields.some(field=>!field.reportValidity()))return;
+      answer={answers:Object.fromEntries(fields.map(field=>[field.dataset.aiQuestion,{answers:[field.value]}]))};
+    }
+    const task=action==="approve"||action==="answer"?businessAI.approve(card,p,businessAction.dataset.approvalId,answer||businessAction.dataset.decision):action==="stop"?businessAI.stop(card,p):businessAI.sync(card,p);
+    task.catch(error=>toast(error.message,"i-x"));return;
+  }
   const actionEl = e.target.closest("[data-action]");
   if (actionEl) {
     e.preventDefault();
@@ -3476,7 +3399,7 @@ function onClick(e) {
   const filterEl = e.target.closest("[data-filter]");
   if (filterEl) {
     S.resultFilter = filterEl.dataset.filter;
-    renderResults();
+    setMode("board");
     return;
   }
   const genTypeEl = e.target.closest("[data-gen-type]");
@@ -3488,8 +3411,6 @@ function onClick(e) {
     if (titleEl && cards.length) titleEl.value = (cards[0].title || "未命名调研") + " · " + S.genType;
     return;
   }
-  const resultEl = e.target.closest("[data-result-id]");
-  if (resultEl) { openResultPreview(resultEl.dataset.resultId); return; }
   const folderEl = e.target.closest(".card.type-folder");
   if (folderEl) { openSection("results"); return; }
 }
@@ -3500,6 +3421,16 @@ function handleAction(el) {
   const p = Store.project();
 
   switch (action) {
+    case "rename-business-topic": {
+      closePopover();const card=Store.card(id);if(!card)break;
+      openModal(modalShell("重命名话题","白板和左栏会同步更新。",'<div class="field"><label>话题名称</label><input id="business-topic-title" maxlength="200" value="'+esc(card.title)+'"></div>',
+        '<button class="btn" data-action="close-modal">取消</button><button class="btn primary" data-action="save-business-title" data-id="'+esc(card.id)+'" data-project="'+esc(p.id)+'">保存</button>'));break;
+    }
+    case "save-business-title": {
+      const project=S.projects.find(p=>p.id===el.dataset.project),card=project?.board.cards.find(c=>c.id===id),title=$("#business-topic-title")?.value;
+      if(card&&title?.trim())businessAI.rename(card,project,title).then(closeModal).catch(error=>toast(error.message,"i-x"));
+      break;
+    }
     case "edit-whiteboard":
       closePopover();
       WhiteboardObjects.beginEdit(id);
@@ -3512,6 +3443,7 @@ function handleAction(el) {
       openNewProjectModal();
       break;
     case "new-chat": {
+      rememberBusinessSelection({...businessSelection(),kind:"chat"});
       openProjects[id] = true;
       openChatLists[id] = true;
       if (id !== S.activeProjectId) openProject(id, { mode: "chat" });
@@ -3746,12 +3678,12 @@ function handleAction(el) {
         selectBoardComposerCard();
       }
       updateCardSelection();
-      openGenerateModal();
+      newWorkFromSelection();
       break;
 
     /* 选择栏 */
     case "generate":
-      openGenerateModal();
+      newWorkFromSelection();
       break;
     case "compare":
       compareSelection();
@@ -3759,7 +3691,7 @@ function handleAction(el) {
     case "compare-to-result":
       S.genType = "竞品报告";
       closeModal();
-      setTimeout(openGenerateModal, 80);
+      newWorkFromSelection();
       break;
     case "chat-from-selection": {
       const cards = WhiteboardObjects.modelCards(boardContextCards());
@@ -3785,11 +3717,13 @@ function handleAction(el) {
 
     /* 输入区 */
     case "send":
-      if (currentChatJob() && !S.draft.trim() && !S.attachments.length) stopTurn();
+      if (businessAI?.isBusy(composerCard()) && !S.draft.trim() && !S.attachments.length) businessAI.stop(composerCard(),p).catch(error=>toast(error.message,"i-x"));
+      else if (currentChatJob() && !S.draft.trim() && !S.attachments.length) stopTurn();
       else sendMessage();
       break;
     case "stop-chat":
-      stopTurn();
+      if(businessAI?.isBusy(composerCard()))businessAI.stop(composerCard(),p).catch(error=>toast(error.message,"i-x"));
+      else stopTurn();
       break;
     case "retry-turn": {
       const threadId = el.closest("[data-thread-id]")?.dataset.threadId || S.activeChatCardId;
@@ -3797,7 +3731,8 @@ function handleAction(el) {
       const reply = card?.messages?.find(m => m.id === id && m.error);
       const question = reply && card.messages.find(m => m.id === reply.replyTo);
       if (question) {
-        runTurn(card, question.text, reply);
+        if(card.aiBinding)sendBusinessTurn(card,p,question.text,question.attachments||[],{kind:card.aiBinding.kind,provider:"chatgpt",modelId:card.model,effort:card.aiEffort},false);
+        else runTurn(card, question.text, reply);
       }
       break;
     }
@@ -3907,35 +3842,9 @@ function handleAction(el) {
       }
       break;
 
-    /* 结果 */
-    case "open-result":
-      openResultPreview(id);
-      break;
-    case "export-md":
-      exportMarkdown(id);
-      break;
-    case "export-pdf":
-      exportPDF(id);
-      break;
-    case "share":
-      shareResult(id);
-      break;
-    case "star-result":
-      toggleStar(id);
-      break;
-
     /* 弹层 */
     case "close-modal":
       closeModal();
-      break;
-    case "gen-confirm":
-      runGenerate();
-      break;
-    case "view-work-task":
-      openWorkTask(el.dataset.taskId);
-      break;
-    case "stop-work":
-      stopWork(el.dataset.taskId);
       break;
     case "create-project":
       createProjectFromModal();
@@ -4035,6 +3944,7 @@ function onInput(e) {
 }
 
 function onKeyDown(e) {
+  if (e.target.closest?.('.project-model-picker')) return;
   if (e.defaultPrevented) return;
   const tag = (e.target.tagName || "").toLowerCase();
   const typing = tag === "input" || tag === "textarea" || e.target.isContentEditable;
@@ -4114,6 +4024,7 @@ function onKeyDown(e) {
   else if (key === "s") setTool("sticky");
   else if (key === "a") setTool("arrow");
   else if (key === "c") setTool("chat");
+  else if (key === "w") setTool("work");
   else if (key === "f") setTool("frame");
   else if (key === "r") setTool("shape");
   else if (key === "t") setTool("text");
@@ -4168,7 +4079,7 @@ function bindEvents() {
     });
     canvas.addEventListener("dblclick", (e) => {
       if (e.target.isContentEditable) return;
-      if (S.tool === "hand" || S.tool === "arrow" || S.tool === "result" ||
+      if (S.tool === "hand" || S.tool === "arrow" || S.tool === "work" ||
           e.target.closest("[data-action], .port")) return;
       const message = e.target.closest(".board-message[data-message-id]");
       if (message) {
@@ -4206,8 +4117,9 @@ async function boot() {
   // 优先读取用户本地文件（~/.eggist/state.json），失败时回退 localStorage。
   try { await Store.hydrateFromDisk(); } catch (error) { console.warn("[Eggist] 本地文件读取失败", error); }
   window.addEventListener("eggist-reset", () => {
-    const tasks = [...chatTurns.values(), ...[...chatQueues.values()].flat(), ...workTasks.values()];
-    chatTurns.clear(); chatQueues.clear(); workTasks.clear();
+    businessAI?.clear();
+    const tasks = [...chatTurns.values(), ...[...chatQueues.values()].flat(), ];
+    chatTurns.clear(); chatQueues.clear();
     tasks.forEach(job => { job.controller.abort(); job.resolve?.(); });
   });
   // 清理上次未完成的生成状态
@@ -4225,6 +4137,13 @@ async function boot() {
   $("#board-pane .board-controls").addEventListener('scroll',scheduleSelectionToolbar,{passive:true});
   renderAll();
   refreshAvailableModels();
+  for (const p of S.projects) for (const card of p.board.cards) if (card.aiBinding?.threadId || card.aiBinding?.runId) businessAI.sync(card,p).catch(()=>{});
+  setInterval(() => {
+    updateBusinessTimes();
+    if (document.hidden || S.view !== "workspace") return;
+    const p=Store.project();
+    for (const card of p?.board.cards || []) if ((card.aiBinding?.threadId || card.aiBinding?.runId) && (card.aiBinding.runId || card.aiStatus==="reconciling" || S.activeChatCardId===card.id)) businessAI.sync(card,p).catch(()=>{});
+  },2000);
   if (Store.migrationBlocked()) {
     const status = $("#save-text");
     if (status) status.textContent = "旧数据备份失败：请先在设置中导出快照";

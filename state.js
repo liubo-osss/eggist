@@ -85,6 +85,17 @@ const Store = (() => {
     }
   }
   function recoverInterruptedReplies(card) {
+    if (card.aiBinding) {
+      if (card.aiTiming) {
+        const timing = card.aiTiming;
+        if (Number.isFinite(timing.activeSince)) timing.elapsedMs = (Number(timing.elapsedMs)||0) + Math.max(0,(Number.isFinite(timing.observedAt)?timing.observedAt:timing.activeSince)-timing.activeSince);
+        timing.activeSince = null;
+        timing.status = "reconciling";
+      }
+      card.aiStatus = "reconciling";
+      card.thinking = false;
+      return;
+    }
     card.thinking = false;
     if (card.workStatus === "running") { card.workStatus = "interrupted"; card.desc = "上次生成已中断，请重新创建 Work"; }
     for (const message of card.messages || []) {
@@ -117,6 +128,7 @@ const Store = (() => {
       state.activeProjectId = data.activeProjectId;
     }
     if (data.modelId) state.modelId = data.modelId;
+    if (data.aiSelection) state.aiSelection = data.aiSelection;
     if (typeof data.sidebarCollapsed === "boolean") state.sidebarCollapsed = data.sidebarCollapsed;
     if (data.usage) state.usage = data.usage;
     if (Array.isArray(data.notifications)) state.notifications = data.notifications;
@@ -164,6 +176,7 @@ const Store = (() => {
       projects,
       activeProjectId: state.activeProjectId,
       modelId: state.modelId,
+      aiSelection: state.aiSelection,
       sidebarCollapsed: state.sidebarCollapsed,
       usage: state.usage,
       notifications: state.notifications,
@@ -300,6 +313,11 @@ const Store = (() => {
           return snapshot;
         }
         const oldMessages = new Map((snapshot.messages || []).map(m => [m.id, m]));
+        if (current.aiBinding) {
+          for (const key of ["aiBinding", "aiTiming", "aiStatus", "aiItem", "aiEffort", "aiApprovals", "aiSyncError", "model", "title", "desc", "type"]) {
+            if (Object.hasOwn(current, key)) snapshot[key] = current[key];
+          }
+        }
         const messages = current.messages || [];
         for (const message of messages) {
           const old = oldMessages.get(message.id);
