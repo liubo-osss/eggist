@@ -1940,6 +1940,46 @@ svg use[href="#i-home-solid"],svg use[href="#i-project-solid"]{fill:currentColor
 
 .message-branch{display:grid;place-items:center;cursor:pointer;border-radius:50%}
 .board-message:focus-visible{border-color:#4848f3;outline:none}
+/* Chat whiteboard iteration: topic, saved turn, and the currently selected turn. */
+.thread-card{height:147px;border:1px solid #dfdee3;border-radius:10px;box-shadow:none;padding:15px 17px;display:flex;flex-direction:column;background:#fff}
+.thread-card:hover{box-shadow:0 2px 8px #0000000d}
+.thread-card.selected{border-color:#4848f3;box-shadow:none}
+#board-pane:not(.tool-arrow) .thread-card .port{opacity:0}
+.thread-card-head{display:flex;align-items:center;gap:22px;color:#a5a5b1;font-size:13px;line-height:19px;white-space:nowrap}
+.thread-card-head .card-menu-btn{margin-left:auto;width:18px;height:19px;color:#292c37;opacity:1}
+.thread-card-emoji{display:grid;place-items:center;width:30px;height:30px;padding:0;margin:10px 0 3px;border:0;background:transparent;cursor:pointer}
+.thread-card-emoji .fluent-emoji{width:30px;height:30px;object-fit:contain}
+.thread-card-emoji.empty{opacity:0}
+.thread-card:hover .thread-card-emoji.empty,.thread-card-emoji.empty:focus-visible{opacity:.55}
+.thread-card-emoji.empty svg{width:17px;height:17px}
+.thread-card-title{font-size:18px;font-weight:700;line-height:26px;color:#292c37;margin:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.thread-card-hint{font-size:12px;color:#7d7d7d;margin:4px 0 0;white-space:nowrap}
+@keyframes turn-thinking{to{transform:rotate(360deg)}}
+.board-message.selected{border-color:#4848f3}
+.board-draft{width:147px;min-height:72px;padding:14px 17px!important}
+.board-draft>p{font-size:14px!important;line-height:1.4!important}
+/* Figma composer states share one working input and keep the existing model picker. */
+#view-workspace .dock-wrap{width:min(584px,calc(100% - 32px))}
+#view-workspace .dock{min-height:79px;padding:10px 14px 8px;border-radius:16px;border-color:#ebebeb;box-shadow:0 2px 8px #00000014}
+#view-workspace .dock-input{font-size:13px;line-height:18px;min-height:27px;padding:3px 0}
+#view-workspace .dock-bottom{margin-top:5px;gap:9px}
+#view-workspace .dock-attach{width:20px;height:24px;flex-basis:20px;margin:0;color:#292c37}
+#view-workspace .node-chip{height:24px;font-size:12px;padding:0 2px;gap:8px}
+#view-workspace .node-chip[data-input-mode=new] .mode-dot{background:#4848f3}
+#view-workspace .send-btn{width:24px;height:24px;flex-basis:24px;background:#4848f3}
+#view-workspace .send-btn svg{width:14px;height:14px}
+#view-workspace .send-btn:disabled{background:#bcbcf8}
+#view-workspace .work-permission-wrap{display:flex;align-items:center;gap:7px;height:24px}
+#view-workspace .work-permission-wrap .mode-dot{background:#1cbe80}
+#view-workspace .work-permission-wrap[data-permission="workspace-write"] .mode-dot{background:#4848f3}
+#view-workspace .pa-permission{color:#292c37;font-size:12px;max-width:105px}
+#view-workspace .dock-project{display:flex;align-items:center;gap:7px;min-width:0;max-width:130px;font-size:12px;color:#292c37;white-space:nowrap}
+#view-workspace .dock-project span{overflow:hidden;text-overflow:ellipsis}
+#view-workspace .dock-project svg{width:16px;height:16px;flex:none}
+#view-workspace .dock-kind{display:flex;align-items:center;gap:5px;color:#939393;font-size:12px;white-space:nowrap}
+#view-workspace .dock-kind svg{width:13px;height:13px;color:#17c07f}
+#view-workspace .dock-kind[data-kind=work] svg{color:#4848f3}
+#view-workspace :is(.node-chip,.work-permission-wrap,.dock-project,.pa-permission)[hidden]{display:none!important}
 .object-card-reaction{position:absolute;right:-34px;top:6px;width:28px;height:28px;padding:0;border:0;background:transparent;cursor:pointer;z-index:6}
 .object-card-reaction img{width:28px;height:28px;object-fit:contain}
 .object-card-reaction:focus-visible{outline:2px solid #a4a4ff;outline-offset:2px;border-radius:6px}
@@ -1947,3 +1987,14 @@ svg use[href="#i-home-solid"],svg use[href="#i-project-solid"]{fill:currentColor
 /* Fix 1: a single edge for selection and keyboard focus, including collapsed roots. */
 .card:not(.wb-object):is(.selected,:focus-visible){border-color:#4848f3;outline:none;box-shadow:none;transition:none}
 .brand-mark svg{display:block;width:26px;height:31px}
+
+/* Final Turn follows the persistent replies in its owning thread. */
+.board-thread{gap:50px}
+.board-saved,.board-final{width:217px;position:relative}
+.board-final .board-draft{position:relative;align-self:center;margin:0 auto;pointer-events:auto;border-color:#4848f3!important}
+.board-final .board-message.ai,.board-saved .board-message.ai{height:128px;min-height:128px}
+.board-final .board-draft.thinking{width:195px;padding-right:48px!important}
+.board-thinking{position:absolute;right:18px;top:24px;width:23px;height:23px;border:1px dashed #333;border-radius:50%;animation:turn-thinking 1.8s linear infinite}
+.link-path[data-turn-link]{stroke:#b4b3c2;stroke-width:1.6}
+.thread-card .thread-card-title{flex:none}
+.board-final.active>.board-message{border-color:#4848f3}.board-final.inactive .board-draft{border-color:#dedee3!important;color:#b5b5bd!important}

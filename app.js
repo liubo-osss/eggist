@@ -42,6 +42,9 @@ const businessPaintQueue = new Map();
 const businessAI = window.ProjectAI?.create({
   contains: (p, c) => S.projects.includes(p) && p.board.cards.includes(c),
   onChange(p, card) {
+    const final = p.board.finalTurn;
+    const pending = card.messages?.findLast(m => m.pending);
+    if (final?.cardId === card.id && final.awaitingReply && pending && pending.id !== final.afterMessageId) setBoardFinalReply(p, card, pending);
     syncChatEntry(card, p);
     Store.scheduleSave();
     businessPaintQueue.set(p.id + ":" + card.id, {p, card});
@@ -115,10 +118,20 @@ function updateBusinessTimes() {
 }
 function updateBusinessPermission() {
   const select=$("#project-ai-permission");if(!select)return;
-  select.hidden=businessSelection().kind!=="work";
+  const work=businessSelection().kind==="work";
+  select.hidden=!work;
+  const wrap=select.closest('.work-permission-wrap');
+  if(wrap)wrap.hidden=!work;
+  const mode=$("#dock .node-chip, #empty-composer .node-chip");
+  if(mode)mode.hidden=work;
+  const project=$("#dock .dock-project, #empty-composer .dock-project");
+  if(project)project.hidden=!work;
   const modes=businessCatalog()?.health?.allowedSandboxModes || ["read-only"];
-  select.innerHTML=modes.map(mode=>'<option value="'+esc(mode)+'">'+(mode==="workspace-write"?'项目内编辑':'只读')+'</option>').join('');
+  select.innerHTML=modes.map(mode=>'<option value="'+esc(mode)+'">'+(mode==="workspace-write"?'项目内修改':'只读')+'</option>').join('');
   select.value=Store.project()?.aiSandbox || businessCatalog()?.health?.defaults?.sandbox || modes[0];
+  if(wrap)wrap.dataset.permission=select.value;
+  const kind=$("#dock .dock-kind, #empty-composer .dock-kind");
+  if(kind){kind.dataset.kind=work?'work':'chat';kind.innerHTML=icon(work?'i-bolt':'i-message')+'<span>'+(work?'WORK':'CHAT')+'</span>';}
 }
 function createWorkCard(opts = {}) {
   const source = opts.from;
@@ -140,6 +153,7 @@ function newWorkFromSelection() {
 }
 async function sendBusinessTurn(card,p,text,attachments,selection,useDraft) {
   const originalDraft = S.draft, originalAttachments = S.attachments;
+  if (card.type !== "work") p.board.finalTurn = {cardId:card.id,text,awaitingReply:true,afterMessageId:card.messages?.at(-1)?.id};
   renderAll();
   try {await businessAI.send(card,p,text,attachments,{...selection,sandbox:p.aiSandbox,onAccepted() {
     if (useDraft && Store.project() === p && composerCard() === card && S.draft === originalDraft && S.attachments === originalAttachments && S.attachments.length===attachments.length && S.attachments.every((a,i)=>a===attachments[i])) {
@@ -735,6 +749,20 @@ function cardHTML(c, idx) {
   const typeMeta = TYPE_META[c.type] || TYPE_META.chat;
   const model = Store.model(c.model || S.modelId);
   const selected = S.selectedCardIds.includes(c.id);
+  if (threaded) {
+    const rounds = (c.messages || []).filter(m => m.role === "user").length || c.meta?.rounds || 0;
+    const branches = boardBranches(c).length || c.meta?.branches || 0;
+    return '<div class="card type-chat thread-card' + (selected ? ' selected' : '') + '" data-card-id="' + esc(c.id) +
+      '" style="left:' + c.x + 'px;top:' + c.y + 'px;width:217px;--i:' + idx + '">' +
+      '<div class="thread-card-head"><span>对话 ' + rounds + '</span><span>分支 ' + branches + '</span>' +
+      '<button class="card-menu-btn" data-action="card-menu" data-id="' + esc(c.id) + '" title="更多" aria-label="' + esc(c.title) + '更多操作">' + icon('i-more') + '</button></div>' +
+      (c.reaction ? '<button class="thread-card-emoji" data-action="reaction-card" data-id="' + esc(c.id) + '" aria-label="更换话题表情">' + emojiImage(c.reaction) + '</button>' :
+        '<button class="thread-card-emoji empty" data-action="reaction-card" data-id="' + esc(c.id) + '" aria-label="为话题添加表情">' + icon('i-plus') + '</button>') +
+      '<h3 class="thread-card-title">' + esc(c.title || '新的对话') + '</h3>' +
+      '<p class="thread-card-hint">选中卡片，在下方开始对话</p>' +
+      '<span class="port left" data-port="left" data-id="' + esc(c.id) + '"></span>' +
+      '<span class="port right" data-port="right" data-id="' + esc(c.id) + '"></span></div>';
+  }
   const kicker = c.kicker || typeMeta.label;
   const hasMsgs = (c.messages || []).length > 0;
   const lastAnswer = (c.messages || []).findLast(m => m.role === "ai" || m.role === "assistant");
@@ -877,8 +905,6 @@ function selectBoardComposerCard() {
   selectComposerCard(selected);
 }
 
-let boardDraftTarget;
-
 function selectedBoardComposer() {
   const card = composerCard();
   const refs = S.selectedMessageRefs || [];
@@ -887,39 +913,26 @@ function selectedBoardComposer() {
 }
 
 function updateBoardDraft(activate = false) {
-  const existing = $(".board-draft");
-  if (S.view !== "workspace" || S.mode === "chat") {
-    if (activate) boardDraftTarget = null;
-    existing?.remove();
-    return null;
-  }
+  const p = Store.project();
   const card = selectedBoardComposer();
-  const target = card && S.activeProjectId + ":" + card.id;
-  const root = card && getCardEl(card.id);
-  if (!root || root.hidden || !S.draft.trim() || (!activate && boardDraftTarget !== target)) {
-    boardDraftTarget = null;
-    existing?.remove();
-    return null;
+  if (activate && card && isConversationCard(card) && S.mode !== "chat" && S.draft.trim()) {
+    const current = p.board.finalTurn;
+    if (current?.cardId !== card.id || current.messageId || current.text !== S.draft) {
+      p.board.finalTurn = {cardId:card.id, text:S.draft};
+      updateFoldedBranches();
+      paintSelection();
+      Store.scheduleSave();
+    }
   }
-  const thread = boardThreadEl(card.id);
-  const parent = thread && !thread.hidden ? thread : $("#cards-layer");
-  const preview = existing || document.createElement("aside");
-  if (!existing) {
-    preview.className = "board-draft";
-    preview.innerHTML = '<p></p>';
-  }
-  boardDraftTarget = target;
-  const body = $("p", preview);
-  if (body.textContent !== S.draft) body.textContent = S.draft;
-  if (parent === thread) {
-    preview.style.cssText = "";
-  } else {
-    preview.style.left = card.x + "px";
-    preview.style.top = (card.y + root.offsetHeight + 16) + "px";
-    preview.style.maxWidth = Math.round(root.offsetWidth * .9) + "px";
-  }
-  if (preview.parentNode !== parent) parent.append(preview);
-  return preview;
+  return $('.board-final .board-draft');
+}
+
+function setBoardFinalReply(p, card, reply) {
+  if (!reply || card.type === "work") return;
+  const previous = p.board.finalTurn;
+  p.board.finalTurn = {cardId:card.id, messageId:reply.id,
+    boardX:previous?.cardId === card.id ? previous.boardX || 0 : 0,
+    boardY:previous?.cardId === card.id ? previous.boardY || 0 : 0};
 }
 
 const INPUT_MODE_LABELS = { continue: "继续当前对话", new: "NewCHAT", branch: "新分支" };
@@ -971,8 +984,7 @@ function branchName(order) {
 }
 
 function branchIsFolded(branch, parent) {
-  if (branch.branchClosed != null) return branch.branchClosed;
-  return composerCard() !== branch && hiddenBoardMessages(parent).some(m => m.id === branch.branchFrom.messageId);
+  return false;
 }
 
 function foldedBoardBranches(card) {
@@ -980,23 +992,24 @@ function foldedBoardBranches(card) {
 }
 
 function boardThreadContents(card, folded) {
-  if (card.threadClosed) return "";
-  const messages = card.messages || [];
-  const hidden = hiddenBoardMessages(card);
-  const favorites = hidden.filter(m => m.reaction);
-  const hiddenRounds = Math.max(1, hidden.filter(m => m.role === "user").length);
-  const canToggleHistory = hidden.length || card.historyOpen;
-  return (favorites.length ? '<div class="board-favorites">' + favorites.map(m => boardMessageHTML(m)).join("") + "</div>" : "") +
-    (canToggleHistory ? '<button class="thread-fold" data-action="toggle-history" data-id="' + esc(card.id) + '" aria-expanded="' +
-      !!card.historyOpen + '">' + icon("i-layers") + (card.historyOpen ? "收起历史" : "已折叠 " + hiddenRounds + " 条对话") + "</button>" : "") +
-    messages.slice(hidden.length).map(m => boardMessageHTML(m)).join("") +
-    (folded.length ? '<div class="branch-index">' + folded.map(branch => {
-      const prompt = branch.messages?.find(m => m.role === "user");
-      const preview = prompt?.text || prompt?.attachments?.[0]?.name || "";
-      return '<button class="thread-fold" data-action="toggle-branch" data-id="' + esc(branch.id) + '">' +
-        icon("i-branch") + '<span class="branch-fold-name">' + esc(branch.title) + "</span>" +
-        (preview ? '<span class="branch-fold-preview">' + esc(preview.slice(0, 38)) + "</span>" : "") + "</button>";
-    }).join("") + "</div>" : "");
+  const p = Store.project();
+  const final = p.board.finalTurn;
+  const sources = new Set(boardBranches(card).map(branch => branch.branchFrom.messageId));
+  const saved = (card.messages || []).filter(m => m.reaction || sources.has(m.id));
+  let html = saved.map(m => '<div class="board-saved" data-saved-id="' + esc(m.id) + '">' + boardMessageHTML(m) + '</div>').join('');
+  if (final?.cardId !== card.id) return html;
+  const reply = card.messages?.find(m => m.id === final.messageId);
+  if (final.messageId && !reply) return html;
+  if (saved.includes(reply)) return html;
+  let content;
+  if (reply && !reply.pending) {
+    content = boardMessageHTML({...reply, boardX:reply.boardX ?? final.boardX, boardY:reply.boardY ?? final.boardY});
+  } else {
+    const prompt = reply && card.messages.find(m => m.id === reply.replyTo);
+    content = '<aside class="board-draft' + (reply?.pending ? ' thinking' : '') + '" style="translate:' + (final.boardX || 0) + 'px ' + (final.boardY || 0) + 'px"><p>' +
+      esc(prompt?.text || final.text || '附件提问') + '</p>' + (reply?.pending ? '<span class="board-thinking" aria-label="思考中"></span>' : '') + '</aside>';
+  }
+  return html + '<div class="board-final" data-final-card="' + esc(card.id) + '">' + content + '</div>';
 }
 
 function boardThreadEl(id) {
@@ -1008,7 +1021,7 @@ function positionBoardThread(card) {
   const root = getCardEl(card.id);
   if (!thread || !root) return;
   thread.style.left = card.x + "px";
-  thread.style.top = card.y + root.offsetHeight + 16 + "px";
+  thread.style.top = card.y + root.offsetHeight + 50 + "px";
 }
 
 function boardMessageEl(cardId, messageId) {
@@ -1030,12 +1043,12 @@ function placeBoardBranches(p) {
     let nextY = -Infinity;
     let branchIndexOffset = 24;
     for (const branch of boardBranches(card)) {
-      const show = visible && !card.threadClosed && !branchIsFolded(branch, card);
+      const show = visible && !branchIsFolded(branch, card);
       if (show && !branch.branchManual) {
         const source = boardMessageEl(card.id, branch.branchFrom.messageId);
-        branch.x = card.x + (card.w || 250) + 64;
+        branch.x = card.x + (root?.offsetWidth || card.w || 250) + 64;
         const message = card.messages?.find(m => m.id === branch.branchFrom.messageId);
-        branch.y = Math.max(nextY, source ? thread.offsetTop + source.offsetTop + (Number(message?.boardY) || 0) : card.y + 36);
+        branch.y = Math.max(nextY, source ? (source.getBoundingClientRect().top - $("#board-world").getBoundingClientRect().top) / (p.board.view?.scale || 1) : card.y + 36);
         const el = getCardEl(branch.id);
         const list = boardThreadEl(branch.id);
         if (el) {
@@ -1055,23 +1068,21 @@ function placeBoardBranches(p) {
       index.style.top = (thread.querySelector('[data-action="toggle-history"]')?.offsetTop || 0) + "px";
     }
   }
+
 }
 
 function updateFoldedBranches() {
   if (S.mode === "chat") return;
-  let layoutChanged = false;
   for (const thread of $$("#cards-layer [data-thread-id]")) {
     const card = Store.card(thread.dataset.threadId);
     if (!card) continue;
-    const folded = foldedBoardBranches(card);
-    const signature = folded.map(c => c.id).join(",");
-    if (thread.dataset.folded !== signature) {
-      thread.innerHTML = boardThreadContents(card, folded);
-      thread.dataset.folded = signature;
-      layoutChanged = true;
+    const html = boardThreadContents(card, []);
+    if (thread._contents !== html) {
+      thread.innerHTML = html;
+      thread._contents = html;
     }
   }
-  if (layoutChanged) placeBoardBranches(Store.project());
+  placeBoardBranches(Store.project());
   updateLinks();
 }
 
@@ -1088,8 +1099,7 @@ function renderBoard() {
     if (!isConversationCard(c) || WhiteboardObjects.isObject(c)) return root;
     const folded = foldedBoardBranches(c);
     return root + '<section class="board-thread" data-thread-id="' + esc(c.id) +
-      '" data-folded="' + esc(folded.map(branch => branch.id).join(",")) +
-      '" style="width:' + (c.w || 250) + 'px">' + boardThreadContents(c, folded) + "</section>";
+      '" style="width:217px">' + boardThreadContents(c, folded) + "</section>";
   }).join("");
   placeBoardBranches(p);
   updateBoardDraft();
@@ -1176,8 +1186,8 @@ function updateLinks() {
     const ah = cardHeight(a, aEl);
     const bh = cardHeight(b, bEl);
     const message = b.branchFrom?.cardId === a.id && boardMessageEl(a.id, b.branchFrom.messageId);
-    const source = message ? bounds(message) : aEl?.dataset.resizing === 'true' ? bounds(aEl) : { x: a.x, y: a.y, w: a.w || 250, h: ah };
-    const target = bEl?.dataset.resizing === 'true' ? bounds(bEl) : { x: b.x, y: b.y, h: bh };
+    const source = message ? bounds(message) : aEl ? bounds(aEl) : { x: a.x, y: a.y, w: a.w || 250, h: ah };
+    const target = bEl ? bounds(bEl) : { x: b.x, y: b.y, h: bh };
     const x1 = source.x + source.w;
     const y1 = source.y + source.h / 2;
     const x2 = target.x;
@@ -1203,13 +1213,13 @@ function updateLinks() {
     }
     let from = bounds(root);
     let first = true;
-    for (const child of Array.from(list.children).filter(el => el.matches(".board-message,.thread-fold"))) {
+    for (const child of list.querySelectorAll(".board-saved > .board-message,.board-final > .board-message,.board-final > .board-draft")) {
       const to = bounds(child);
       if (!(first && child.matches(".thread-fold"))) {
         const selected = child.classList.contains("selected");
         const x1 = from.x + from.w / 2, x2 = to.x + to.w / 2, y1 = from.y + from.h, y2 = to.y;
         const mid = (y1 + y2) / 2;
-        html += '<path class="link-path' + (selected ? " thread-selected" : "") + '" d="M' + x1 + ' ' + y1 +
+        html += '<path class="link-path' + (selected ? " thread-selected" : "") + '" data-turn-link d="M' + x1 + ' ' + y1 +
           ' C' + x1 + ' ' + mid + ',' + x2 + ' ' + mid + ',' + x2 + ' ' + y2 + '"></path>';
       }
       from = to;
@@ -1408,9 +1418,9 @@ function positionSelectionToolbar() {
   }
 }
 function updateCardSelection() {
+  updateFoldedBranches();
   paintSelection();
   renderDock();
-  updateFoldedBranches();
   updateBoardDraft();
 }
 function paintSelection() {
@@ -1420,6 +1430,13 @@ function paintSelection() {
   });
   $$("#cards-layer .board-message[data-message-id]").forEach(el => {
     el.classList.toggle("selected", S.selectedMessageRefs.some(ref=>ref.cardId===el.closest("[data-thread-id]").dataset.threadId && ref.messageId===el.dataset.messageId));
+  });
+  const final = Store.project()?.board.finalTurn;
+  const target = selectedBoardComposer();
+  $$(".board-final").forEach(el => {
+    const active = target?.id === final?.cardId;
+    el.classList.toggle("active", active);
+    el.classList.toggle("inactive", !active);
   });
   renderSelectionBar();
 }
@@ -1499,12 +1516,16 @@ function renderDock(selection) {
     '<div class="dock-bottom">' +
       '<button class="dock-attach" data-action="attach" title="添加文本附件" aria-label="添加文本附件">' + icon("i-plus") + "</button>" +
       '<button class="node-chip" data-action="node-mode" data-input-mode="' + S.inputMode +
-        '" aria-expanded="false" aria-controls="popover-root">' +
+        '"' + (businessSelection().kind === "work" ? ' hidden' : '') +
+        ' aria-expanded="false" aria-controls="popover-root">' +
         '<span class="mode-dot" aria-hidden="true"></span><span class="nc-text">' + modeLabel + "</span>" + icon("i-chevron-down") + "</button>" +
+      '<span class="work-permission-wrap"' + (businessSelection().kind === "work" ? '' : ' hidden') + '><span class="mode-dot" aria-hidden="true"></span>' +
+      ('<select class="pa-permission" id="project-ai-permission" aria-label="Work 执行权限">' +
+        (businessCatalog()?.health?.allowedSandboxModes || ["read-only"]).map(mode => '<option value="'+esc(mode)+'"'+((Store.project()?.aiSandbox || businessCatalog()?.health?.defaults?.sandbox || "read-only")===mode?' selected':'')+'>'+(mode==="workspace-write"?'项目内修改':'只读')+'</option>').join('')+'</select>') + '</span>' +
+      '<span class="dock-project"' + (businessSelection().kind === "work" ? '' : ' hidden') + '>' + icon('i-folder') + '<span>' + esc(Store.project()?.name || '当前项目') + '</span></span>' +
       '<span class="spacer"></span>' +
       '<span class="project-picker-host" id="project-model-picker"></span>' +
-      ('<select class="pa-permission" id="project-ai-permission" aria-label="Work 执行权限"'+(businessSelection().kind === "work"?'':' hidden')+'>' +
-        (businessCatalog()?.health?.allowedSandboxModes || ["read-only"]).map(mode => '<option value="'+esc(mode)+'"'+((Store.project()?.aiSandbox || businessCatalog()?.health?.defaults?.sandbox || "read-only")===mode?' selected':'')+'>'+(mode==="workspace-write"?'项目内编辑':'只读')+'</option>').join('')+'</select>') +
+      '<span class="dock-kind" data-kind="' + esc(businessSelection().kind) + '">' + icon(businessSelection().kind === 'work' ? 'i-bolt' : 'i-message') + '<span>' + (businessSelection().kind === 'work' ? 'WORK' : 'CHAT') + '</span></span>' +
       '<button class="send-btn ' + (S.generating ? "generating" : "") + '" data-action="send" title="' +
         (S.generating ? "停止生成" : "发送 (Enter)") + '"' +
         (composerCanSend() ? "" : " disabled") + ">" +
@@ -1518,7 +1539,7 @@ function renderDock(selection) {
     projectPicker = ProjectModelPicker.mount($("#project-model-picker"), {selection:businessSelection(), models:businessCatalog()?.models || {data:[]},deepseekModels:S.availableModels,
       onChange(next) {rememberBusinessSelection(next);refreshBusinessModels(Store.project(),next.kind);updateBusinessPermission();}});
     const permission = $("#project-ai-permission");
-    permission?.addEventListener("change", () => {Store.project().aiSandbox=permission.value;Store.save();});
+    permission?.addEventListener("change", () => {Store.project().aiSandbox=permission.value;permission.closest('.work-permission-wrap').dataset.permission=permission.value;Store.save();});
     refreshBusinessModels();
   }
 
@@ -2101,12 +2122,12 @@ function syncChatEntry(card, p = Store.project()) {
 function createChatCard(opts = {}) {
   const p = Store.project();
   if (!p) return null;
-  const w = 268;
+  const w = 217;
   let x, y;
   if (opts.point) {
     ({ x, y } = opts.point);
   } else if (opts.from) {
-    x = opts.from.x + (opts.from.w || 250) + 96;
+    x = opts.from.x + (getCardEl(opts.from.id)?.offsetWidth || opts.from.w || 250) + 96;
     y = opts.from.y + (opts.dir === "top" ? -300 : 300);
   } else {
     const c = canvasCenterWorld();
@@ -2114,7 +2135,7 @@ function createChatCard(opts = {}) {
     x = c.x - w / 2;
     y = c.y - 70;
     for (const other of p.board.cards.slice().sort((a, b) => a.x - b.x)) {
-      const right = other.x + (other.w || 250);
+      const right = other.x + (getCardEl(other.id)?.offsetWidth || other.w || 250);
       const height = (getCardEl(other.id)?.offsetHeight || 150) + (boardThreadEl(other.id)?.offsetHeight || 0);
       if (y < other.y + height + gap && y + 150 + gap > other.y &&
           x < right + gap && x + w + gap > other.x) x = right + gap;
@@ -2160,6 +2181,7 @@ function createBranchFrom(card, dir, messageId) {
     card.chatThread = true;
     nc.branchFrom = { cardId: card.id, messageId: source.id };
     nc.branchOrder = order;
+    if (Store.project().board.finalTurn?.messageId === source.id) Store.project().board.finalTurn = null;
   }
   nc.desc = "从「" + card.title + "」长出的新分支，可以换一个模型继续验证。";
   nc.tags = [{ text: "分支", tone: "blue" }];
@@ -2520,6 +2542,7 @@ async function runTurn(card, text, retry, attachments = [], consumeDraft = false
   card.messages = card.messages || [];
   const ai = retry || { id: uid("m"), role: "ai", replyTo: user.id };
   if (!retry) card.messages.push(user, ai);
+  setBoardFinalReply(p, card, ai);
   if (consumeDraft) {
     S.draft = "";
     S.attachments = [];
@@ -2654,6 +2677,7 @@ function updateStreamingReply(card, message) {
     if (chatEndingPosition) restoreChatPosition(chatEndingPosition);
     else if (follow) scroll.scrollTop = scroll.scrollHeight;
   }
+  updateFoldedBranches();
   const streamingCard = boardThreadEl(card.id)?.querySelector('[data-message-id="' + message.id + '"][data-board-stream]');
   if (streamingCard) {
     streamingCard.querySelector("p").textContent = stripMd(message.text || message.reasoning) || "正在生成…";
@@ -2803,6 +2827,7 @@ function startCardDrag(e) {
       it.m.boardX=Math.round(it.x+dx);it.m.boardY=Math.round(it.y+dy);
       if(it.el)it.el.style.translate=it.m.boardX+"px "+it.m.boardY+"px";
     });
+    placeBoardBranches(p);
     updateLinks();
     updateMinimap();
   };

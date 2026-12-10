@@ -1,7 +1,7 @@
 (function () {
   'use strict';
 
-  const PRESET_OFFSETS = [0, 1, 2, 3, 6];
+  const PRESET_OFFSETS = [6, 3, 2, 1, 0];
   const PROVIDERS = { chatgpt: 'ChatGPT', deepseek: 'Deepseek' };
   const EFFORT_LABELS = {
     none: 'None', minimal: 'Minimal', low: 'Low', medium: 'Medium',
@@ -37,7 +37,9 @@
       const supported = effortOptions(model);
       return {
         modelId: model.id,
-        effort: position === 0 && supported.includes('medium') ? 'medium' : defaultEffort(model, supported),
+        effort: position === 0 && supported.includes('low') ? 'low'
+          : position === PRESET_OFFSETS.length - 1 && supported.includes('high') ? 'high'
+            : defaultEffort(model, supported),
       };
     });
   }
