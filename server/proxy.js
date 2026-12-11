@@ -64,11 +64,15 @@ const PUBLIC_FILES = new Map([
   ["/index.html", "text/html; charset=utf-8"],
   ["/styles.css", "text/css; charset=utf-8"],
   ["/codex.css", "text/css; charset=utf-8"],
-  ...["/app.js", "/state.js", "/api.js", "/mock.js", "/codex.js", "/codex-renderer.js"].map(file => [file, "application/javascript; charset=utf-8"])
+  ["/project-ai.css", "text/css; charset=utf-8"],
+  ["/project-model-picker.css", "text/css; charset=utf-8"],
+  ...["/app.js", "/state.js", "/api.js", "/mock.js", "/codex.js", "/codex-renderer.js", "/project-ai.js", "/project-model-picker.js"].map(file => [file, "application/javascript; charset=utf-8"])
 ]);
 for (const name of ["eggist-logo.png", "eggist-logo@1.5x.png", "eggist-logo@2x.png", "eggist-logo@3x.png", "eggist-logo@4x.png"]) {
   PUBLIC_FILES.set("/assets/brand/" + name, "image/png");
 }
+for (const name of ['openai.svg', 'deepseek.svg']) PUBLIC_FILES.set('/assets/models/' + name, 'image/svg+xml');
+PUBLIC_FILES.set("/assets/vendor/marked.min.js", "application/javascript; charset=utf-8");
 const emojiRoot = path.join(STATIC_ROOT, "assets/emoji/fluent");
 if (fs.existsSync(path.join(emojiRoot, "manifest.json"))) {
   const manifest = JSON.parse(fs.readFileSync(path.join(emojiRoot, "manifest.json"), "utf8"));
@@ -247,7 +251,11 @@ function callSerpAPI(query, num) {
 
 /* ---------- Codex 接入路由 ---------- */
 const createCodexRoutes = require("./codexHarness/index.cjs");
-const codexRoutes = createCodexRoutes({ sendJson, readBody, corsHeaders });
+const projectAiRoutes = require("./project-ai.cjs")({ sendJson, readBody });
+const excludeThread = projectAiRoutes.ownsThread;
+const codexRoutes = createCodexRoutes({ sendJson, readBody, corsHeaders, excludeThread });
+const { ChatProjectStore } = require("./codexHarness/chat-project-store.cjs");
+const chatRoutes = createCodexRoutes({ sendJson, readBody, projects: new ChatProjectStore(), prefix: "/codex/chat/", excludeThread });
 const localStore = require("./localStore.cjs")({ sendJson, readBody });
 
 /* ---------- 请求处理 ---------- */
@@ -264,7 +272,7 @@ const server = http.createServer(async (req, res) => {
   const pathname = url.pathname;
 
   if (pathname.startsWith("/storage/")) {
-    if (pathname === "/storage/codex" && !createCodexRoutes.isLocalRequest(req)) {
+    if (["/storage/codex", "/storage/chatgpt"].includes(pathname) && !createCodexRoutes.isLocalRequest(req)) {
       sendJson(res, 403, { message: "请从本机 Eggist 页面访问 Codex 记录" });
       return;
     }
@@ -273,8 +281,14 @@ const server = http.createServer(async (req, res) => {
   }
 
   if (pathname.startsWith("/codex/")) {
-    const handled = await codexRoutes.handle(req, res, pathname);
+    const routes = pathname.startsWith("/codex/chat/") ? chatRoutes : codexRoutes;
+    const handled = await routes.handle(req, res, pathname);
     if (handled) return;
+  }
+
+  if (pathname.startsWith("/workspace/ai/")) {
+    await projectAiRoutes.handle(req, res, pathname);
+    return;
   }
 
   if (req.method === "GET" && pathname === "/health") {

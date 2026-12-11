@@ -421,3 +421,7 @@ AI 对话 + 无限白板 + 本地存储。
   p3.results = [];
   p3.chats = [];
 })();
+
+// New installations begin with an empty personal project.
+DB.projects = [{id:'project-default',name:'我的项目',desc:'',icon:'i-folder',updated:'刚刚',
+  board:{view:null,cards:[],links:[]},chats:[],results:[]}];

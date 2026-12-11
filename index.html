@@ -6,8 +6,10 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
 <title>先有蛋 Eggist · 快速发散，快速验证，快速找回</title>
 <meta name="description" content="Eggist 先有蛋 —— 面向项目前期调研的 AI 对话 + 无限白板工作台。" />
-<link rel="stylesheet" href="./styles.css?v=20261205parallel" />
+<link rel="stylesheet" href="./styles.css?v=20261211-drag-toolbar" />
 <link rel="stylesheet" href="./codex.css?v=20261208appserver" />
+<link rel="stylesheet" href="./project-ai.css?v=20261210" />
+<link rel="stylesheet" href="./project-model-picker.css?v=20261210" />
 </head>
 <body data-view="workspace" data-mode="chat">
 
@@ -154,7 +156,7 @@ SOFTWARE.
         <span class="nav-plus" data-action="new-project" role="button" tabindex="0" title="新建项目"><svg><use href="#i-plus"/></svg></span>
       </button>
       <button class="nav-item" data-nav="codex">
-        <svg><use href="#i-terminal"/></svg><span>Codex</span>
+        <svg><use href="#i-terminal"/></svg><span>ChatGPT</span>
       </button>
     </nav>
 
@@ -210,19 +212,7 @@ SOFTWARE.
         <div class="board-canvas" id="board-canvas">
           <div class="board-world" id="board-world">
             <svg class="links-layer" id="links-layer" width="2600" height="1800">
-              <defs>
-                <marker id="arrow-head" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-                  <path d="M0 0 L10 5 L0 10 z" fill="currentColor"/>
-                </marker>
-                <linearGradient id="thread-link-selected" x1="0" y1="0" x2="0" y2="1">
-                  <stop offset="0%" stop-color="#dddddd"/>
-                  <stop offset="100%" stop-color="#4848f3"/>
-                </linearGradient>
-                <linearGradient id="branch-link-selected" x1="0" y1="0" x2="1" y2="0">
-                  <stop offset="0%" stop-color="#dddddd"/>
-                  <stop offset="100%" stop-color="#4848f3"/>
-                </linearGradient>
-</defs>
+
               <g id="links-group"></g>
             </svg>
             <div class="cards-layer" id="cards-layer"></div>
@@ -245,7 +235,7 @@ SOFTWARE.
             </div>
             <div class="board-tool-group" aria-label="功能">
               <button class="tool-btn" data-tool="chat" title="对话卡片 (C)"><svg><use href="#i-message"/></svg></button>
-              <button class="tool-btn" data-tool="result" title="新 Work"><svg><use href="#i-egg-cracked"/></svg></button>
+              <button class="tool-btn" data-tool="work" title="Work (W)" aria-label="Work (W)"><svg><use href="#i-bolt"/></svg></button>
               <button class="tool-btn" data-tool="sticky" title="便签 (S)"><svg><use href="#i-sticky"/></svg></button>
               <button class="tool-btn" data-tool="text" title="文字 (T)"><svg><use href="#i-type"/></svg></button>
               <button class="tool-btn" data-action="open-search" title="查找 IDEA"><svg><use href="#i-search"/></svg></button>
@@ -319,10 +309,10 @@ SOFTWARE.
 <div class="popover-root" id="popover-root" aria-hidden="true"></div>
 <div class="sticker-pop" id="sticker-pop" aria-hidden="true"></div>
 
-<input type="file" id="file-input" accept=".txt,.md,.markdown,.csv,.json" multiple hidden />
+<input type="file" id="file-input" accept="image/png,image/jpeg,image/webp,image/gif,.txt,.md,.markdown,.csv,.json" multiple hidden />
 
 <script src="./mock.js?v=20261201b"></script>
-<script src="./api.js?v=20261205parallel"></script>
+<script src="./api.js?v=20261210project"></script>
 <script id="whiteboard-objects">
 /* Whiteboard objects share the board coordinates and history, but never the
    conversation card shell. Loaded before Store; DOM work starts after boot. */
@@ -636,8 +626,6 @@ const WhiteboardObjects = (() => {
         // A note at the maximum size must not produce a width beyond the limit.
         if(layout*base>8000)layout=1;
         next={w:layout*base,h:base,noteSize:base,noteLayout:layout,notePadding:padding,fontSize:start.fontSize,autoWidth:false};
-      } else if(!note&&!image&&['w','e'].includes(dir)) {
-        next={w:clamp(start.w+dw,60,8000,start.w),h:start.h,autoWidth:false};
       } else {
         const fx=dw/start.w,fy=dh/start.actualH;
         let factor=1+(Math.abs(fx)>=Math.abs(fy)?fx:fy);
@@ -866,8 +854,11 @@ const WhiteboardObjects = (() => {
 
 </script>
 <script src="./assets/emoji/fluent/catalog.js?v=20261201b"></script>
-<script src="./state.js?v=20261205parallel"></script>
-<script src="./app.js?v=20261205parallel"></script>
+<script src="./state.js?v=20261211-topic-finalturn"></script>
+<script src="./project-ai.js?v=20261210"></script>
+<script src="./project-model-picker.js?v=20261211-iteration4"></script>
+<script src="./assets/vendor/marked.min.js"></script>
+<script src="./app.js?v=20261211-topic-finalturn"></script>
 <script src="./codex-renderer.js?v=20261208appserver"></script>
 <script src="./codex.js?v=20261208appserver"></script>
 </body>
