@@ -54,7 +54,7 @@ const businessPaintQueue = new Map();
 const businessAI = window.ProjectAI?.create({
   contains: (p, c) => S.projects.includes(p) && p.board.cards.includes(c),
   onChange(p, card) {
-    const final = p.board.finalTurn;
+    const final = card.finalTurn || (p.board.finalTurn?.cardId===card.id ? p.board.finalTurn : null);
     const pending = card.messages?.findLast(m => m.pending);
     if (final?.cardId === card.id && final.awaitingReply && pending && pending.id !== final.afterMessageId) setBoardFinalReply(p, card, pending);
     syncChatEntry(card, p);
@@ -166,16 +166,20 @@ function newWorkFromSelection() {
 }
 async function sendBusinessTurn(card,p,text,attachments,selection,useDraft) {
   const originalDraft = S.draft, originalAttachments = S.attachments;
+  const sentDraftVersion=card.composerDraft?.version || 0;
   const inheritedImages = !card.aiBinding?.threadId && card.branchFrom ? branchDisplayMessages(card).filter(m => !(card.messages || []).includes(m)).flatMap(m => m.attachments || []).filter(a => a.type === 'image') : [];
 
   if (card.type !== "work") {
-    const previous = p.board.finalTurn;
-    p.board.finalTurn = {cardId:card.id,text,awaitingReply:true,afterMessageId:card.messages?.at(-1)?.id,
-      anchorMessageId:previous?.cardId === card.id && !previous.messageId ? previous.anchorMessageId : boardContinuationAnchor(card)};
+    const previous = card.finalTurn || (p.board.finalTurn?.cardId===card.id ? p.board.finalTurn : null);
+    writeTopicFinalTurn(p,card,{cardId:card.id,text,awaitingReply:true,afterMessageId:card.messages?.at(-1)?.id,
+      anchorMessageId:previous?.cardId === card.id && !previous.messageId ? previous.anchorMessageId : boardContinuationAnchor(card)});
   }
   renderAll();
   try {await businessAI.send(card,p,text,attachments,{inheritedImages,...selection,sandbox:p.aiSandbox,onAccepted() {
-    if (useDraft && Store.project() === p && composerCard() === card && S.draft === originalDraft && S.attachments === originalAttachments && S.attachments.length===attachments.length && S.attachments.every((a,i)=>a===attachments[i])) {
+    const unchanged=(card.composerDraft?.version || 0)===sentDraftVersion &&
+      (!card.composerDraft || (card.composerDraft.text===originalDraft && JSON.stringify(card.composerDraft.attachments)===JSON.stringify(originalAttachments)));
+    if (useDraft && unchanged) {card.composerDraft={text:'',attachments:[],version:sentDraftVersion+1};Store.scheduleSave();}
+    if (useDraft && unchanged && Store.project() === p && composerCard() === card && S.draft === originalDraft && JSON.stringify(S.attachments)===JSON.stringify(originalAttachments)) {
       S.draft="";S.attachments=[];Store.saveDraft();
       const input=$("#dock-input");if(input){input.value="";input.style.height="28px";}
       $(".attach-row",$("#view-workspace"))?.remove();updateSendAvailability();
@@ -512,6 +516,7 @@ function openProject(id, opts = {}) {
       Store.card(cardId).messages?.some(m => m.id === last?.selectedMessageId)) ? last.selectedMessageId : null;
     if (Store.card(last?.inputCardId)) setComposerTarget(last.inputMode, last.inputCardId);
     else setComposerTarget("new");
+    restoreTopicDraft(composerCard());
     Store.clearHistory();
   }
   S.view = "workspace";
@@ -916,7 +921,59 @@ function setComposerTarget(mode, cardId = null) {
   S.inputCardId = cardId;
 }
 
-function selectComposerCard(card) {
+function restoreTopicDraft(card) {
+  const draft=card?.composerDraft;
+  S.draft=draft?.text || '';
+  S.attachments=JSON.parse(JSON.stringify(draft?.attachments || []));
+  Store.saveDraft(false);
+}
+
+function rememberVisibleFinalTurn(p) {
+  const final=p.board.finalTurn,card=p.board.cards.find(c=>c.id===final?.cardId);
+  if (card) {
+    card.finalTurn=final;
+    if (!card.composerDraft && !final.messageId) card.composerDraft={text:final.text||'',attachments:[]};
+  }
+}
+
+function writeTopicFinalTurn(p,card,turn,show = !p.board.finalTurn || p.board.finalTurn.cardId===card.id) {
+  rememberVisibleFinalTurn(p);
+  card.finalTurn=turn;
+  if (show) p.board.finalTurn=turn;
+}
+
+function openTopicFinalTurn(card) {
+  const p=Store.project();
+  if (!p || !card || card.type==='work' || !isConversationCard(card) || WhiteboardObjects.isObject(card)) return;
+  rememberVisibleFinalTurn(p);
+  if (!card.finalTurn) {
+    const sources=new Set(boardBranches(card).map(c=>c.branchFrom.messageId));
+    const latest=(card.messages || []).findLast(m=>(m.role==='ai'||m.role==='assistant')&&!m.reaction&&!sources.has(m.id));
+    card.finalTurn=latest && !card.composerDraft?.text ? {cardId:card.id,messageId:latest.id,anchorMessageId:boardContinuationAnchor(card)} :
+      {cardId:card.id,text:card.composerDraft?.text||'',anchorMessageId:boardContinuationAnchor(card)};
+  }
+  p.board.finalTurn=card.finalTurn;
+  Store.scheduleSave();
+}
+
+function ensureVisibleFinalTurn(p) {
+  const final=p.board.finalTurn;
+  if (!final) return;
+  const card=p.board.cards.find(c=>c.id===final.cardId);
+  if (!card || card.type==='work') {
+    p.board.finalTurn=null;
+    const replacement=p.board.cards.find(c=>c.finalTurn && c.type!=='work') || p.board.cards.find(c=>c.type==='chat');
+    if (replacement) openTopicFinalTurn(replacement);
+    return;
+  }
+  const reply=card.messages?.find(m=>m.id===final.messageId);
+  if (final.messageId && (!reply || reply.reaction || boardBranches(card).some(c=>c.branchFrom.messageId===reply.id))) {
+    p.board.finalTurn={cardId:card.id,text:card.composerDraft?.text||'',anchorMessageId:reply?.id || boardContinuationAnchor(card)};
+  }
+  rememberVisibleFinalTurn(p);
+}
+
+function selectComposerCard(card, {openFinal = true, restoreDraft = true} = {}) {
   if (card?.aiBinding || card?.type === "work") {
     const kind = card.type === "work" ? "work" : "chat";
     const last = businessSelection();
@@ -926,6 +983,9 @@ function selectComposerCard(card) {
   }
   const mode = card?.messages?.length ? "continue" : card?.branchFrom ? "branch" : "new";
   setComposerTarget(mode, card?.id);
+  if (openFinal) openTopicFinalTurn(card);
+  if (restoreDraft) restoreTopicDraft(card);
+  else {S.draft='';S.attachments=[];Store.saveDraft(false);}
 }
 
 function selectBoardComposerCard() {
@@ -933,8 +993,9 @@ function selectBoardComposerCard() {
   const refs = S.selectedMessageRefs || [];
   const selected = S.selectedCardIds.length === 1 && !refs.length ? Store.card(S.selectedCardIds[0]) :
     !S.selectedCardIds.length && refs.length === 1 ? Store.card(refs[0].cardId) : null;
-  if (WhiteboardObjects.isObject(selected)) return;
-  selectComposerCard(selected);
+  if (WhiteboardObjects.isObject(selected)) {selectComposerCard(null);return;}
+  const saved=refs.length===1 && !!boardMessageEl(refs[0].cardId,refs[0].messageId)?.closest('.board-saved');
+  selectComposerCard(selected,{openFinal:!saved,restoreDraft:!saved});
 }
 
 function selectedBoardComposer() {
@@ -947,11 +1008,11 @@ function selectedBoardComposer() {
 function updateBoardDraft(activate = false) {
   const p = Store.project();
   const card = selectedBoardComposer();
-  if (activate && card && isConversationCard(card) && S.mode !== "chat" && S.draft.trim()) {
-    const current = p.board.finalTurn;
-    if (current?.cardId !== card.id || current.messageId || current.text !== S.draft) {
-      p.board.finalTurn = {cardId:card.id, text:S.draft,
-        anchorMessageId:current?.cardId === card.id && !current.messageId ? current.anchorMessageId : boardContinuationAnchor(card)};
+  if (activate && card && card.type!=='work' && isConversationCard(card)) {
+    const current = card.finalTurn || (p.board.finalTurn?.cardId===card.id ? p.board.finalTurn : null);
+    if (p.board.finalTurn?.cardId!==card.id || current?.cardId !== card.id || current.messageId || current.text !== S.draft) {
+      writeTopicFinalTurn(p,card,{cardId:card.id, text:S.draft,
+        anchorMessageId:current?.cardId === card.id && !current.messageId ? current.anchorMessageId : boardContinuationAnchor(card)},true);
       updateFoldedBranches();
       paintSelection();
       Store.scheduleSave();
@@ -962,11 +1023,11 @@ function updateBoardDraft(activate = false) {
 
 function setBoardFinalReply(p, card, reply) {
   if (!reply || card.type === "work") return;
-  const previous = p.board.finalTurn;
-  p.board.finalTurn = {cardId:card.id, messageId:reply.id,
+  const previous = card.finalTurn || (p.board.finalTurn?.cardId===card.id ? p.board.finalTurn : null);
+  writeTopicFinalTurn(p,card,{cardId:card.id, messageId:reply.id,
     anchorMessageId:previous?.cardId === card.id && !previous.messageId ? previous.anchorMessageId : boardContinuationAnchor(card),
     boardX:previous?.cardId === card.id ? previous.boardX || 0 : 0,
-    boardY:previous?.cardId === card.id ? previous.boardY || 0 : 0};
+    boardY:previous?.cardId === card.id ? previous.boardY || 0 : 0});
 }
 
 function boardContinuationAnchor(card) {
@@ -1065,7 +1126,7 @@ function boardThreadContents(card, folded) {
   } else {
     const prompt = reply && card.messages.find(m => m.id === reply.replyTo);
     content = '<aside tabindex="0" data-message-id="' + esc(final.messageId || 'draft:' + card.id) + '" class="board-draft' + (reply?.pending ? ' thinking' : '') + '" style="translate:' + (final.boardX || 0) + 'px ' + (final.boardY || 0) + 'px"><p>' +
-      esc(prompt?.text || final.text || '附件提问') + '</p>' + (reply?.pending ? '<span class="board-thinking" aria-label="思考中"></span>' : '') + '</aside>';
+      esc(prompt?.text || final.text || ((prompt?.attachments?.length || card.composerDraft?.attachments?.length) ? '附件提问' : '在下方输入，开始对话')) + '</p>' + (reply?.pending ? '<span class="board-thinking" aria-label="思考中"></span>' : '') + '</aside>';
   }
   return html + '<div class="board-final" data-final-card="' + esc(card.id) + '">' + content + '</div>';
 }
@@ -1130,6 +1191,7 @@ function rememberBoardMessagePosition(card, message) {
 function updateFoldedBranches() {
   if (S.mode === "chat") return;
   if (deferBoardPaintDuringDrag()) return;
+  ensureVisibleFinalTurn(Store.project());
   for (const thread of $$("#cards-layer [data-thread-id]")) {
     const card = Store.card(thread.dataset.threadId);
     if (!card) continue;
@@ -1149,6 +1211,7 @@ function renderBoard() {
   if (!WhiteboardObjects.finishEdit(false)) return;
   const p = Store.project();
   if (!p) return;
+  ensureVisibleFinalTurn(p);
   const layer = $("#cards-layer");
   const cards = (p.board.cards || []).filter(c=>!["result","folder"].includes(c.type));
   renderBoardTool();
@@ -2304,7 +2367,7 @@ function createBranchFrom(card, dir, messageId) {
       nc.y = Math.round((sourceRect.top-worldRect.top)/scale);
     }
     nc.title = (card.title || "对话") + "分支";
-    if (Store.project().board.finalTurn?.messageId === source.id) Store.project().board.finalTurn = null;
+    ensureVisibleFinalTurn(Store.project());
   }
   nc.desc = "从「" + card.title + "」长出的新分支，可以换一个模型继续验证。";
   nc.tags = [{ text: "分支", tone: "blue" }];
@@ -2346,6 +2409,7 @@ function createToolCard(tool, clientX, clientY) {
   if (tool !== "chat") p.board.cards.push(card);
   p.updated = "刚刚";
   setCardSelection([card.id]);
+  if (tool === 'chat') selectComposerCard(card);
   if (tool === "chat" && S.mode !== "board") S.activeChatCardId = card.id;
   else if (tool !== "chat") selectBoardComposerCard();
   Store.save();
@@ -2404,6 +2468,11 @@ function duplicateCard(id) {
   for (const message of copy.messages || []) {
     message.id = copiedIds.get(message.id);
     if (message.replyTo) message.replyTo = copiedIds.get(message.replyTo);
+  }
+  if (copy.finalTurn) {
+    copy.finalTurn.cardId=copy.id;
+    if (copy.finalTurn.messageId) copy.finalTurn.messageId=copiedIds.get(copy.finalTurn.messageId);
+    if (copy.finalTurn.anchorMessageId) copy.finalTurn.anchorMessageId=copiedIds.get(copy.finalTurn.anchorMessageId);
   }
   Store.recoverInterruptedReplies(copy);
   delete copy.branchFrom;
@@ -2482,7 +2551,8 @@ function openBoardCard(cardId, messageId = null) {
   if(messageId)setBoardSelection([], [{cardId,messageId}],messageId);
   else {setCardSelection([cardId]);S.selectedMessageId=null;}
   S.activeChatCardId = cardId;
-  selectComposerCard(card);
+  const saved=messageId && !!boardMessageEl(cardId,messageId)?.closest('.board-saved');
+  selectComposerCard(card,{openFinal:!saved,restoreDraft:!saved});
   setMode("split", ending?.id);
   correctBoardView();
 }
@@ -2575,6 +2645,7 @@ function sendMessage(override) {
 
   setComposerTarget("continue", target.id);
   setCardSelection([target.id]);
+  openTopicFinalTurn(target);
   if (S.mode !== "board") S.activeChatCardId = target.id;
 
   if (selectedAI.provider === "chatgpt" || selectedAI.kind === "work") {
@@ -2783,7 +2854,7 @@ function applyBoardHistory(action) {
   if (!Store[action]()) return false;
   pruneTasks();
   Store.save();
-  Store.saveDraft();
+  Store.saveDraft(false);
   renderAll();
   return true;
 }
@@ -3654,6 +3725,7 @@ function handleAction(el) {
       Store.pushHistory();
       const card = createChatCard();
       if (!card) break;
+      selectComposerCard(card);
       S.activeChatCardId = card.id;
       Store.save();
       setMode("chat");
@@ -3901,6 +3973,7 @@ function handleAction(el) {
       const cards = WhiteboardObjects.modelCards(boardContextCards());
       if (!cards.length) { toast("先点选几张卡片作为上下文", "i-pointer"); break; }
       const nc = createChatCard({ title: "关于「" + cards[0].title + "」的新对话" });
+      selectComposerCard(nc);
       nc.boardContext = cards.map(c => [c.title, c.desc, ...(c.messages || []).map(m => m.text)].filter(Boolean).join("\n")).join("\n\n");
       S.activeChatCardId = nc.id;
       Store.save();

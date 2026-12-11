@@ -162,6 +162,13 @@ const Store = (() => {
     state.projects.forEach(migrateProject);
     state.projects.forEach(ensureMessageIds);
     state.projects.forEach(p => p.board.cards.forEach(c => WhiteboardObjects.normalize(c)));
+    state.projects.forEach(p => {
+      const final=p.board.finalTurn,card=p.board.cards.find(c=>c.id===final?.cardId);
+      if (card) {
+        card.finalTurn=final;
+        if (!card.composerDraft && !final.messageId) card.composerDraft={text:final.text||'',attachments:[]};
+      }
+    });
     if (cleaned) save();
   }
 
@@ -289,7 +296,12 @@ const Store = (() => {
       console.warn("[Eggist] 草稿读取失败", e);
     }
   }
-  function saveDraft() {
+  function saveDraft(bind = true) {
+    const card=bind && project()?.board.cards.find(c=>c.id===state.inputCardId);
+    if (card) {
+      card.composerDraft={text:state.draft,attachments:JSON.parse(JSON.stringify(state.attachments)),version:(card.composerDraft?.version||0)+1};
+      scheduleSave();
+    }
     try {
       if (state.draft || state.attachments.length) {
         localStorage.setItem(DRAFT_KEY, JSON.stringify({ text: state.draft, attachments: state.attachments }));
