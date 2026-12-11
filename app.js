@@ -4,6 +4,18 @@
 const S = Store.state;
 const chatTurns = new Map();
 const chatQueues = new Map();
+let boardDragSession = null;
+let boardRenderPending = false;
+
+function deferBoardPaintDuringDrag() {
+  if (!boardDragSession) return false;
+  if (boardDragSession.project !== Store.project() || S.view !== 'workspace' || S.mode === 'chat') {
+    boardDragSession.finish();
+    return false;
+  }
+  boardRenderPending = true;
+  return true;
+}
 
 /* ---------------- 基础工具 ---------------- */
 const $ = (sel, root = document) => root.querySelector(sel);
@@ -131,7 +143,8 @@ function updateBusinessPermission() {
   select.value=Store.project()?.aiSandbox || businessCatalog()?.health?.defaults?.sandbox || modes[0];
   if(wrap)wrap.dataset.permission=select.value;
   const kind=$("#dock .dock-kind, #empty-composer .dock-kind");
-  if(kind){kind.dataset.kind=work?'work':'chat';kind.innerHTML=icon(work?'i-bolt':'i-message')+'<span>'+(work?'WORK':'CHAT')+'</span>';}
+  if(kind){kind.dataset.kind=work?'work':'chat';kind.innerHTML=icon(work?'i-bolt':'i-message')+'<span>'+(work?'WORK':'CHAT')+'</span>';
+    kind.setAttribute('aria-label',work?'当前 Work，切换到 Chat':'当前 Chat，切换到 Work');kind.title=work?'切换到 Chat':'切换到 Work';}
 }
 function createWorkCard(opts = {}) {
   const source = opts.from;
@@ -153,9 +166,15 @@ function newWorkFromSelection() {
 }
 async function sendBusinessTurn(card,p,text,attachments,selection,useDraft) {
   const originalDraft = S.draft, originalAttachments = S.attachments;
-  if (card.type !== "work") p.board.finalTurn = {cardId:card.id,text,awaitingReply:true,afterMessageId:card.messages?.at(-1)?.id};
+  const inheritedImages = !card.aiBinding?.threadId && card.branchFrom ? branchDisplayMessages(card).filter(m => !(card.messages || []).includes(m)).flatMap(m => m.attachments || []).filter(a => a.type === 'image') : [];
+
+  if (card.type !== "work") {
+    const previous = p.board.finalTurn;
+    p.board.finalTurn = {cardId:card.id,text,awaitingReply:true,afterMessageId:card.messages?.at(-1)?.id,
+      anchorMessageId:previous?.cardId === card.id && !previous.messageId ? previous.anchorMessageId : boardContinuationAnchor(card)};
+  }
   renderAll();
-  try {await businessAI.send(card,p,text,attachments,{...selection,sandbox:p.aiSandbox,onAccepted() {
+  try {await businessAI.send(card,p,text,attachments,{inheritedImages,...selection,sandbox:p.aiSandbox,onAccepted() {
     if (useDraft && Store.project() === p && composerCard() === card && S.draft === originalDraft && S.attachments === originalAttachments && S.attachments.length===attachments.length && S.attachments.every((a,i)=>a===attachments[i])) {
       S.draft="";S.attachments=[];Store.saveDraft();
       const input=$("#dock-input");if(input){input.value="";input.style.height="28px";}
@@ -169,35 +188,29 @@ async function sendBusinessTurn(card,p,text,attachments,selection,useDraft) {
 
 /* 轻量 Markdown → HTML */
 function mdToHtml(md) {
-  const inline = (s) => esc(s)
-    .replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>")
-    .replace(/`([^`]+)`/g, "<code>$1</code>");
-  const lines = String(md || "").split(/\n/);
-  let html = "";
-  let listType = null;
-  const closeList = () => {
-    if (listType) { html += "</" + listType + ">"; listType = null; }
-  };
-  lines.forEach((raw) => {
-    const line = raw.trim();
-    if (!line) { closeList(); return; }
-    if (/^###\s+/.test(line)) { closeList(); html += "<h3>" + inline(line.replace(/^###\s+/, "")) + "</h3>"; return; }
-    if (/^##\s+/.test(line)) { closeList(); html += "<h2>" + inline(line.replace(/^##\s+/, "")) + "</h2>"; return; }
-    if (/^#\s+/.test(line)) { closeList(); html += "<h1>" + inline(line.replace(/^#\s+/, "")) + "</h1>"; return; }
-    if (/^>\s?/.test(line)) { closeList(); html += "<blockquote>" + inline(line.replace(/^>\s?/, "")) + "</blockquote>"; return; }
-    if (/^[-*]\s+/.test(line)) {
-      if (listType !== "ul") { closeList(); html += "<ul>"; listType = "ul"; }
-      html += "<li>" + inline(line.replace(/^[-*]\s+/, "")) + "</li>"; return;
+  const template = document.createElement('template');
+  template.innerHTML = marked.parse(String(md || ''), {gfm:true,breaks:false,async:false});
+  const allowed = new Set(['P','BR','STRONG','EM','DEL','CODE','PRE','BLOCKQUOTE','UL','OL','LI',
+    'H1','H2','H3','H4','H5','H6','HR','A','TABLE','THEAD','TBODY','TR','TH','TD']);
+  for (const el of [...template.content.querySelectorAll('*')]) {
+    if (!allowed.has(el.tagName)) {
+      if (['SCRIPT','STYLE','IFRAME','OBJECT','SVG','MATH'].includes(el.tagName)) el.remove();
+      else el.replaceWith(...el.childNodes);
+      continue;
     }
-    if (/^\d+\.\s+/.test(line)) {
-      if (listType !== "ol") { closeList(); html += "<ol>"; listType = "ol"; }
-      html += "<li>" + inline(line.replace(/^\d+\.\s+/, "")) + "</li>"; return;
+    const href = el.tagName === 'A' ? el.getAttribute('href') : null;
+    const start = el.tagName === 'OL' ? el.getAttribute('start') : null;
+    for (const attr of [...el.attributes]) el.removeAttribute(attr.name);
+    if (href && /^(https?:|mailto:)/i.test(href)) {
+      el.setAttribute('href',href);el.setAttribute('target','_blank');el.setAttribute('rel','noopener noreferrer');
+      el.setAttribute('title',href);
+      if (/^https?:\/\//i.test(el.textContent.trim())) {
+        try {el.textContent = new URL(href).hostname.replace(/^www\./,'');} catch {}
+      }
     }
-    closeList();
-    html += "<p>" + inline(line) + "</p>";
-  });
-  closeList();
-  return html;
+    if (start && /^\d+$/.test(start)) el.setAttribute('start',start);
+  }
+  return template.innerHTML;
 }
 
 /* ---------------- 浮层工具 ---------------- */
@@ -302,7 +315,15 @@ let chatEndingPosition;
 function setMode(mode, endingMessageId) {
   if(mode!==S.mode)WhiteboardObjects.cancelResize();
   const previous = S.mode;
-  if (mode === "chat" && (previous !== "chat" || S.view !== "workspace")) openChatLists[S.activeProjectId] = true;
+  const pendingChatPosition = workspaceMotion?.position;
+  // Finish the previous layout before measuring: rapid reversals must not use
+  // an intermediate animated width as their next coordinate reference.
+  finishWorkspaceMotion(false);
+  boardFocusAnimation?.cancel();
+  const preserveBoardCenter = S.view === "workspace" &&
+    ((previous === "board" && mode === "split") || (previous === "split" && mode === "board"));
+  const oldCanvas = preserveBoardCenter ? $("#board-canvas").getBoundingClientRect() : null;
+  const oldView = preserveBoardCenter && {...Store.project().board.view};
   const workspace = $("#view-workspace");
   const canAnimate = S.view === "workspace" && mode !== previous &&
     (mode === "split" || previous === "split") &&
@@ -310,12 +331,10 @@ function setMode(mode, endingMessageId) {
   const before = canAnimate ? workspaceRects() : null;
   if (S.view === "workspace" && previous !== "board") {
     const scroll = $("#chat-scroll");
-    const position = workspaceMotion?.position;
+    const position = pendingChatPosition;
     lastChatPosition = position && !position.alignEnd && position.thread === scroll.dataset.thread
       ? position : readChatPosition();
   }
-  finishWorkspaceMotion(false);
-  if (before) boardFocusAnimation?.cancel();
   const target = composerCard();
   if (mode === "board" && S.mode !== "board" && target && !S.selectedCardIds.length && !S.selectedMessageRefs?.length) setCardSelection([target.id]);
   if (mode !== "board" && S.mode === "board" && target) S.activeChatCardId = target.id;
@@ -327,7 +346,15 @@ function setMode(mode, endingMessageId) {
   const position = chatEndingPosition || lastChatPosition;
   if (before) workspaceMotion = { mode, outgoing: mode === "split" ? null : mode === "chat" ? "board" : "chat", animations: [], position };
   renderAll({ keepChat: previous !== "board" && mode !== "board" });
-  if (mode === "split" && previous === "board") correctBoardView(false, $(".board-draft"));
+  if (oldCanvas && oldView) {
+    const canvas = $("#board-canvas").getBoundingClientRect();
+    const view = Store.project().board.view;
+    view.x = oldView.x + (canvas.width - oldCanvas.width) / 2;
+    view.y = oldView.y + (canvas.height - oldCanvas.height) / 2;
+    applyBoardTransform();
+    updateLinks();
+    Store.scheduleSave();
+  }
   if (mode !== "board" && !chatEndingPosition) restoreChatPosition(position);
   if (before) animateWorkspace(before, previous);
 }
@@ -356,7 +383,7 @@ function syncWorkspacePanes() {
 
 function finishWorkspaceMotion(restore = true) {
   if (!workspaceMotion) return;
-  const { animations, position, correctDraft } = workspaceMotion;
+  const { animations, position, correctDraft, focusPreview } = workspaceMotion;
   workspaceMotion = null;
   delete $("#view-workspace").dataset.front;
   $("#board-pane").style.removeProperty("--motion-board-inset");
@@ -364,7 +391,7 @@ function finishWorkspaceMotion(restore = true) {
   for (const animation of animations) animation.cancel();
   syncWorkspacePanes();
   if (restore && S.view === "workspace" && S.mode !== "board") restoreChatPosition(position);
-  if (restore && correctDraft) correctBoardView(true, $(".board-draft"));
+  if (restore && correctDraft) correctBoardView(true, focusPreview && boardMessageEl(focusPreview.cardId,focusPreview.messageId));
   updateMinimap();
 }
 
@@ -470,6 +497,7 @@ const projectSessions = new Map();
 function openProject(id, opts = {}) {
   finishWorkspaceMotion();
   openProjects[id] = true;
+  openChatLists[id] = true;
   if (id !== S.activeProjectId) {
     projectSessions.set(S.activeProjectId, {
       activeChatCardId: S.activeChatCardId, selectedCardIds: S.selectedCardIds.slice(), selectedMessageId: S.selectedMessageId,
@@ -512,24 +540,19 @@ function renderSidebar() {
     const isActive = p.id === S.activeProjectId;
     const open = openProjects[p.id] ?? isActive;
     const chatsOpen = openChatLists[p.id] ?? true;
-    const cards = p.board.cards.filter(c=>!["result","folder"].includes(c.type)).length;
-    const chats = (p.chats || []).length;
     const threadRows = isActive && open ? (p.chats || []).filter(h => h.cardId && Store.card(h.cardId)).map(h =>
       '<button class="project-thread' + (S.activeChatCardId === h.cardId ? " active" : "") +
       '" data-action="select-chat" data-id="' + esc(h.id) + '" title="' + esc(h.title) + '">' +
       icon(Store.card(h.cardId)?.type === "work" ? "i-bolt" : "i-message") + '<span>' + esc(h.title) + "</span></button>").join("") : "";
-    const results = (p.results || []).length;
     return (
       '<div class="project-item ' + (isActive ? "active " : "") + (open ? "open" : "") + '" data-project="' + p.id + '">' +
-        '<div class="project-row" data-project-row="' + p.id + '">' +
+        '<button type="button" class="project-row" data-project-row="' + p.id + '" aria-expanded="' + open + '">' +
           '<span class="p-ico">' + icon("i-folder") + "</span>" +
           '<span class="p-name">' + esc(p.name) + "</span>" +
-          '<button class="icon-btn tiny" data-action="toggle-project" data-id="' + p.id + '" title="' + (open ? "收起项目" : "展开项目") + '" aria-label="' + (open ? "收起项目" : "展开项目") + '" aria-expanded="' + open + '">' + icon("i-chevron-right", "p-chev") + "</button>" +
-        "</div>" +
+        "</button>" +
         '<div class="project-children">' +
-          '<button class="project-child ' + (isActive && S.view === "workspace" && S.mode === "board" ? "active" : "") + '" data-section="board">' + icon("i-grid") + "<span>白板</span><span class=\"child-count\">" + cards + "</span></button>" +
-          '<div class="project-chat-row"><button class="project-child ' + (isActive && S.view === "workspace" && S.mode === "chat" ? "active" : "") + '" data-section="chat" aria-expanded="' + chatsOpen + '" aria-controls="project-threads-' + esc(p.id) + '">' + icon("i-message") + "<span>对话</span><span class=\"child-count\">" + chats + '</span></button>' +
-          '<button class="icon-btn tiny" data-action="toggle-chats" data-id="' + esc(p.id) + '" aria-label="' + (chatsOpen ? "收起对话列表" : "展开对话列表") + '" title="' + (chatsOpen ? "收起对话列表" : "展开对话列表") + '" aria-expanded="' + chatsOpen + '" aria-controls="project-threads-' + esc(p.id) + '">' + icon("i-chevron-right", "chat-chev") + '</button>' +
+          '<button class="project-child ' + (isActive && S.view === "workspace" && S.mode === "board" ? "active" : "") + '" data-section="board">' + icon("i-grid") + "<span>白板</span></button>" +
+          '<div class="project-chat-row"><button class="project-child ' + (isActive && S.view === "workspace" && S.mode === "chat" ? "active" : "") + '" data-section="chat" aria-expanded="' + chatsOpen + '" aria-controls="project-threads-' + esc(p.id) + '">' + icon("i-message") + "<span>对话</span></button>" +
           '<button class="icon-btn tiny" data-action="new-chat" data-id="' + esc(p.id) + '" title="新建对话" aria-label="新建对话">' + icon("i-plus") + "</button></div>" +
           '<div class="project-threads" id="project-threads-' + esc(p.id) + '"' + (chatsOpen ? "" : " hidden") + '>' + threadRows + "</div>" +
         "</div>" +
@@ -543,6 +566,7 @@ function renderSidebar() {
 
 function toggleProject(id) {
   openProjects[id] = !(openProjects[id] ?? (id === S.activeProjectId));
+  if (openProjects[id]) openChatLists[id] = true;
   renderSidebar();
 }
 
@@ -610,6 +634,13 @@ function renderWorkspace(keepChat) {
 
 function renderAll({ keepChat = false } = {}) {
   pruneTasks();
+  for (const card of Store.project()?.board.cards || []) {
+    if (card.branchFrom && card.title?.startsWith('白板参考材料：')) {
+      card.title = (Store.card(card.branchFrom.cardId)?.title || '对话') + '分支';
+      syncChatEntry(card);
+      Store.scheduleSave();
+    }
+  }
   WhiteboardObjects.trackWorkspace();
   if (!WhiteboardObjects.finishEdit(false)) return;
   if (S.inputCardId && !composerCard()) setComposerTarget("new");
@@ -671,6 +702,7 @@ function saveReaction(projectId, cardId, messageId, reaction) {
   if (!Store.commitBoard(project => {
     const card = project.board.cards.find(c => c.id === cardId);
     const target = messageId ? card.messages.find(m => m.id === messageId) : card;
+    if (messageId && reaction) rememberBoardMessagePosition(Store.card(cardId), target);
     if (reaction) target.reaction = reaction; else delete target.reaction;
   }, projectId)) return;
   closePopover();
@@ -918,7 +950,8 @@ function updateBoardDraft(activate = false) {
   if (activate && card && isConversationCard(card) && S.mode !== "chat" && S.draft.trim()) {
     const current = p.board.finalTurn;
     if (current?.cardId !== card.id || current.messageId || current.text !== S.draft) {
-      p.board.finalTurn = {cardId:card.id, text:S.draft};
+      p.board.finalTurn = {cardId:card.id, text:S.draft,
+        anchorMessageId:current?.cardId === card.id && !current.messageId ? current.anchorMessageId : boardContinuationAnchor(card)};
       updateFoldedBranches();
       paintSelection();
       Store.scheduleSave();
@@ -931,8 +964,33 @@ function setBoardFinalReply(p, card, reply) {
   if (!reply || card.type === "work") return;
   const previous = p.board.finalTurn;
   p.board.finalTurn = {cardId:card.id, messageId:reply.id,
+    anchorMessageId:previous?.cardId === card.id && !previous.messageId ? previous.anchorMessageId : boardContinuationAnchor(card),
     boardX:previous?.cardId === card.id ? previous.boardX || 0 : 0,
     boardY:previous?.cardId === card.id ? previous.boardY || 0 : 0};
+}
+
+function boardContinuationAnchor(card) {
+  const sources = new Set(boardBranches(card).map(branch => branch.branchFrom.messageId));
+  const saved = (card.messages || []).filter(message => message.reaction || sources.has(message.id));
+  const selected = S.selectedMessageRefs?.find(ref => ref.cardId === card.id && saved.some(message => message.id === ref.messageId));
+  return selected?.messageId || saved.at(-1)?.id || null;
+}
+
+function positionBoardFinalTurn(p) {
+  const final = p.board.finalTurn;
+  const thread = final && boardThreadEl(final.cardId);
+  const node = thread?.querySelector('.board-final');
+  if (!node || !node.getClientRects().length) return;
+  const source = final.anchorMessageId ? boardMessageEl(final.cardId, final.anchorMessageId) :
+    [...thread.querySelectorAll('.board-saved > .board-message')].at(-1);
+  node.style.translate = '0px 0px';
+  if (!source || source.closest('.board-final')) return;
+  const scale = p.board.view?.scale || 1;
+  const anchor = source.getBoundingClientRect();
+  const target = node.getBoundingClientRect();
+  const dx = (anchor.left + anchor.width / 2 - target.left - target.width / 2) / scale;
+  const dy = (anchor.bottom - target.top) / scale + 50;
+  node.style.translate = dx + 'px ' + dy + 'px';
 }
 
 const INPUT_MODE_LABELS = { continue: "继续当前对话", new: "NewCHAT", branch: "新分支" };
@@ -947,7 +1005,7 @@ function boardMessageHTML(message) {
     '" data-message-id="' + esc(message.id) + '"' + (message.pending ? ' data-board-stream' : '') +
     ' style="translate:' + (Number(message.boardX) || 0) + 'px ' + (Number(message.boardY) || 0) + 'px">' +
     reactionControl(message) +
-    (user ? '' : '<div class="board-model"><span class="board-model-icon">' + icon("i-bot") + '</span><span class="board-message-model">' +
+    (user ? '' : '<div class="board-model"><span class="board-model-icon">' + modelLogo(message.model) + '</span><span class="board-message-model">' +
       esc(message.demo ? "演示回复" : model.name || model.short) + '</span></div>' +
       '<h3 class="board-message-title">' + esc(message.summary || (message.pending ? "正在回复…" : message.error ? "回复未完成" : message.summaryStatus === "pending" ? "正在生成总结…" : message.summaryStatus === "failed" ? "总结暂不可用" : "对话回复")) + '</h3>') +
     (!user && message.pending ? '<span class="board-reason"' + (thinking ? '' : ' hidden') + '>思考中</span>' : '') +
@@ -1006,7 +1064,7 @@ function boardThreadContents(card, folded) {
     content = boardMessageHTML({...reply, boardX:reply.boardX ?? final.boardX, boardY:reply.boardY ?? final.boardY});
   } else {
     const prompt = reply && card.messages.find(m => m.id === reply.replyTo);
-    content = '<aside class="board-draft' + (reply?.pending ? ' thinking' : '') + '" style="translate:' + (final.boardX || 0) + 'px ' + (final.boardY || 0) + 'px"><p>' +
+    content = '<aside tabindex="0" data-message-id="' + esc(final.messageId || 'draft:' + card.id) + '" class="board-draft' + (reply?.pending ? ' thinking' : '') + '" style="translate:' + (final.boardX || 0) + 'px ' + (final.boardY || 0) + 'px"><p>' +
       esc(prompt?.text || final.text || '附件提问') + '</p>' + (reply?.pending ? '<span class="board-thinking" aria-label="思考中"></span>' : '') + '</aside>';
   }
   return html + '<div class="board-final" data-final-card="' + esc(card.id) + '">' + content + '</div>';
@@ -1029,50 +1087,49 @@ function boardMessageEl(cardId, messageId) {
 }
 
 function placeBoardBranches(p) {
-  const stack = p.board.cards.filter(c => !c.branchFrom || !Store.card(c.branchFrom.cardId)).map(c => ({ card: c, visible: true }));
-  const visited = new Set();
-  while (stack.length) {
-    const { card, visible } = stack.shift();
-    if (visited.has(card.id)) continue;
-    visited.add(card.id);
-    const root = getCardEl(card.id);
-    const thread = boardThreadEl(card.id);
-    if (root) root.hidden = !visible;
-    if (thread) thread.hidden = !visible;
-    if (visible) positionBoardThread(card);
-    let nextY = -Infinity;
-    let branchIndexOffset = 24;
-    for (const branch of boardBranches(card)) {
-      const show = visible && !branchIsFolded(branch, card);
-      if (show && !branch.branchManual) {
-        const source = boardMessageEl(card.id, branch.branchFrom.messageId);
-        branch.x = card.x + (root?.offsetWidth || card.w || 250) + 64;
-        const message = card.messages?.find(m => m.id === branch.branchFrom.messageId);
-        branch.y = Math.max(nextY, source ? (source.getBoundingClientRect().top - $("#board-world").getBoundingClientRect().top) / (p.board.view?.scale || 1) : card.y + 36);
-        const el = getCardEl(branch.id);
-        const list = boardThreadEl(branch.id);
-        if (el) {
-          el.hidden = false;
-          el.style.left = branch.x + "px";
-          el.style.top = branch.y + "px";
-        }
-        if (list) list.hidden = false;
-        nextY = branch.y + (el?.offsetHeight || 100) + (list?.offsetHeight || 0) + 48;
-      }
-      if (show) branchIndexOffset = Math.max(branchIndexOffset, branch.x - card.x - (card.w || 250) + (branch.w || 250) + 24);
-      stack.push({ card: branch, visible: show });
-    }
-    const index = thread?.querySelector(".branch-index");
-    if (index) {
-      index.style.left = "calc(100% + " + branchIndexOffset + "px)";
-      index.style.top = (thread.querySelector('[data-action="toggle-history"]')?.offsetTop || 0) + "px";
-    }
+  for (const card of p.board.cards) {
+    const root = getCardEl(card.id), thread = boardThreadEl(card.id);
+    if (root) root.hidden = false;
+    if (thread) thread.hidden = false;
+    positionBoardThread(card);
   }
+  // Saved replies retain world bases; linked dragging applies one shared offset.
+  const world = $('#board-world').getBoundingClientRect();
+  const scale = p.board.view?.scale || 1;
+  const saved = [...document.querySelectorAll('#cards-layer .board-saved')].map(wrapper => {
+    const thread = wrapper.closest('[data-thread-id]');
+    const card = Store.card(thread.dataset.threadId);
+    const node = wrapper.querySelector('.board-message');
+    const message = card?.messages?.find(m => m.id === node?.dataset.messageId);
+    if (!message) return null;
+    if (!message.boardPosition) {
+      const rect = node.getBoundingClientRect();
+      message.boardPosition = {x:(rect.left-world.left)/scale-(Number(message.boardX)||0),
+        y:(rect.top-world.top)/scale-(Number(message.boardY)||0)};
+    }
+    return {wrapper,thread,message};
+  }).filter(Boolean);
+  for (const {wrapper,thread,message} of saved) {
+    Object.assign(wrapper.style,{position:'absolute',left:(message.boardPosition.x-thread.offsetLeft)+'px',
+      top:(message.boardPosition.y-thread.offsetTop)+'px'});
+  }
+  positionBoardFinalTurn(p);
+}
 
+function rememberBoardMessagePosition(card, message) {
+  if (!card) return;
+  if (message.boardPosition) return;
+  const node = boardMessageEl(card.id,message.id);
+  if (!node || !node.getClientRects().length) return;
+  const rect = node.getBoundingClientRect(), world = $('#board-world').getBoundingClientRect();
+  const scale = Store.project().board.view?.scale || 1;
+  message.boardPosition = {x:(rect.left-world.left)/scale-(Number(message.boardX)||0),
+    y:(rect.top-world.top)/scale-(Number(message.boardY)||0)};
 }
 
 function updateFoldedBranches() {
   if (S.mode === "chat") return;
+  if (deferBoardPaintDuringDrag()) return;
   for (const thread of $$("#cards-layer [data-thread-id]")) {
     const card = Store.card(thread.dataset.threadId);
     if (!card) continue;
@@ -1087,6 +1144,7 @@ function updateFoldedBranches() {
 }
 
 function renderBoard() {
+  if (deferBoardPaintDuringDrag()) return;
   WhiteboardObjects.trackWorkspace();
   if (!WhiteboardObjects.finishEdit(false)) return;
   const p = Store.project();
@@ -1101,13 +1159,14 @@ function renderBoard() {
     return root + '<section class="board-thread" data-thread-id="' + esc(c.id) +
       '" style="width:217px">' + boardThreadContents(c, folded) + "</section>";
   }).join("");
+  // Measure replies and Final Turn only after the current view scale is applied.
+  ensureBoardView(true);
+  applyBoardTransform();
   placeBoardBranches(p);
   updateBoardDraft();
   $("#board-count").textContent = cards.length + " 张卡片";
 
   // 画布视图
-  ensureBoardView(true);
-  applyBoardTransform();
   requestAnimationFrame(() => { updateLinks(); updateMinimap(); });
   paintSelection();
 }
@@ -1175,6 +1234,23 @@ function updateLinks() {
     const r = el.getBoundingClientRect();
     return { x: (r.left - origin.left) / scale, y: (r.top - origin.top) / scale, w: r.width / scale, h: r.height / scale };
   };
+  const highlightedTurns = new Set();
+  const highlightedBranches = new Set();
+  const highlightedSources = new Set();
+  const markPath = (cardId, messageId, visited = new Set()) => {
+    if (visited.has(cardId)) return;
+    visited.add(cardId);
+    const card = Store.card(cardId);
+    if (!card) return;
+    const nodes = [...(boardThreadEl(cardId)?.querySelectorAll('.board-saved > .board-message,.board-final > .board-message,.board-final > .board-draft') || [])];
+    const end = messageId ? nodes.findIndex(node => node.dataset.messageId === messageId) : nodes.length - 1;
+    for (const node of nodes.slice(0, end + 1)) highlightedTurns.add(node);
+    if (card.branchFrom) {
+      highlightedBranches.add(card.id);
+      markPath(card.branchFrom.cardId, card.branchFrom.messageId, visited);
+    }
+  };
+  for (const item of linkedBoardSelection()) markPath(item.cardId, item.messageId);
   let html = "";
   (p.board.links || []).forEach((l) => {
     const a = Store.card(l.from);
@@ -1188,15 +1264,18 @@ function updateLinks() {
     const message = b.branchFrom?.cardId === a.id && boardMessageEl(a.id, b.branchFrom.messageId);
     const source = message ? bounds(message) : aEl ? bounds(aEl) : { x: a.x, y: a.y, w: a.w || 250, h: ah };
     const target = bEl ? bounds(bEl) : { x: b.x, y: b.y, h: bh };
-    const x1 = source.x + source.w;
+    const rightward = target.x >= source.x + source.w / 2;
+    const x1 = rightward ? source.x + source.w : source.x;
     const y1 = source.y + source.h / 2;
-    const x2 = target.x;
+    const x2 = rightward ? target.x : target.x + target.w;
     const y2 = target.y + target.h / 2;
     const dx = Math.max(40, Math.abs(x2 - x1) / 2);
-    const path = "M" + x1 + " " + y1 + " C" + (x1 + dx) + " " + y1 + ", " + (x2 - dx) + " " + y2 + ", " + x2 + " " + y2;
-    const selectedBranch = message && (message.classList.contains("selected") || bEl?.classList.contains("selected"));
-    html += '<path class="link-path' + (selectedBranch ? " thread-branch-selected" : "") + '" d="' + path +
-      '" marker-end="url(#arrow-head)"></path>';
+    const direction = rightward ? 1 : -1;
+    const path = "M" + x1 + " " + y1 + " C" + (x1 + direction * dx) + " " + y1 + ", " + (x2 - direction * dx) + " " + y2 + ", " + x2 + " " + y2;
+    const selectedBranch = highlightedBranches.has(b.id) || (!b.branchFrom && (S.selectedCardIds.includes(a.id) || S.selectedCardIds.includes(b.id)));
+    if (message && selectedBranch) highlightedSources.add(message);
+    html += '<path class="link-path' + (selectedBranch ? " selected" : "") + '" d="' + path +
+      '" data-branch-link="' + esc(b.id) + '"></path>';
   });
   for (const list of $$("#cards-layer .board-thread:not([hidden])")) {
     const root = getCardEl(list.dataset.threadId);
@@ -1212,21 +1291,24 @@ function updateLinks() {
         mid + ' ' + y2 + ',' + x2 + ' ' + y2 + '"></path>';
     }
     let from = bounds(root);
-    let first = true;
-    for (const child of list.querySelectorAll(".board-saved > .board-message,.board-final > .board-message,.board-final > .board-draft")) {
-      const to = bounds(child);
-      if (!(first && child.matches(".thread-fold"))) {
-        const selected = child.classList.contains("selected");
-        const x1 = from.x + from.w / 2, x2 = to.x + to.w / 2, y1 = from.y + from.h, y2 = to.y;
-        const mid = (y1 + y2) / 2;
-        html += '<path class="link-path' + (selected ? " thread-selected" : "") + '" data-turn-link d="M' + x1 + ' ' + y1 +
-          ' C' + x1 + ' ' + mid + ',' + x2 + ' ' + mid + ',' + x2 + ' ' + y2 + '"></path>';
+    for (const child of list.querySelectorAll('.board-saved > .board-message,.board-final > .board-message,.board-final > .board-draft')) {
+      if (child.closest('.board-final') && p.board.finalTurn?.anchorMessageId) {
+        const anchor = boardMessageEl(list.dataset.threadId, p.board.finalTurn.anchorMessageId);
+        if (anchor && anchor !== child) from = bounds(anchor);
       }
+      const to = bounds(child);
+      const x1 = from.x + from.w / 2, x2 = to.x + to.w / 2;
+      const y1 = from.y + from.h, y2 = to.y;
+      const mid = (y1 + y2) / 2;
+      const path = Math.abs(x1 - x2) < 0.5 ? 'M' + x1 + ' ' + y1 + ' L' + x2 + ' ' + y2 :
+        'M' + x1 + ' ' + y1 + ' C' + x1 + ' ' + mid + ',' + x2 + ' ' + mid + ',' + x2 + ' ' + y2;
+      html += '<path class="link-path' + (highlightedTurns.has(child) ? ' selected' : '') +
+        '" data-turn-link d="' + path + '"></path>';
       from = to;
-      first = false;
     }
   }
   group.innerHTML = html;
+  $$("#cards-layer .board-message").forEach(el => el.classList.toggle("branch-path-source", highlightedSources.has(el)));
 }
 
 function updateMinimap() {
@@ -1283,7 +1365,7 @@ function allBoardSelectionItems() {
   for (const c of Store.project()?.board.cards || []) {
     const el = getCardEl(c.id);
     if (visibleBoardElement(el)) items.push({kind:"card",cardId:c.id,el});
-    for (const node of boardThreadEl(c.id)?.querySelectorAll(".board-message[data-message-id]") || []) {
+    for (const node of boardThreadEl(c.id)?.querySelectorAll(".board-message[data-message-id],.board-draft[data-message-id]") || []) {
       if (visibleBoardElement(node)) items.push({kind:"message",cardId:c.id,messageId:node.dataset.messageId,el:node});
     }
   }
@@ -1291,30 +1373,64 @@ function allBoardSelectionItems() {
 }
 function setBoardSelection(ids, refs, focus = null) {
   S.selectedCardIds = [...new Set(ids)].filter(id => Store.card(id));
-  const covered = new Set(chatGroupIds(S.selectedCardIds));
+  const covered = new Set(S.selectedCardIds);
   const seen = new Set();
   S.selectedMessageRefs = refs.filter(ref => {
     const key = ref.cardId + ":" + ref.messageId;
-    if (covered.has(ref.cardId) || seen.has(key) || !Store.card(ref.cardId)?.messages?.some(m=>m.id===ref.messageId)) return false;
+    if (covered.has(ref.cardId) || seen.has(key) || !(Store.card(ref.cardId)?.messages?.some(m=>m.id===ref.messageId) || (Store.project().board.finalTurn?.cardId === ref.cardId && ref.messageId === "draft:" + ref.cardId))) return false;
     seen.add(key); return true;
   }).map(ref=>({cardId:ref.cardId,messageId:ref.messageId}));
   S.selectedMessageId = focus || (S.selectedMessageRefs.length === 1 ? S.selectedMessageRefs[0].messageId : null);
 }
 function boardSelectionItems() {
+  if (boardDragSession) return boardDragSession.selection;
   const all = allBoardSelectionItems();
   const available = new Set(all.filter(i=>i.kind==="message").map(i=>i.cardId+":"+i.messageId));
   const before=S.selectedMessageRefs || [],refs=before.filter(ref=>available.has(ref.cardId+":"+ref.messageId));
   const focus=before.some(ref=>ref.messageId===S.selectedMessageId)&&!refs.some(ref=>ref.messageId===S.selectedMessageId)?null:S.selectedMessageId;
   setBoardSelection(S.selectedCardIds, refs, focus);
-  const keys = new Set(S.selectedMessageRefs.map(ref=>ref.cardId+":"+ref.messageId));
-  return all.filter(item=>item.kind==="card" ? S.selectedCardIds.includes(item.cardId) : keys.has(item.cardId+":"+item.messageId));
+  return linkedBoardSelection(all);
+}
+// Keep explicit selection as the user's intent; expand the same graph for paint and drag.
+function linkedBoardSelection(all = null) {
+  if (!all && boardDragSession) return boardDragSession.selection;
+  all ||= allBoardSelectionItems();
+  const cards = new Set(S.selectedCardIds);
+  const key = (cardId,messageId) => cardId+":"+messageId;
+  const messages = new Set((S.selectedMessageRefs || []).map(ref=>key(ref.cardId,ref.messageId)));
+  const p = Store.project();
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const card of p.board.cards) {
+      if (card.branchFrom && messages.has(key(card.branchFrom.cardId,card.branchFrom.messageId)) && !cards.has(card.id)) {
+        cards.add(card.id); changed = true;
+      }
+      let downstream = cards.has(card.id);
+      for (const message of card.messages || []) {
+        const id = key(card.id,message.id);
+        if (messages.has(id)) downstream = true;
+        if (downstream && !messages.has(id)) { messages.add(id); changed = true; }
+      }
+      const final = p.board.finalTurn;
+      if (final?.cardId === card.id && (cards.has(card.id) || (final.anchorMessageId ? messages.has(key(card.id,final.anchorMessageId)) : downstream))) {
+        for (const item of all.filter(i=>i.cardId===card.id && i.el.closest('.board-final'))) {
+          const id = key(card.id,item.messageId);
+          if (!messages.has(id)) { messages.add(id); changed = true; }
+        }
+      }
+    }
+  }
+  return all.filter(item=>item.kind==='card' ? cards.has(item.cardId) : messages.has(key(item.cardId,item.messageId)));
 }
 function boardContextCards() {
   const cards = Store.selectedCards().slice();
-  const covered = new Set(chatGroupIds(S.selectedCardIds));
+  const covered = new Set(S.selectedCardIds);
   for (const ref of S.selectedMessageRefs || []) {
     if (covered.has(ref.cardId)) continue;
-    const c=Store.card(ref.cardId),message=c?.messages?.find(m=>m.id===ref.messageId);
+    const c=Store.card(ref.cardId);
+    const final=Store.project().board.finalTurn;
+    const message=c?.messages?.find(m=>m.id===ref.messageId) || (final?.cardId === ref.cardId && ref.messageId === "draft:" + ref.cardId ? {role:"user",text:final.text} : null);
     if (message) cards.push({...c,title:message.text?.slice(0,40)||"选中消息",desc:message.text||"",messages:[message]});
   }
   return cards;
@@ -1346,13 +1462,17 @@ function positionToolbarMenus(bar,bounds) {
     Object.assign(menu.style,{position:'fixed',left:x+'px',top:y+'px',bottom:'auto',right:'auto',margin:'0'});
   }
 }
+function closeFloatingToolbarMenus(bar) {
+  bar.querySelectorAll('.wb-toolbar-menu').forEach(menu=>{if(menu.matches(':popover-open'))menu.hidePopover();menu.hidden=true;});
+  bar.querySelectorAll('[aria-expanded="true"]').forEach(button=>button.setAttribute('aria-expanded','false'));
+}
 function positionSelectionToolbar() {
+  if (boardDragSession?.dragging) return;
   const bars = [$("#object-toolbar"), $("#selection-bar")].filter(Boolean);
   const bar = bars.find(el=>el.id==="object-toolbar" ? !el.hidden : el.classList.contains("show"));
   const hide = el => {
     el.dataset.offscreen="true";
-    el.querySelectorAll(".wb-toolbar-menu").forEach(menu=>{if(menu.matches(':popover-open'))menu.hidePopover();menu.hidden=true;});
-    el.querySelectorAll('[aria-expanded="true"]').forEach(button=>button.setAttribute("aria-expanded","false"));
+    closeFloatingToolbarMenus(el);
   };
   if (!bar || S.view!=="workspace" || S.mode==="chat" || S.tool!=="select") {bars.forEach(hide);return;}
   bars.filter(el=>el!==bar).forEach(hide);
@@ -1360,15 +1480,12 @@ function positionSelectionToolbar() {
   const area=canvas.getBoundingClientRect(), host=pane.getBoundingClientRect();
   const bounds={left:Math.max(area.left,host.left)+8,right:Math.min(area.right,host.right)-8,
     top:Math.max(area.top,host.top)+8,bottom:Math.min(area.bottom,host.bottom)-8};
-  for(const header of [$("#topbar"),pane.querySelector(".split-board-header")]) {
-    if(visibleBoardElement(header)) bounds.top=Math.max(bounds.top,header.getBoundingClientRect().bottom+8);
-  }
   const intersects=(a,b)=>a.left<b.right&&a.right>b.left&&a.top<b.bottom&&a.bottom>b.top;
   const items=boardSelectionItems();
   const rects=items.map(item=>item.el.getBoundingClientRect()).filter(b=>intersects(b,bounds));
   if(!rects.length || bounds.right<=bounds.left || bounds.bottom<=bounds.top) {hide(bar);return;}
-  const anchor={left:Math.min(...rects.map(b=>Math.max(bounds.left,b.left))),right:Math.max(...rects.map(b=>Math.min(bounds.right,b.right))),
-    top:Math.min(...rects.map(b=>Math.max(bounds.top,b.top))),bottom:Math.max(...rects.map(b=>Math.min(bounds.bottom,b.bottom)))};
+  const anchor={left:Math.min(...rects.map(b=>b.left)),right:Math.max(...rects.map(b=>b.right)),
+    top:Math.min(...rects.map(b=>b.top)),bottom:Math.max(...rects.map(b=>b.bottom))};
   bar.dataset.offscreen="false";
   const controls=pane.querySelector('.board-controls');
   if(bar.dataset.inline==='true' && bar.parentElement===controls && area.height<280){
@@ -1380,35 +1497,13 @@ function positionSelectionToolbar() {
   const width=bar.offsetWidth,height=bar.offsetHeight;
   const clamp=(v,min,max)=>Math.max(min,Math.min(Math.max(min,max),v));
   const x=clamp((anchor.left+anchor.right-width)/2,bounds.left,bounds.right-width);
-  const clearance=items.length===1 && Store.card(items[0].cardId)?.type==='note' ? 44 : 12;
+  const clearance=16;
   const above=anchor.top-clearance-height, below=anchor.bottom+clearance;
   let y=above>=bounds.top ? above : below+height<=bounds.bottom ? below :
     anchor.top-bounds.top>bounds.bottom-anchor.bottom ? bounds.top : bounds.bottom-height;
   y=clamp(y,bounds.top,bounds.bottom-height);
-  const obstacles=[...document.querySelectorAll("#board-pane .board-toolbar,#board-zoom,#board-minimap,#board-pane .board-status,#dock-wrap,.board-draft,.thread-toggle,#cards-layer .card,#cards-layer .board-message")]
-    .filter(visibleBoardElement).map(el=>el.getBoundingClientRect()).filter(b=>intersects(b,bounds));
-  const candidates=[{x,y}];
-  for(const o of obstacles)candidates.push({x:o.right+8,y},{x:o.left-width-8,y});
-  candidates.push({x,y:clamp(y===above?below:above,bounds.top,bounds.bottom-height)});
-  for(const o of obstacles){
-    candidates.push({x,y:o.top-height-8},{x,y:o.bottom+8},{x:o.left-width-8,y},{x:o.right+8,y});
-  }
-  const fits=point=>point.x>=bounds.left&&point.x+width<=bounds.right+.5&&point.y>=bounds.top&&point.y+height<=bounds.bottom+.5;
-  const clear=point=>!obstacles.some(o=>intersects({left:point.x,right:point.x+width,top:point.y,bottom:point.y+height},o));
-  let chosen=candidates.find(point=>fits(point)&&clear(point));
-  if(!chosen){
-    // Narrow panes may require moving across both axes to avoid the dock and tools.
-    const xs=[x,bounds.left,bounds.right-width],ys=[y,bounds.top,bounds.bottom-height,...candidates.map(p=>p.y)];
-    chosen=ys.flatMap(y=>xs.map(x=>({x,y}))).find(point=>fits(point)&&clear(point));
-  }
-  if(!chosen && area.height<280 && controls){
-    controls.prepend(bar);bar.dataset.inline='true';
-    Object.assign(bar.style,{position:'static',maxWidth:'none',left:'auto',top:'auto',transform:'none'});
-    positionToolbarMenus(bar,bounds);return;
-  }
-  if(!chosen)chosen={x,y};
-  bar.style.left=(chosen.x-host.left)+"px";bar.style.top=(chosen.y-host.top)+"px";
-  bar.dataset.menuSide=chosen.y+height+110>bounds.bottom ? "above" : "below";
+  bar.style.left=(x-host.left)+"px";bar.style.top=(y-host.top)+"px";
+  bar.dataset.menuSide=y+height+110>bounds.bottom ? "above" : "below";
   positionToolbarMenus(bar,bounds);
   if(selectionToolbarResizeObserver){
     const observed=[bar,...items.map(item=>item.el)];
@@ -1424,12 +1519,12 @@ function updateCardSelection() {
   updateBoardDraft();
 }
 function paintSelection() {
-  boardSelectionItems();
+  const selected = new Set(boardSelectionItems().map(item=>item.el));
   $$("#cards-layer .card").forEach((el) => {
-    el.classList.toggle("selected", S.selectedCardIds.includes(el.dataset.cardId));
+    el.classList.toggle("selected", selected.has(el));
   });
-  $$("#cards-layer .board-message[data-message-id]").forEach(el => {
-    el.classList.toggle("selected", S.selectedMessageRefs.some(ref=>ref.cardId===el.closest("[data-thread-id]").dataset.threadId && ref.messageId===el.dataset.messageId));
+  $$("#cards-layer .board-message[data-message-id],#cards-layer .board-draft[data-message-id]").forEach(el => {
+    el.classList.toggle("selected", selected.has(el));
   });
   const final = Store.project()?.board.finalTurn;
   const target = selectedBoardComposer();
@@ -1446,7 +1541,7 @@ function renderSelectionBar() {
   WhiteboardObjects.renderToolbar();
   const bar = $("#selection-bar");
   if (!bar) return;
-  const n = S.selectedCardIds.length + (S.selectedMessageRefs?.length || 0);
+  const n = boardSelectionItems().length;
   if (n === 1 && WhiteboardObjects.isObject(Store.card(S.selectedCardIds[0]))) {
     bar.classList.remove("show");
     bar.replaceChildren();
@@ -1495,7 +1590,7 @@ function renderDock(selection) {
 
   const attachHTML = S.attachments.length
     ? '<div class="attach-row">' + S.attachments.map((a, i) =>
-        '<span class="attach-chip">' + icon("i-file") + esc(a.name) +
+        '<span class="attach-chip' + (a.type === 'image' ? ' image-attachment' : '') + '">' + (attachmentImage(a) || icon("i-file") + esc(a.name)) +
         '<button data-action="remove-attach" data-idx="' + i + '" title="移除">' + icon("i-x") + "</button></span>"
       ).join("") + "</div>"
     : "";
@@ -1525,7 +1620,7 @@ function renderDock(selection) {
       '<span class="dock-project"' + (businessSelection().kind === "work" ? '' : ' hidden') + '>' + icon('i-folder') + '<span>' + esc(Store.project()?.name || '当前项目') + '</span></span>' +
       '<span class="spacer"></span>' +
       '<span class="project-picker-host" id="project-model-picker"></span>' +
-      '<span class="dock-kind" data-kind="' + esc(businessSelection().kind) + '">' + icon(businessSelection().kind === 'work' ? 'i-bolt' : 'i-message') + '<span>' + (businessSelection().kind === 'work' ? 'WORK' : 'CHAT') + '</span></span>' +
+      '<button type="button" class="dock-kind" data-action="switch-business-kind" data-kind="' + esc(businessSelection().kind) + '" aria-label="' + (businessSelection().kind === 'work' ? '当前 Work，切换到 Chat' : '当前 Chat，切换到 Work') + '" title="' + (businessSelection().kind === 'work' ? '切换到 Chat' : '切换到 Work') + '">' + icon(businessSelection().kind === 'work' ? 'i-bolt' : 'i-message') + '<span>' + (businessSelection().kind === 'work' ? 'WORK' : 'CHAT') + '</span></button>' +
       '<button class="send-btn ' + (S.generating ? "generating" : "") + '" data-action="send" title="' +
         (S.generating ? "停止生成" : "发送 (Enter)") + '"' +
         (composerCanSend() ? "" : " disabled") + ">" +
@@ -1574,9 +1669,33 @@ function updateSendAvailability() {
   }
 }
 
+function modelLogo(modelId) {
+  const provider = /deepseek/i.test(modelId || '') ? 'deepseek' : 'openai';
+  return '<img class="model-logo" src="./assets/models/' + provider + '.svg" alt="' + (provider === 'openai' ? 'OpenAI' : 'DeepSeek') + '" />';
+}
+
+function cleanBranchText(text) {
+  const marker = '用户本轮请求：';
+  return text?.startsWith('白板参考材料：') && text.includes(marker) ? text.slice(text.lastIndexOf(marker) + marker.length).trim() : text || '';
+}
+
+function branchDisplayMessages(card, visited = new Set()) {
+  if (!card || visited.has(card.id)) return [];
+  visited.add(card.id);
+  const parent = card.branchFrom && Store.card(card.branchFrom.cardId);
+  const messages = parent ? branchDisplayMessages(parent, visited) : [];
+  const index = messages.findIndex(m => m.id === card.branchFrom?.messageId);
+  return (index >= 0 ? messages.slice(0, index + 1) : []).concat(card.messages || []);
+}
+
+function attachmentImage(file) {
+  return file.type === 'image' && /^data:image\/(png|jpeg|webp|gif);base64,[A-Za-z0-9+/=]+$/.test(file.dataUrl || '')
+    ? '<img class="attachment-image" src="' + file.dataUrl + '" alt="' + esc(file.name) + '" />' : '';
+}
+
 function messageFilesHTML(message) {
   return message.attachments?.length
-    ? '<div class="message-files">' + message.attachments.map(file => '<span>' + icon("i-file") + esc(file.name) + "</span>").join("") + "</div>"
+    ? '<div class="message-files">' + message.attachments.map(file => '<span>' + (attachmentImage(file) || icon("i-file") + esc(file.name)) + "</span>").join("") + "</div>"
     : "";
 }
 
@@ -1652,15 +1771,9 @@ function renderChat() {
   }
 
   const model = Store.model(card.model || S.modelId);
-  const msgs = card.messages || [];
+  const msgs = branchDisplayMessages(card);
   scroll.innerHTML =
     '<div class="chat-thread">' +
-      '<div class="chat-context-bar">' +
-        '<button class="cc-back" data-action="to-board">' + icon("i-arrow") + "返回白板</button>" +
-        '<span class="cc-title">' + esc(card.title) + "</span>" +
-        '<span class="msg-model">' + esc(model.short) + "</span>" +
-        '<span class="text-meta" style="margin-left:auto;color:var(--ink-4)">' + msgs.length + " 条消息</span>" +
-      "</div>" +
       (card.aiBinding || card.type === "work" ? ProjectAI.controlsHTML(card,icon) : "") +
       msgs.map(m => messageHTML(m)).join("") +
     "</div>";
@@ -1670,7 +1783,7 @@ function renderChat() {
 
 function messageHTML(m) {
   if (m.role === "user") {
-    return '<div class="msg user" data-message-id="' + esc(m.id || "") + '"><div class="msg-body">' + esc(m.text) + messageFilesHTML(m) + "</div></div>";
+    return '<div class="msg user" data-message-id="' + esc(m.id || "") + '"><div class="msg-body">' + esc(cleanBranchText(m.text)) + messageFilesHTML(m) + "</div></div>";
   }
   const model = m.projectAI && !m.model ? {name:"ChatGPT",short:"ChatGPT"} : Store.model(m.model || S.modelId);
   const streaming = m.pending;
@@ -1691,7 +1804,7 @@ function messageHTML(m) {
     ' <button class="btn sm" data-action="retry-turn" data-id="' + esc(m.id) + '">重试</button></div>' : "";
   return (
     '<div class="msg ai" data-message-id="' + esc(m.id || "") + '"' + (streaming ? ' data-stream-reply' : '') + '>' +
-      '<span class="msg-avatar">' + icon("i-bot") + "</span>" +
+      '<span class="msg-avatar">' + modelLogo(m.model) + "</span>" +
       '<div class="msg-body">' +
         '<div class="msg-meta"><b>' + esc(m.demo ? "演示回复" : model.name || model.short) + '</b><span class="msg-model">' +
         '' + "</span><span>" + esc(m.time || "") + "</span></div>" +
@@ -2174,6 +2287,11 @@ function createBranchFrom(card, dir, messageId) {
     : (card.messages || []).findLast(isBranchReply);
   if (messageId && !source) return;
   Store.pushHistory();
+  if (source) rememberBoardMessagePosition(card,source);
+  const sourceNode = source && boardMessageEl(card.id,source.id);
+  const sourceRect = sourceNode?.getBoundingClientRect();
+  const worldRect = $('#board-world').getBoundingClientRect();
+  const scale = Store.project().board.view?.scale || 1;
   const order = (boardBranches(card).at(-1)?.branchOrder || 0) + 1;
   const nc = createChatCard({ from: card, dir, title: source ? branchName(order) : "分支：" + (card.title || "未命名") });
   if (!nc) return;
@@ -2181,6 +2299,11 @@ function createBranchFrom(card, dir, messageId) {
     card.chatThread = true;
     nc.branchFrom = { cardId: card.id, messageId: source.id };
     nc.branchOrder = order;
+    if (sourceRect) {
+      nc.x = Math.round((sourceRect.right-worldRect.left)/scale+64);
+      nc.y = Math.round((sourceRect.top-worldRect.top)/scale);
+    }
+    nc.title = (card.title || "对话") + "分支";
     if (Store.project().board.finalTurn?.messageId === source.id) Store.project().board.finalTurn = null;
   }
   nc.desc = "从「" + card.title + "」长出的新分支，可以换一个模型继续验证。";
@@ -2334,6 +2457,7 @@ function openBoardCard(cardId, messageId = null) {
   if (!card) return;
   if (card.type === "work") {
     setCardSelection([cardId]);S.selectedMessageId=null;S.activeChatCardId=cardId;selectComposerCard(card);setMode("split");
+    correctBoardView();
     businessAI.sync(card,Store.project()).catch(error=>toast(error.message,"i-x"));
     requestAnimationFrame(()=>{const scroll=$("#chat-scroll");scroll.scrollTop=scroll.scrollHeight;});return;
   }
@@ -2360,7 +2484,7 @@ function openBoardCard(cardId, messageId = null) {
   S.activeChatCardId = cardId;
   selectComposerCard(card);
   setMode("split", ending?.id);
-  if (!workspaceMotion) correctBoardView();
+  correctBoardView();
 }
 
 let boardFocusAnimation;
@@ -2370,8 +2494,11 @@ function correctBoardView(animate = true, preview = null) {
   const view = Store.project()?.board.view;
   const el = card && (boardMessageEl(card.id, S.selectedMessageId) || getCardEl(card.id));
   if (!view || !el || !el.getClientRects().length) return;
+  // A draft in another conversation must never redirect this selection's view.
+  if (preview?.closest('[data-thread-id]')?.dataset.threadId !== card.id) preview = null;
   if (workspaceMotion?.animations.length) {
     workspaceMotion.correctDraft = true;
+    workspaceMotion.focusPreview = preview ? {cardId:card.id,messageId:preview.dataset.messageId} : null;
     return;
   }
   const area = $("#board-canvas").getBoundingClientRect();
@@ -2380,30 +2507,27 @@ function correctBoardView(animate = true, preview = null) {
   const world = $("#board-world");
   const from = getComputedStyle(world).transform;
   const visual = new DOMMatrixReadOnly(from);
-  const shift = (lo, hi, draftLo, draftHi, min, max, ratio, offset) => {
-    const size = max - min;
-    const red = Math.min(64 * ratio, size / 4);
-    const green = Math.min(108 * ratio, size / 3);
-    let start = Math.min(lo, draftLo) + offset;
-    let end = Math.max(hi, draftHi) + offset;
-    if (start >= min + red && end <= max - red) return 0;
-    if (end - start > size - green * 2) {
-      start = draftLo + offset;
-      end = draftHi + offset;
-      if (end - start > size - green * 2) {
-        const margin = Math.min(green, Math.max(0, (size - (end - start)) / 2));
-        if (start < min || end > max) return min + margin - start;
-        return 0;
-      }
+  // The outer red boundary triggers correction; the inner green boundary
+  // stops it. Both use the visible canvas short side, independent of zoom.
+  const shortSide = Math.min(area.width,area.height);
+  const shift = (lo, hi, draftLo, draftHi, min, max, offset) => {
+    const size=max-min,red=shortSide*.14,green=shortSide*.23;
+    let start=Math.min(lo,draftLo)+offset,end=Math.max(hi,draftHi)+offset;
+    if (start>=min+red && end<=max-red) return 0;
+    // A long thread cannot fit as a whole; keep the actual focused turn safe.
+    if (end-start>size-2*green) { start=draftLo+offset; end=draftHi+offset; }
+    if (start>=min+red && end<=max-red) return 0;
+    if (end-start>size) {
+      if (start<=min && end>=max) return 0;
+      return start>min ? min-start : max-end;
     }
-    if (start < min + red) return min + green - start;
-    if (end > max - red) return max - green - end;
+    const margin=Math.min(green,Math.max(0,(size-(end-start))/2));
+    if (start<min+red) return min+margin-start;
+    if (end>max-red) return max-margin-end;
     return 0;
   };
-  const dx = shift(bounds.left, bounds.right, draft.left, draft.right, area.left, area.right,
-    window.innerWidth / 1440, view.x - visual.e);
-  const dy = shift(bounds.top, bounds.bottom, draft.top, draft.bottom, area.top, area.bottom,
-    window.innerHeight / 900, view.y - visual.f);
+  const dx=shift(bounds.left,bounds.right,draft.left,draft.right,area.left,area.right,view.x-visual.e);
+  const dy=shift(bounds.top,bounds.bottom,draft.top,draft.bottom,area.top,area.bottom,view.y-visual.f);
   if (!dx && !dy) return;
   boardFocusAnimation?.cancel();
   view.x += dx;
@@ -2454,7 +2578,7 @@ function sendMessage(override) {
   if (S.mode !== "board") S.activeChatCardId = target.id;
 
   if (selectedAI.provider === "chatgpt" || selectedAI.kind === "work") {
-    if (target.branchFrom && !target.aiBinding && !target.boardContext) target.boardContext=chatHistory(project,target,0).map(m=>m.role+": "+m.content).join("\n\n");
+    if (target.branchFrom && !target.aiBinding && !target.boardContext) target.boardContext=chatHistory(project,target,0).map(m=>m.role+": "+(Array.isArray(m.content)?m.content.filter(block=>block.type==="text").map(block=>block.text).join("\n"):m.content)).join("\n\n");
     sendBusinessTurn(target,project,text,attachments,selectedAI,useDraft);
   } else {
     S.modelId = selectedAI.modelId || S.modelId;
@@ -2501,7 +2625,7 @@ function startNextChat(card) {
 }
 
 function messageContent(message) {
-  return [message.text, ...(message.attachments || []).map(file => "附件「" + file.name + "」\n" + file.text)]
+  return [message.text, ...(message.attachments || []).filter(file => file.type !== "image").map(file => "附件「" + file.name + "」\n" + file.text)]
     .filter(Boolean).join("\n\n");
 }
 
@@ -2519,7 +2643,7 @@ function chatHistory(p, card, before) {
   }
   const history = sections.flat()
     .filter(m => !m.pending && !m.error && ["user", "ai", "assistant"].includes(m.role))
-    .map(m => ({ role: m.role === "user" ? "user" : "assistant", content: messageContent(m) }))
+    .map(m => ({ role: m.role === "user" ? "user" : "assistant", content: (m.attachments || []).some(a => a.type === "image") ? [{type:"text",text:messageContent(m) || "图片"},...(m.attachments || []).filter(a=>a.type === "image").map(a=>({type:"image_url",image_url:{url:a.dataUrl}}))] : messageContent(m) }))
     .filter(m => m.content);
   if (card.boardContext) history.unshift({role:"user", content:"用户选中的白板参考材料：\n" + card.boardContext});
   return history;
@@ -2579,7 +2703,7 @@ async function executeChat(job) {
   let frame = 0;
   try {
     const result = await Api.askAI({
-      prompt: messageContent(user), model, history, signal: controller.signal, requireService:true,
+      prompt: messageContent(user), images:(user.attachments || []).filter(a => a.type === "image").map(a => a.dataUrl), model, history, signal: controller.signal, requireService:true,
       onDelta: (fullText, reasoning) => {
         if (chatTurns.get(card) !== job || !liveChatJob(job)) return;
         ai.text = fullText;
@@ -2659,6 +2783,7 @@ function applyBoardHistory(action) {
   if (!Store[action]()) return false;
   pruneTasks();
   Store.save();
+  Store.saveDraft();
   renderAll();
   return true;
 }
@@ -2733,7 +2858,7 @@ function onCanvasPointerDown(e) {
     e.preventDefault();Store.pushHistory();createWorkCard({point:toWorld(e.clientX,e.clientY)});setTool("select");renderAll();focusDock();
     return;
   }
-  const messageEl = e.target.closest(".board-message");
+  const messageEl = e.target.closest(".board-message,.board-draft");
   if (messageEl) {
     e.preventDefault();
     focusBoardTarget(messageEl);
@@ -2790,62 +2915,108 @@ function focusBoardTarget(el) {
   el.focus({preventScroll:true});
 }
 function startCardDrag(e) {
+  boardDragSession?.finish();
   const p = Store.project();
-  const v = p.board.view || { x: 0, y: 0, scale: 1 };
+  const scale = p.board.view?.scale || 1;
   const startX = e.clientX, startY = e.clientY;
-  const items = chatGroupIds(S.selectedCardIds).map((id) => {
-    const c = Store.card(id);
-    return c ? { c: c, el: getCardEl(id), x: c.x, y: c.y } : null;
-  }).filter(Boolean);
-  const covered = new Set(items.map(it=>it.c.id));
-  const messages = (S.selectedMessageRefs || []).filter(ref=>!covered.has(ref.cardId)).map(ref=>{
-    const m=Store.card(ref.cardId)?.messages?.find(m=>m.id===ref.messageId);
-    return m ? {m,el:boardMessageEl(ref.cardId,ref.messageId),x:Number(m.boardX)||0,y:Number(m.boardY)||0} : null;
+  // Freeze the complete deduplicated group before moving. Never derive a child's
+  // next position from its parent's already-updated coordinates.
+  placeBoardBranches(p);
+  const selection = boardSelectionItems();
+  const items = selection.filter(it=>it.kind==='card').map(it=>{
+    const c=Store.card(it.cardId);
+    const thread=boardThreadEl(c.id);
+    return {c,el:it.el,x:c.x,y:c.y,thread,threadY:parseFloat(thread?.style.top)||0,
+      saved:[...(thread?.querySelectorAll('.board-saved') || [])].map(el=>({el,x:parseFloat(el.style.left)||0,y:parseFloat(el.style.top)||0}))};
+  });
+  const selectedElements = new Set(selection.map(it=>it.el));
+  const messages = selection.filter(it=>it.kind==='message').map(it=>{
+    const final = it.el.closest('.board-final');
+    if (final) {
+      const anchorId = p.board.finalTurn?.anchorMessageId;
+      const anchor = anchorId ? boardMessageEl(it.cardId,anchorId) : [...(boardThreadEl(it.cardId)?.querySelectorAll('.board-saved > .board-message') || [])].at(-1);
+      // Final Turn already follows this moving anchor; applying an offset too
+      // would move it twice. Without a reply anchor it follows its root thread.
+      if (selectedElements.has(anchor) || (!anchor && items.some(item=>item.c.id===it.cardId))) return null;
+    }
+    const m=it.el.matches('.board-draft') ? p.board.finalTurn : Store.card(it.cardId)?.messages?.find(m=>m.id===it.messageId);
+    return m ? {cardId:it.cardId,messageId:it.messageId,draft:it.el.matches('.board-draft'),el:it.el,x:Number(m.boardX)||0,y:Number(m.boardY)||0} : null;
   }).filter(Boolean);
   if (!items.length && !messages.length) return;
-  let moved = false;
-
-  const move = (ev) => {
-    if (!moved && Math.hypot(ev.clientX - startX, ev.clientY - startY) > 3) {
-      moved = true;
-      Store.pushHistory();
-      items.forEach((it) => { if (it.el) it.el.classList.add("dragging"); });
+  const capture = $('#board-canvas');
+  let moved = false, frame = 0, latestX = startX, latestY = startY;
+  const apply = () => {
+    frame = 0;
+    if (!moved || Store.project() !== p || S.view !== 'workspace') return;
+    const dx = (latestX - startX) / scale, dy = (latestY - startY) / scale;
+    for (const it of items) {
+      it.c.x = it.x + dx; it.c.y = it.y + dy;
+      if (it.c.branchFrom) it.c.branchManual = true;
+      if (it.el) { it.el.style.left=it.c.x+'px'; it.el.style.top=it.c.y+'px'; }
+      if (it.thread) {
+        it.thread.style.left=it.c.x+'px'; it.thread.style.top=(it.threadY+dy)+'px';
+      }
     }
-    if (!moved) return;
-    const dx = (ev.clientX - startX) / v.scale;
-    const dy = (ev.clientY - startY) / v.scale;
-    items.forEach((it) => {
-      const nx = Math.round(it.x + dx);
-      const ny = Math.round(it.y + dy);
-      it.c.x = nx;
-      it.c.y = ny;
-      if (it.c.branchFrom && S.selectedCardIds.includes(it.c.id)) it.c.branchManual = true;
-      if (it.el) { it.el.style.left = nx + "px"; it.el.style.top = ny + "px"; }
-      positionBoardThread(it.c);
-    });
-    messages.forEach(it=>{
-      it.m.boardX=Math.round(it.x+dx);it.m.boardY=Math.round(it.y+dy);
-      if(it.el)it.el.style.translate=it.m.boardX+"px "+it.m.boardY+"px";
-    });
-    placeBoardBranches(p);
-    updateLinks();
-    updateMinimap();
-  };
-  const up = (ev) => {
-    document.removeEventListener("pointermove", move);
-    document.removeEventListener("pointerup", up);
-    document.removeEventListener("pointercancel", up);
-    items.forEach((it) => { if (it.el) it.el.classList.remove("dragging"); });
-    if (moved) {
-      p.updated = "刚刚";
-      Store.scheduleSave();
-      updateLinks();
-      updateMinimap();
+    for (const it of messages) {
+      // History synchronization replaces message objects. Resolve the live
+      // object by ID rather than writing coordinates into an obsolete copy.
+      const m=it.draft ? p.board.finalTurn : Store.card(it.cardId)?.messages?.find(m=>m.id===it.messageId);
+      if (!m || it.draft && m.cardId!==it.cardId) continue;
+      m.boardX=it.x+dx; m.boardY=it.y+dy;
+      it.el.style.translate=m.boardX+'px '+m.boardY+'px';
     }
+    // Saved replies use absolute world bases. Rebase their wrappers after moving
+    // their thread, without reading layout or changing their own offsets again.
+    for (const it of items) {
+      for (const saved of it.saved) {
+        saved.el.style.left=(saved.x-dx)+'px'; saved.el.style.top=(saved.y-dy)+'px';
+      }
+    }
+    positionBoardFinalTurn(p);
+    updateLinks(); updateMinimap(); scheduleSelectionToolbar();
   };
-  document.addEventListener("pointermove", move);
-  document.addEventListener("pointerup", up);
-  document.addEventListener("pointercancel", up);
+  const move = ev => {
+    if (Store.project() !== p || S.view !== 'workspace' || S.mode === 'chat') { up(); return; }
+    latestX=ev.clientX; latestY=ev.clientY;
+    if (!moved && Math.hypot(latestX-startX,latestY-startY)>3) {
+      Store.pushHistory(); moved=true;
+      boardDragSession.dragging=true;
+      $('#board-pane').dataset.selectionDragging='true';
+      $$('#selection-bar,#object-toolbar').forEach(closeFloatingToolbarMenus);
+      items.forEach(it=>it.el?.classList.add('dragging'));
+      // Capture only real drags so stationary clicks/double-clicks retain their
+      // original target, while an outside release still ends this session.
+      try { capture.setPointerCapture(e.pointerId); } catch {}
+    }
+    if (moved && !frame) frame=requestAnimationFrame(apply);
+  };
+  const up = ev => {
+    if (ev?.type==='pointerup') move(ev);
+    if (frame) cancelAnimationFrame(frame);
+    apply();
+    document.removeEventListener('pointermove',move);
+    document.removeEventListener('pointerup',up);
+    document.removeEventListener('pointercancel',up);
+    capture.removeEventListener('lostpointercapture',up);
+    window.removeEventListener('blur',up);
+    if (capture.hasPointerCapture(e.pointerId)) capture.releasePointerCapture(e.pointerId);
+    items.forEach(it=>it.el?.classList.remove('dragging'));
+    boardDragSession = null;
+    if (moved) { p.updated='刚刚'; Store.scheduleSave(); }
+    // Coalesce any number of backend paints into one after releasing the group.
+    const repaint=boardRenderPending;
+    boardRenderPending=false;
+    if (repaint && S.view==='workspace' && S.mode!=='chat') renderBoard();
+    positionSelectionToolbar();
+    delete $('#board-pane').dataset.selectionDragging;
+    scheduleSelectionToolbar();
+  };
+  boardDragSession = {project:p,selection,finish:up};
+  document.addEventListener('pointermove',move);
+  document.addEventListener('pointerup',up);
+  document.addEventListener('pointercancel',up);
+  capture.addEventListener('lostpointercapture',up);
+  window.addEventListener('blur',up);
 }
 
 function startMessageDrag(e, message, el) {
@@ -3315,41 +3486,39 @@ function exportSnapshot() {
 }
 
 /* ---------------- 文件附件 ---------------- */
-const ATTACHMENT_LIMIT = 128 * 1024;
+const ATTACHMENT_LIMIT = 10 * 1024 * 1024;
 async function onFilesPicked(e) {
   const files = Array.from(e.target.files || []);
-  e.target.value = "";
+  e.target.value = '';
+  await addChatAttachments(files);
+}
+async function addChatAttachments(files) {
   if (!files.length || S.readingAttachments) return;
-  let total = S.attachments.reduce((sum, file) => sum + file.size, 0);
   const additions = [];
-  const rejected = [];
   S.readingAttachments = true;
   updateSendAvailability();
   try {
     for (const file of files) {
-      if (!/\.(txt|md|markdown|csv|json)$/i.test(file.name) || total + file.size > ATTACHMENT_LIMIT) {
-        rejected.push(file.name);
-        continue;
+      if ([...S.attachments,...additions].reduce((sum, item) => sum + item.size, 0) + file.size > ATTACHMENT_LIMIT) {
+        toast('附件总大小最多 10 MB', 'i-x'); continue;
       }
-      try {
-        const text = new TextDecoder("utf-8", { fatal: true }).decode(await file.arrayBuffer());
-        if (!text.trim()) { rejected.push(file.name); continue; }
-        additions.push({ name: file.name, size: file.size, text });
-        total += file.size;
-      } catch (error) {
-        rejected.push(file.name);
-      }
+      if (/^image\/(png|jpeg|webp|gif)$/.test(file.type)) {
+        const dataUrl = await new Promise((resolve, reject) => {
+          const reader = new FileReader();reader.onload = () => resolve(reader.result);reader.onerror = reject;reader.readAsDataURL(file);
+        });
+        additions.push({type:'image',name:file.name || '剪贴板图片.png',size:file.size,dataUrl});
+      } else if (/\.(txt|md|markdown|csv|json)$/i.test(file.name)) {
+        const text = new TextDecoder('utf-8', {fatal:true}).decode(await file.arrayBuffer());
+        if (text.trim()) additions.push({name:file.name,size:file.size,text});
+      } else toast('支持 PNG、JPEG、WebP、GIF 和文本文件', 'i-x');
     }
     if (additions.length) {
+      Store.pushHistory();
       S.attachments.push(...additions);
       Store.saveDraft();
-      toast("已添加 " + additions.length + " 个附件", "i-file");
     }
-    if (rejected.length) toast("附件需为非空 UTF-8 文本，总计最多 128 KB：" + rejected.join("、"), "i-x");
-  } finally {
-    S.readingAttachments = false;
-    renderDock();
-  }
+  } catch (error) { toast('附件读取失败，请重新添加', 'i-x'); }
+  finally { S.readingAttachments = false;renderDock(); }
 }
 
 /* ---------------- 动作分发 ---------------- */
@@ -3404,8 +3573,7 @@ function onClick(e) {
     S.sidebarOpen = false;
     const projectId = sectionEl.closest("[data-project]")?.dataset.project;
     if (sectionEl.dataset.section === "chat" && projectId) {
-      const alreadyInChat = projectId === S.activeProjectId && S.view === "workspace" && S.mode === "chat";
-      openChatLists[projectId] = alreadyInChat ? !(openChatLists[projectId] ?? true) : true;
+      openChatLists[projectId] = projectId === S.activeProjectId ? !(openChatLists[projectId] ?? true) : true;
     }
     if (projectId && projectId !== S.activeProjectId) openProject(projectId);
     openSection(sectionEl.dataset.section);
@@ -3416,7 +3584,7 @@ function onClick(e) {
     closePopover();
     S.sidebarOpen = false;
     if (projectRow.dataset.projectRow !== S.activeProjectId) openProject(projectRow.dataset.projectRow);
-    else { openProjects[S.activeProjectId] = true; renderAll(); }
+    else toggleProject(S.activeProjectId);
     return;
   }
   const toolEl = e.target.closest("[data-tool]");
@@ -3446,6 +3614,17 @@ function handleAction(el) {
   const p = Store.project();
 
   switch (action) {
+    case "switch-business-kind": {
+      closePopover();
+      const current=businessSelection(),kind=current.kind==='work'?'chat':'work';
+      const models=businessCatalog(p,kind)?.models || {data:[]};
+      const next=ProjectModelPicker.normalizeSelection({...current,kind},models,S.availableModels);
+      rememberBusinessSelection(next);
+      projectPicker?.update({selection:next,models,deepseekModels:S.availableModels});
+      updateBusinessPermission();
+      refreshBusinessModels(p,kind);
+      break;
+    }
     case "rename-business-topic": {
       closePopover();const card=Store.card(id);if(!card)break;
       openModal(modalShell("重命名话题","白板和左栏会同步更新。",'<div class="field"><label>话题名称</label><input id="business-topic-title" maxlength="200" value="'+esc(card.title)+'"></div>',
@@ -3767,6 +3946,7 @@ function handleAction(el) {
     case "remove-attach": {
       const idx = Number(el.dataset.idx != null ? el.dataset.idx : id);
       if (Number.isInteger(idx) && idx >= 0 && idx < S.attachments.length) {
+        Store.pushHistory();
         S.attachments.splice(idx, 1);
         Store.saveDraft();
       }
@@ -3953,6 +4133,7 @@ function onInput(e) {
   const el = e.target;
   if (!el) return;
   if (el.id === "dock-input") {
+    Store.pushHistory(e.inputType === "insertText" || e.inputType === "insertCompositionText" ? "composer-text" : null);
     S.draft = el.value;
     Store.saveDraft();
     el.style.height = "auto";
@@ -4001,18 +4182,17 @@ function onKeyDown(e) {
     toggleSidebar();
     return;
   }
-  if (!typing && mod && e.key.toLowerCase() === "z") {
+  if (mod && (e.key.toLowerCase() === 'z' || e.key.toLowerCase() === 'y') &&
+      (!typing || e.target.id === 'dock-input' || e.target.closest?.('#dock,#empty-composer'))) {
+    if (e.isComposing) return;
     e.preventDefault();
-    if (e.shiftKey) {
-      if (applyBoardHistory("redo")) toast("已重做", "i-redo");
-    } else if (applyBoardHistory("undo")) {
-      toast("已撤销", "i-undo");
+    const action = e.shiftKey || e.key.toLowerCase() === 'y' ? 'redo' : 'undo';
+    const focused = e.target.id === 'dock-input';
+    if (applyBoardHistory(action) && focused) {
+      const input = $('#dock-input');
+      input?.focus({preventScroll:true});
+      input?.setSelectionRange(input.value.length,input.value.length);
     }
-    return;
-  }
-  if (!typing && mod && e.key.toLowerCase() === "y") {
-    e.preventDefault();
-    if (applyBoardHistory("redo")) toast("已重做", "i-redo");
     return;
   }
 
@@ -4120,6 +4300,19 @@ function bindEvents() {
       if (cardEl) openBoardCard(cardEl.dataset.cardId);
     });
   }
+  document.addEventListener('paste', e => {
+    if (!e.target.closest?.('#dock,#empty-composer')) return;
+    const files = [...(e.clipboardData?.files || [])];
+    if (files.length) {e.preventDefault();addChatAttachments(files);}
+  });
+  document.addEventListener('dragover', e => {
+    if (e.target.closest?.('#dock,#empty-composer') && e.dataTransfer.types.includes('Files')) e.preventDefault();
+  });
+  document.addEventListener('drop', e => {
+    if (!e.target.closest?.('#dock,#empty-composer')) return;
+    const files = [...(e.dataTransfer?.files || [])];
+    if (files.length) {e.preventDefault();e.stopPropagation();addChatAttachments(files);}
+  });
   const fileInput = $("#file-input");
   if (fileInput) fileInput.addEventListener("change", onFilesPicked);
 

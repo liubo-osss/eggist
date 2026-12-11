@@ -11,7 +11,7 @@ const Store = (() => {
 
   const state = {
     projects: DB.projects,
-    activeProjectId: "p1",
+    activeProjectId: DB.projects[0]?.id || null,
     view: "workspace",           // workspace | home | results | history
     mode: "chat",                 // board | chat | split
     sidebarCollapsed: false,
@@ -135,10 +135,34 @@ const Store = (() => {
     if (data.lastWebQuery) state.lastWebQuery = data.lastWebQuery;
   }
 
+  function removeDemoProjects() {
+    const demos = {p1:'地图类调研',p2:'AI 唠嗑平台',p3:'旅行灵感库'};
+    const removed = state.projects.filter(p => demos[p.id] === p.name);
+    if (!removed.length) return false;
+    try {
+      const key = 'eggist.local.backup.before-iteration3-project-cleanup';
+      const backup = JSON.parse(localStorage.getItem(key) || '{"snapshots":[]}');
+      const snapshot = JSON.stringify(removed);
+      if (!backup.snapshots.some(item => JSON.stringify(item) === snapshot)) backup.snapshots.push(removed);
+      localStorage.setItem(key, JSON.stringify(backup));
+    } catch (error) {
+      console.warn('[Eggist] 示例项目备份失败，已保留项目', error);
+      return false;
+    }
+    state.projects = state.projects.filter(p => !removed.includes(p));
+    if (!state.projects.length) state.projects.push({id:'project-default',name:'我的项目',desc:'',icon:'i-folder',
+      board:{view:null,cards:[],links:[]},chats:[],results:[]});
+    if (!state.projects.some(p => p.id === state.activeProjectId)) state.activeProjectId = state.projects[0].id;
+    return true;
+  }
+
   function normalizeProjects() {
+    const cleaned = removeDemoProjects();
+    if (!state.projects.some(p => p.id === state.activeProjectId)) state.activeProjectId = state.projects[0]?.id || null;
     state.projects.forEach(migrateProject);
     state.projects.forEach(ensureMessageIds);
     state.projects.forEach(p => p.board.cards.forEach(c => WhiteboardObjects.normalize(c)));
+    if (cleaned) save();
   }
 
   function load() {
@@ -249,7 +273,7 @@ const Store = (() => {
     }
     applyData(disk);
     normalizeProjects();
-    try { localStorage.setItem(KEY, JSON.stringify(disk)); } catch (error) { /* 空间不足时仍可用文件存储 */ }
+    try { localStorage.setItem(KEY, JSON.stringify(makePayload())); } catch (error) { /* 空间不足时仍可用文件存储 */ }
     return true;
   }
   function loadDraft() {
@@ -259,7 +283,7 @@ const Store = (() => {
       if (typeof draft.text === "string") state.draft = draft.text;
       if (Array.isArray(draft.attachments)) {
         state.attachments = draft.attachments.filter(file =>
-          typeof file?.name === "string" && Number.isFinite(file.size) && file.size >= 0 && typeof file.text === "string");
+          typeof file?.name === "string" && Number.isFinite(file.size) && file.size >= 0 && (typeof file.text === "string" || (file.type === "image" && /^data:image\/(png|jpeg|webp|gif);base64,[A-Za-z0-9+/=]+$/.test(file.dataUrl || ""))));
       }
     } catch (e) {
       console.warn("[Eggist] 草稿读取失败", e);
@@ -286,13 +310,22 @@ const Store = (() => {
     location.reload();
   }
 
-  /* ---------- 撤销 / 重做（仅白板） ---------- */
+  /* ---------- 撤销 / 重做 ---------- */
   function snapshotBoard(p) {
-    return JSON.stringify({ cards: p.board.cards, links: p.board.links, chats: p.chats || [] });
+    return JSON.stringify({ cards: p.board.cards, links: p.board.links, chats: p.chats || [],
+      finalTurn:p.board.finalTurn || null, composer:{draft:state.draft,attachments:state.attachments,
+        inputCardId:state.inputCardId,inputMode:state.inputMode} });
   }
-  function pushHistory() {
+  let lastHistoryGroup = null;
+  let lastHistoryTime = 0;
+  function pushHistory(group = null) {
     const p = project();
     if (!p || !p.board) return;
+    const time = Date.now();
+    const merge = group && group === lastHistoryGroup && time - lastHistoryTime < 700 && !history.redo.length;
+    lastHistoryGroup = group;
+    lastHistoryTime = time;
+    if (merge) return;
     const snap = snapshotBoard(p);
     if (history.undo[history.undo.length - 1] === snap) return;
     history.undo.push(snap);
@@ -322,7 +355,7 @@ const Store = (() => {
         for (const message of messages) {
           const old = oldMessages.get(message.id);
           if (!old) continue;
-          for (const key of ["boardX", "boardY", "reaction"]) {
+          for (const key of ["boardX", "boardY", "boardPosition", "reaction"]) {
             if (Object.hasOwn(old, key)) message[key] = old[key];
             else delete message[key];
           }
@@ -344,6 +377,13 @@ const Store = (() => {
         return Object.assign(current, snapshot, { messages });
       });
       p.board.links = data.links || [];
+      p.board.finalTurn = data.finalTurn || null;
+      if (data.composer) {
+        state.draft = data.composer.draft || '';
+        state.attachments = data.composer.attachments || [];
+        state.inputCardId = p.board.cards.some(c => c.id === data.composer.inputCardId) ? data.composer.inputCardId : null;
+        state.inputMode = state.inputCardId ? data.composer.inputMode : 'new';
+      }
       const ids = new Set(p.board.cards.map(c => c.id));
       const history = new Map([...liveChats, ...(data.chats || [])].reverse()
         .filter(h => !h.cardId || ids.has(h.cardId)).map(h => [h.id, h]));
@@ -357,6 +397,7 @@ const Store = (() => {
     }
   }
   function undo() {
+    lastHistoryGroup = null;
     if (!history.undo.length) return false;
     const p = project();
     const current = snapshotBoard(p);
@@ -365,6 +406,7 @@ const Store = (() => {
     return applySnapshot(snap);
   }
   function redo() {
+    lastHistoryGroup = null;
     if (!history.redo.length) return false;
     const p = project();
     const current = snapshotBoard(p);
@@ -372,7 +414,7 @@ const Store = (() => {
     history.undo.push(current);
     return applySnapshot(snap);
   }
-  function clearHistory() { history.undo.length = 0; history.redo.length = 0; }
+  function clearHistory() { lastHistoryGroup = null; history.undo.length = 0; history.redo.length = 0; }
 
   // Reconcile successful board transactions in place so live streamed replies
   // retain their card/message identities. Failed writes never touch live data.
@@ -398,6 +440,7 @@ const Store = (() => {
   function commitBoard(change, projectId = state.activeProjectId) {
     const p = state.projects.find(p => p.id === projectId);
     if (!p) return false;
+    lastHistoryGroup = null;
     clearTimeout(saveTimer);
     const before = snapshotBoard(p);
     const draft = JSON.parse(JSON.stringify(p));

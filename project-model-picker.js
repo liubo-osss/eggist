@@ -114,7 +114,7 @@
         <div class="project-model-picker-compact">
           <div class="project-model-picker-heading">
             <span class="project-model-picker-heading-icon">${icon('i-bolt')}</span>
-            <button type="button" class="project-model-picker-summary" aria-label="选择模式和模型" data-picker-button="details">
+            <button type="button" class="project-model-picker-summary" aria-label="选择模型" data-picker-button="details">
               <span class="project-model-picker-level"></span>
               <span class="project-model-picker-model-line"><span></span>${icon('i-chevron-right')}</span>
             </button>
@@ -132,16 +132,12 @@
           </div>
         </div>
         <div class="project-model-picker-details" hidden>
-          <div class="project-model-picker-tabs" role="tablist" aria-label="对话模式">
-            <button id="${id}-chat" type="button" role="tab" data-picker-kind="chat" aria-controls="${id}-providers">Chat</button>
-            <button id="${id}-work" type="button" role="tab" data-picker-kind="work" aria-controls="${id}-providers">Work</button>
-          </div>
-          <div class="project-model-picker-providers" id="${id}-providers" role="tabpanel">
+          <div class="project-model-picker-providers" id="${id}-providers" role="group" aria-label="模型供应商">
             ${Object.entries(PROVIDERS).map(([provider, label]) => `
               <div class="project-model-picker-group" data-picker-group="${provider}">
                 <button type="button" class="project-model-picker-provider" data-picker-provider="${provider}"
                   id="${id}-${provider}" aria-controls="${id}-${provider}-models" aria-expanded="false">
-                  <span><span class="project-model-picker-provider-icon">${icon(provider === 'chatgpt' ? 'i-bot' : 'i-message')}</span>${label}</span>
+                  <span><span class="project-model-picker-provider-icon"><img class="model-logo" src="./assets/models/${provider === 'chatgpt' ? 'openai' : 'deepseek'}.svg" alt="${label}" /></span>${label}</span>
                   ${icon('i-chevron-right')}
                 </button>
                 <div class="project-model-picker-models" id="${id}-${provider}-models"
@@ -160,8 +156,6 @@
     const popover = query('.project-model-picker-popover');
     const compact = query('.project-model-picker-compact');
     const details = query('.project-model-picker-details');
-    const providers = query('.project-model-picker-providers');
-    const tabs = [...root.querySelectorAll('[data-picker-kind]')];
     const slider = query('.project-model-picker-slider');
     const range = query('.project-model-picker-range');
 
@@ -208,13 +202,6 @@
       const focused = doc.activeElement;
       const focusedModel = focused?.dataset?.pickerModel;
       const focusedProvider = focused?.dataset?.pickerModelProvider;
-      for (const tab of tabs) {
-        const active = tab.dataset.pickerKind === selection.kind;
-        tab.setAttribute('aria-selected', String(active));
-        tab.tabIndex = active ? 0 : -1;
-        if (active) providers.setAttribute('aria-labelledby', tab.id);
-      }
-
       for (const provider of Object.keys(PROVIDERS)) {
         const group = query('[data-picker-group="' + provider + '"]');
         const button = group.querySelector('.project-model-picker-provider');
@@ -261,7 +248,7 @@
       details.hidden = !show;
       expandedProvider = '';
       render();
-      (show ? tabs.find(tab => tab.dataset.pickerKind === selection.kind) : summary).focus({ preventScroll: true });
+      (show ? query('[data-picker-provider="'+selection.provider+'"]') : summary).focus({ preventScroll: true });
     }
 
     function close(restoreFocus = false) {
@@ -288,17 +275,10 @@
       if (preset) commit({ kind: selection.kind, provider: 'chatgpt', ...preset }, index);
     }
 
-    function chooseKind(kind) {
-      if (kind !== selection.kind) {
-        expandedProvider = '';
-        commit(normalizeSelection({ ...selection, kind }, options.models, options.deepseekModels), presetIndex);
-      }
-    }
-
     function onClick(event) {
       const button = event.target.closest?.('button');
       if (!root.contains(button)) return;
-      const { pickerButton, pickerKind, pickerProvider, pickerModel, pickerModelProvider } = button.dataset;
+      const { pickerButton, pickerProvider, pickerModel, pickerModelProvider } = button.dataset;
       switch (pickerButton) {
         case 'toggle':
           if (!popover.hidden) close(true);
@@ -312,7 +292,6 @@
         case 'back': showDetails(false); return;
         case 'reset': choosePreset(0); return;
       }
-      if (pickerKind) chooseKind(pickerKind);
       if (pickerProvider) {
         expandedProvider = expandedProvider === pickerProvider ? '' : pickerProvider;
         renderDetails();
@@ -337,14 +316,6 @@
         choosePreset(0);
         return;
       }
-      if (!event.target.dataset?.pickerKind || !['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
-      event.preventDefault();
-      event.stopPropagation();
-      const active = tabs.indexOf(event.target);
-      const index = event.key === 'Home' ? 0 : event.key === 'End' ? tabs.length - 1
-        : (active + (event.key === 'ArrowRight' ? 1 : -1) + tabs.length) % tabs.length;
-      tabs[index].focus({ preventScroll: true });
-      chooseKind(tabs[index].dataset.pickerKind);
     }
 
     function onOutside(event) {

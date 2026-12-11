@@ -71,6 +71,8 @@ const PUBLIC_FILES = new Map([
 for (const name of ["eggist-logo.png", "eggist-logo@1.5x.png", "eggist-logo@2x.png", "eggist-logo@3x.png", "eggist-logo@4x.png"]) {
   PUBLIC_FILES.set("/assets/brand/" + name, "image/png");
 }
+for (const name of ['openai.svg', 'deepseek.svg']) PUBLIC_FILES.set('/assets/models/' + name, 'image/svg+xml');
+PUBLIC_FILES.set("/assets/vendor/marked.min.js", "application/javascript; charset=utf-8");
 const emojiRoot = path.join(STATIC_ROOT, "assets/emoji/fluent");
 if (fs.existsSync(path.join(emojiRoot, "manifest.json"))) {
   const manifest = JSON.parse(fs.readFileSync(path.join(emojiRoot, "manifest.json"), "utf8"));

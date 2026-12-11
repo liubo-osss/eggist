@@ -82,7 +82,7 @@
         const previous=old.find(m=>!used.has(m)&&m.backendId===message.id) || old.find(m=>!used.has(m)&&m.role===role&&m.turnId&&m.turnId===message.turnId) ||
           old.find(m=>!used.has(m)&&m.role===role&&m.text===text);
         if(previous)used.add(previous);
-        return {...previous,...message,id:previous?.id || message.id,backendId:message.id,role,text,projectAI:true,pending:false,model:previous?.model || message.model || ""};
+        return {...previous,...message,id:previous?.id || message.id,backendId:message.id,role,text:role === "user" && previous ? previous.text : text,projectAI:true,pending:false,model:previous?.model || message.model || ""};
       });
       card.meta ||= {};card.meta.rounds=card.messages.filter(m=>m.role==="user").length;
       card.desc=card.messages.findLast(m=>m.role==="ai")?.text?.slice(0,90) || card.desc;
@@ -151,11 +151,11 @@
         if(binding.projectId!==data.project.id)throw Error("话题项目绑定不一致，请重新打开话题");
         const runId=uid(),user={id:uid(),role:"user",text:prompt,attachments:structuredClone(attachments),projectAI:true};
         ai={id:uid(),role:"ai",text:"",parts:[],replyTo:user.id,pending:true,projectAI:true,model:model.id};
-        const input=[prompt,...attachments.map(a=>"附件「"+a.name+"」\n"+a.text)].filter(Boolean).join("\n\n");
+        const input=[prompt,...attachments.filter(a=>a.type!=="image").map(a=>"附件「"+a.name+"」\n"+a.text)].filter(Boolean).join("\n\n");
         const seed=!binding.threadId&&card.boardContext?"白板参考材料：\n"+card.boardContext+"\n\n用户本轮请求：\n":"";
         binding.runId=runId;card.model=model.id;card.aiEffort=effort;card.aiStatus="starting";card.messages ||= [];card.messages.push(user,ai);
         card.aiItem=null;changed(p,card);
-        const response=await openStream("turn",{projectId:binding.projectId,runId,threadId:binding.threadId || undefined,prompt:seed+input,
+        const response=await openStream("turn",{projectId:binding.projectId,runId,threadId:binding.threadId || undefined,prompt:seed+input || "请查看图片",images:[...(selection.inheritedImages || []),...attachments.filter(a=>a.type==="image")].map(a=>a.dataUrl),
           model:model.id,...(effort&&{effort}),sandbox:kind==="chat"?"read-only":selection.sandbox || data.health?.defaults?.sandbox || "read-only"},job.controller.signal);
         await readEvents(response,event=>{
           if(!live(p,card))return;
@@ -228,6 +228,7 @@
       if(part.kind==="reasoning")return part.text?'<details class="pa-process" data-part-id="'+esc(part.id)+'"><summary>思考摘要</summary><div>'+markdown(part.text)+'</div></details>':"";
       const label={command:"执行命令",file:"文件变更",mcp:"工具调用",search:"搜索"}[part.kind] || "工作过程";
       const title=part.command || part.query || part.tool || label;
+      if (part.kind === 'search') return '<details class="pa-search" data-part-id="'+esc(part.id)+'"><summary>搜索网页</summary><div>'+esc(title)+'</div></details>';
       const detail=part.output || (part.changes?JSON.stringify(part.changes,null,2):part.result?JSON.stringify(part.result,null,2):"");
       return '<details class="pa-process" data-part-id="'+esc(part.id)+'"><summary><span>'+esc(label)+'</span><code>'+esc(title)+'</code></summary>'+(detail?'<pre>'+esc(detail)+'</pre>':"")+'</details>';
     }).join("");

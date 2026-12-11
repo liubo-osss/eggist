@@ -327,6 +327,8 @@ function createCodexRoutes({sendJson,readBody,client=new AppServerClient(),proje
   }
   async function startTurn(req,res,body) {
     if(!validId(body.runId) || typeof body.prompt!=="string" || !body.prompt.trim() || body.prompt.length>60000)throw bad("请填写有效的消息与发送编号");
+    const images = body.images || [];
+    if (!Array.isArray(images) || images.length > 20 || images.some(url => typeof url !== 'string' || url.length > 14 * 1024 * 1024 || !/^data:image\/(png|jpeg|webp|gif);base64,[A-Za-z0-9+/=]+$/.test(url))) throw bad('图片附件无效');
     if(receipts.has(body.runId) || runs.has(body.runId))throw bad("这条发送请求已处理，请先核对聊天记录",409);
     const project=projects.get(body.projectId);
     if(business?.threadForRun(project.id,body.runId))throw bad("这条发送请求已处理，请先核对聊天记录",409);
@@ -366,7 +368,7 @@ function createCodexRoutes({sendJson,readBody,client=new AppServerClient(),proje
       publish(run,{type:"run.context",cwd:project.cwd,model:result.model || selected,permission:sandbox});
       run.heartbeat=setInterval(()=>{if(!res.destroyed&&!res.writableEnded)res.write(": ping\n\n");},15000);run.heartbeat.unref?.();res.once("close",()=>clearInterval(run.heartbeat));
       run.submitted=true;receipts.add(run.id);if(receipts.size>4096)receipts.delete(receipts.values().next().value);
-      const turnResult=await client.call("turn/start",{threadId:run.threadId,input:[{type:"text",text:body.prompt}],model:selected,approvalPolicy,clientUserMessageId:run.id,
+      const turnResult=await client.call("turn/start",{threadId:run.threadId,input:[{type:"text",text:body.prompt},...images.map(url=>({type:"image",url}))],model:selected,approvalPolicy,clientUserMessageId:run.id,
         ...(effort!==undefined&&{effort}),
         sandboxPolicy:sandbox==="read-only"?{type:"readOnly",networkAccess:false}:{type:"workspaceWrite",writableRoots:[project.cwd],networkAccess:false}},45000);
       if(run.finished)return;

@@ -33,7 +33,8 @@ function messagesFor(turns) {
       if(item.type==="userMessage") {
         flush();
         const text=(item.content || []).map(block=>block.type==="text"?readable(block.text):["image","localImage"].includes(block.type)?"[图片]":"").filter(Boolean).join("\n");
-        if(text)messages.push({id:item.id,turnId:turn.id,role:"user",text});
+        const attachments = (item.content || []).filter(block => block.type === "image" && /^data:image\/(png|jpeg|webp|gif);base64,[A-Za-z0-9+/=]+$/.test(block.url || "")).map((block, index) => ({type:"image",name:"图片 " + (index + 1),dataUrl:block.url,size:Math.ceil(block.url.length * 0.75)}));
+        if(text || attachments.length)messages.push({id:item.id,turnId:turn.id,role:"user",text, ...(attachments.length && {attachments})});
       } else {
         const part=itemPart(item);if(part)parts.push(part);
       }

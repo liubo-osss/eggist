@@ -331,12 +331,12 @@ svg use{stroke:currentColor;fill:none;stroke-width:1.7;stroke-linecap:round;stro
 }
 .links-layer{position:absolute;left:0;top:0;overflow:visible;pointer-events:none;color:#C9C3B4}
 .link-path{
-  fill:none;stroke:#CFC9B9;stroke-width:1.6;
+  fill:none;stroke:#b4b3c2;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round;
   transition:stroke .2s var(--ease);
 }
 .link-path.hot{stroke:var(--accent);stroke-width:2;stroke-dasharray:5 5;animation:linkFlow 1s linear infinite}
 @keyframes linkFlow{to{stroke-dashoffset:-20}}
-.link-path.selected{stroke:var(--accent-strong);stroke-width:2}
+.link-path.selected{stroke:#4848f3}
 .link-temp{fill:none;stroke:var(--accent);stroke-width:2;stroke-dasharray:5 5}
 .cards-layer{position:absolute;left:0;top:0;width:0;height:0;pointer-events:none}
 
@@ -1401,6 +1401,7 @@ svg use{stroke:currentColor;fill:none;stroke-width:1.7;stroke-linecap:round;stro
 .project-row .p-ico svg{width:14px;height:14px}
 .project-row .p-chev{color:#85858e;width:14px;height:14px;flex:0 0 14px}
 .project-item.active > .project-row{background:transparent;box-shadow:none;color:#111;font-weight:600}
+.project-item > .project-row:is(:hover,:focus-visible){background:#F5F5F5}
 .project-item.active > .project-row .p-ico{background:transparent;border:0;color:#111}
 .project-children{padding:3px 0 8px 23px;gap:3px}
 .project-child{padding:7px 9px;border-radius:8px;color:#3F3F3F;font-size:var(--text-label);gap:9px;min-width:0}
@@ -1530,7 +1531,7 @@ svg use{stroke:currentColor;fill:none;stroke-width:1.7;stroke-linecap:round;stro
   background:#f3f3f5;
 }
 .links-layer{color:#D8D8D8}
-.link-path{stroke:#DDDDDD}
+
 .board-toolbar,.board-zoom,.board-minimap{
   background:rgba(255,255,255,.95);border:1px solid #EEEEEE;
   box-shadow:0 2px 10px rgba(0,0,0,.05);
@@ -1580,8 +1581,8 @@ svg use{stroke:currentColor;fill:none;stroke-width:1.7;stroke-linecap:round;stro
 .thread-fold svg,.message-branch svg{width:14px;height:14px}
 .message-branch{position:absolute;top:50%;transform:translateY(-50%);border-radius:50%}
 .message-branch.left{left:-10px}.message-branch.right{right:-10px}
-.link-path.thread-selected{stroke:url(#thread-link-selected)}
-.link-path.thread-branch-selected{stroke:url(#branch-link-selected)}
+
+
 .msg.ai .msg-avatar{width:30px;height:30px;flex:0 0 30px}
 .msg-meta,.msg-meta b,.msg-meta .msg-model,.dock .m-name,.empty-composer .m-name,.nc-text{font-size:var(--text-meta)}
 body[data-mode=board]{--send-color:#4848f3}
@@ -1909,11 +1910,11 @@ body[data-mode=split] .dock-bottom .model-btn{max-width:45%}
 .board-message.user>.message-reaction.has-reaction{top:50%;transform:translateY(-50%)}
 .reaction-plus{display:grid;place-items:center;width:19px;height:19px;border:1.4px solid #a4a4ff;border-radius:50%;color:#a4a4ff}
 .reaction-plus svg{width:15px;height:15px}
-.message-branch{opacity:0;width:8px;height:8px;background:#a4a4ff;border:0;padding:0}
+.message-branch{opacity:0;width:8px;height:8px;background:#b4b3c2;border:0;padding:0}
 .message-branch svg{display:none}
 .board-message.selected>.message-branch,.board-message:hover>.message-branch,.message-branch:focus-visible{opacity:1}
 .message-branch.left{left:-13px}.message-branch.right{right:-13px}
-.message-branch:hover,.message-branch:focus-visible{background:#4848f3}
+.board-message.selected>.message-branch,.board-message.branch-path-source>.message-branch,.message-branch:hover,.message-branch:focus-visible{background:#4848f3}
 .board-message .board-reason{font-size:11px;margin:0 0 4px;color:#8b88b8}
 .board-message .message-files{font-size:11px}
 .board-draft{max-width:100%;border:1px solid #dedee3!important;border-radius:10px!important;background:#fff!important;padding:16px 18px!important;color:#818185!important}
@@ -1979,6 +1980,9 @@ svg use[href="#i-home-solid"],svg use[href="#i-project-solid"]{fill:currentColor
 #view-workspace .dock-kind{display:flex;align-items:center;gap:5px;color:#939393;font-size:12px;white-space:nowrap}
 #view-workspace .dock-kind svg{width:13px;height:13px;color:#17c07f}
 #view-workspace .dock-kind[data-kind=work] svg{color:#4848f3}
+#view-workspace button.dock-kind{padding:5px 6px;border:0;border-radius:7px;background:transparent;cursor:pointer}
+#view-workspace button.dock-kind:hover{background:#F5F5F5;color:#333}
+#view-workspace button.dock-kind:focus-visible{outline:2px solid #4848f3;outline-offset:2px}
 #view-workspace :is(.node-chip,.work-permission-wrap,.dock-project,.pa-permission)[hidden]{display:none!important}
 .object-card-reaction{position:absolute;right:-34px;top:6px;width:28px;height:28px;padding:0;border:0;background:transparent;cursor:pointer;z-index:6}
 .object-card-reaction img{width:28px;height:28px;object-fit:contain}
@@ -1995,6 +1999,64 @@ svg use[href="#i-home-solid"],svg use[href="#i-project-solid"]{fill:currentColor
 .board-final .board-message.ai,.board-saved .board-message.ai{height:128px;min-height:128px}
 .board-final .board-draft.thinking{width:195px;padding-right:48px!important}
 .board-thinking{position:absolute;right:18px;top:24px;width:23px;height:23px;border:1px dashed #333;border-radius:50%;animation:turn-thinking 1.8s linear infinite}
-.link-path[data-turn-link]{stroke:#b4b3c2;stroke-width:1.6}
+
 .thread-card .thread-card-title{flex:none}
 .board-final.active>.board-message{border-color:#4848f3}.board-final.inactive .board-draft{border-color:#dedee3!important;color:#b5b5bd!important}
+.model-logo{width:22px;height:22px;object-fit:contain;display:block}
+.msg-avatar .model-logo{width:24px;height:24px}
+.attach-row{display:flex;flex-wrap:wrap;gap:10px;padding:4px 0 10px}
+.attach-chip.image-attachment{position:relative;width:96px;height:96px;padding:0;overflow:hidden;border-radius:12px}
+.attachment-image{display:block;width:100%;height:100%;object-fit:cover}
+.image-attachment button{position:absolute;right:3px;top:3px;border-radius:50%;background:white}
+.message-files>span:has(.attachment-image){display:block;width:220px;height:160px;padding:0;overflow:hidden;border-radius:12px}
+#view-workspace .dock{height:auto}
+#view-workspace .dock-wrap{bottom:24px}
+/* Conversation reading layout. */
+#chat-scroll .chat-thread{max-width:780px;gap:30px;padding:20px 0 24px}
+#chat-scroll .msg{gap:12px}
+#chat-scroll .msg.ai .msg-body{flex:1;max-width:100%}
+#chat-scroll .msg.user .msg-body{max-width:85%;font-size:15px;line-height:1.65;padding:12px 18px;border-radius:20px 20px 6px 20px}
+#chat-scroll .msg.ai .msg-text{font-size:16px;line-height:1.75;color:#252525;overflow-wrap:anywhere}
+#chat-scroll .msg-meta{margin-bottom:10px;font-size:12px;color:#929292}
+#chat-scroll .msg-meta b{font-size:14px;font-weight:600;color:#303030}
+#chat-scroll .msg-model:empty{display:none}
+#chat-scroll .msg.ai .msg-text p{margin:0 0 14px}
+#chat-scroll .msg-text :is(ul,ol){padding-left:24px;margin:10px 0 18px}
+#chat-scroll .msg.ai .msg-text li{margin:8px 0;padding-left:3px}
+#chat-scroll .msg-text li>p{margin:4px 0}
+#chat-scroll .msg-text :is(h1,h2,h3,h4){font-weight:600;line-height:1.4;margin:26px 0 12px;color:#171717}
+#chat-scroll .msg-text h1{font-size:24px}
+#chat-scroll .msg-text h2{font-size:21px}
+#chat-scroll .msg-text h3{font-size:18px}
+#chat-scroll .msg-text a{color:#4b4b68;text-decoration:underline;text-decoration-color:#c5c5cf;text-underline-offset:3px;word-break:break-word}
+#chat-scroll .msg-text a:hover{color:#4848f3;text-decoration-color:currentColor}
+#chat-scroll .msg-text pre{background:#f5f5f7;border:1px solid #e9e9ed;border-radius:12px;padding:16px;overflow-x:auto;margin:16px 0;white-space:pre}
+#chat-scroll .msg.ai .msg-text pre code{background:none;padding:0;font-size:13px;line-height:1.6}
+#chat-scroll .msg-text blockquote{border-left:3px solid #dadade;margin:16px 0;padding:2px 16px;color:#666}
+#chat-scroll .msg-text table{display:block;max-width:100%;overflow-x:auto;border-collapse:collapse;margin:18px 0;font-size:14px}
+#chat-scroll .msg-text :is(th,td){border:1px solid #e3e3e8;padding:9px 12px;text-align:left;min-width:100px}
+#chat-scroll .msg-text th{background:#f6f6f8;font-weight:600}
+#chat-scroll .msg-text hr{border:0;border-top:1px solid #e8e8ec;margin:24px 0}
+#chat-scroll .pa-search{font-size:13px;color:#82828c;margin:4px 0 16px}
+#chat-scroll .pa-search summary{cursor:pointer;list-style:none;display:inline-flex;align-items:center;gap:7px;padding:4px 0}
+#chat-scroll .pa-search summary::before{content:'⌕';font-size:18px}
+#chat-scroll .pa-search>div{padding:8px 12px;background:#f5f5f7;border-radius:8px;overflow-wrap:anywhere;margin-top:6px}
+#chat-scroll .pa-prose> :last-child{margin-bottom:0}
+@media(max-width:800px){#chat-scroll .chat-thread{padding:14px 0 20px}#chat-scroll .msg.ai .msg-text{font-size:15px}#chat-scroll .msg-avatar{display:none}}
+/* Selection feedback keeps a constant screen-space stroke at every zoom. */
+#cards-layer .card.selected,#cards-layer .board-message.selected,#cards-layer .board-draft.selected,#cards-layer .board-final.active>.board-message,#cards-layer .board-final.active>.board-draft{outline:calc(1.5px * var(--wb-inverse-scale,1)) solid #4848f3;outline-offset:0;border-color:transparent!important;box-shadow:none}
+.tool-select .board-draft,.tool-select .board-draft *{user-select:none}
+#board-pane .selection-bar{padding:4px 7px;gap:4px;min-height:34px;border-radius:10px}
+#board-pane .selection-bar .sel-btn{height:26px;padding:0 9px;border-radius:6px;font-size:12px}
+#board-pane .selection-bar .sel-count{font-size:12px;padding:0 7px}
+#board-pane .selection-bar .sel-close{width:24px;height:24px}
+#board-pane .object-toolbar{padding:4px;border-radius:9px}
+#board-pane .object-toolbar .wb-toolbar-main :is(button,select){height:26px;min-height:26px;font-size:12px;padding:3px 5px}
+#board-pane .object-toolbar .wb-current-color{width:18px;height:18px}
+
+.board-canvas:focus{outline:none}
+
+button.project-row{width:100%;text-align:left;color:inherit}
+#board-pane .object-toolbar :is(select,option){background-color:#1f1f1f;color:#f5f5f5}
+#board-pane[data-selection-dragging="true"] :is(.selection-bar,.object-toolbar){opacity:0!important;pointer-events:none!important;visibility:hidden;transition:opacity .12s ease,visibility 0s linear .12s}
+@media(prefers-reduced-motion:reduce){#board-pane[data-selection-dragging="true"] :is(.selection-bar,.object-toolbar){transition:none}}

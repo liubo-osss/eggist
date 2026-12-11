@@ -119,11 +119,11 @@ const Api = (() => {
     return readReplyStream(response, onDelta);
   }
 
-  async function realChat({ prompt, model, history, signal, onDelta }) {
+  async function realChat({ prompt, images = [], model, history, signal, onDelta }) {
     const messages = [
       { role: "system", content: SYSTEM_PROMPT },
       ...history,
-      { role: "user", content: prompt }
+      { role: "user", content: images.length ? [{type:"text",text:prompt || "请查看图片"},...images.map(url=>({type:"image_url",image_url:{url}}))] : prompt }
     ];
     const result = await requestReply(messages, { model: model?.id, signal }, onDelta);
     const text = result.text.trim();
@@ -234,10 +234,10 @@ const Api = (() => {
       return data;
     },
 
-    async askAI({ prompt, model, history = [], signal, onDelta, requireService = false }) {
+    async askAI({ prompt, images = [], model, history = [], signal, onDelta, requireService = false }) {
       const ok = await checkProxy();
       signal?.throwIfAborted();
-      if (ok) return realChat({ prompt, model, history, signal, onDelta });
+      if (ok) return realChat({ prompt, images, model, history, signal, onDelta });
       if (requireService) throw new Error("Deepseek 模型服务未连接，输入已保留，可重试");
       await wait(700 + Math.random() * 400);
       signal?.throwIfAborted();
