@@ -11,7 +11,7 @@ const Store = (() => {
 
   const state = {
     projects: DB.projects,
-    activeProjectId: "p1",
+    activeProjectId: DB.projects[0]?.id || null,
     view: "workspace",           // workspace | home | results | history
     mode: "chat",                 // board | chat | split
     sidebarCollapsed: false,
@@ -85,8 +85,21 @@ const Store = (() => {
     }
   }
   function recoverInterruptedReplies(card) {
+    if (card.aiBinding) {
+      if (card.aiTiming) {
+        const timing = card.aiTiming;
+        if (Number.isFinite(timing.activeSince)) timing.elapsedMs = (Number(timing.elapsedMs)||0) + Math.max(0,(Number.isFinite(timing.observedAt)?timing.observedAt:timing.activeSince)-timing.activeSince);
+        timing.activeSince = null;
+        timing.status = "reconciling";
+      }
+      card.aiStatus = "reconciling";
+      card.thinking = false;
+      return;
+    }
     card.thinking = false;
+    if (card.workStatus === "running") { card.workStatus = "interrupted"; card.desc = "上次生成已中断，请重新创建 Work"; }
     for (const message of card.messages || []) {
+      delete message.queued;
       if (message.summaryStatus === "pending") message.summaryStatus = "failed";
       if (!message.pending) continue;
       delete message.pending;
@@ -109,6 +122,58 @@ const Store = (() => {
       }
     }
   }
+  function applyData(data) {
+    state.workRecent=data.workRecent||{};
+    state.storageEpoch=data.storageEpoch||null;
+    if (Array.isArray(data.projects)) state.projects = data.projects;
+    if (data.activeProjectId && state.projects.some((p) => p.id === data.activeProjectId)) {
+      state.activeProjectId = data.activeProjectId;
+    }
+    if (data.modelId) state.modelId = data.modelId;
+    if (data.aiSelection) state.aiSelection = data.aiSelection;
+    if (typeof data.sidebarCollapsed === "boolean") state.sidebarCollapsed = data.sidebarCollapsed;
+    if (data.usage) state.usage = data.usage;
+    if (Array.isArray(data.notifications)) state.notifications = data.notifications;
+    if (data.lastWebQuery) state.lastWebQuery = data.lastWebQuery;
+  }
+
+  function removeDemoProjects() {
+    const demos = {p1:'地图类调研',p2:'AI 唠嗑平台',p3:'旅行灵感库'};
+    const removed = state.projects.filter(p => demos[p.id] === p.name);
+    if (!removed.length) return false;
+    try {
+      const key = 'eggist.local.backup.before-iteration3-project-cleanup';
+      const backup = JSON.parse(localStorage.getItem(key) || '{"snapshots":[]}');
+      const snapshot = JSON.stringify(removed);
+      if (!backup.snapshots.some(item => JSON.stringify(item) === snapshot)) backup.snapshots.push(removed);
+      localStorage.setItem(key, JSON.stringify(backup));
+    } catch (error) {
+      console.warn('[Eggist] 示例项目备份失败，已保留项目', error);
+      return false;
+    }
+    state.projects = state.projects.filter(p => !removed.includes(p));
+    if (!state.projects.length) state.projects.push({id:'project-default',name:'我的项目',desc:'',icon:'i-folder',
+      board:{view:null,cards:[],links:[]},chats:[],results:[]});
+    if (!state.projects.some(p => p.id === state.activeProjectId)) state.activeProjectId = state.projects[0].id;
+    return true;
+  }
+
+  function normalizeProjects() {
+    const cleaned = removeDemoProjects();
+    if (!state.projects.some(p => p.id === state.activeProjectId)) state.activeProjectId = state.projects[0]?.id || null;
+    state.projects.forEach(migrateProject);
+    state.projects.forEach(ensureMessageIds);
+    state.projects.forEach(p => p.board.cards.forEach(c => WhiteboardObjects.normalize(c)));
+    state.projects.forEach(p => {
+      const final=p.board.finalTurn,card=p.board.cards.find(c=>c.id===final?.cardId);
+      if (card) {
+        card.finalTurn=final;
+        if (!card.composerDraft && !final.messageId) card.composerDraft={text:final.text||'',attachments:[]};
+      }
+    });
+    if (cleaned) save();
+  }
+
   function load() {
     try {
       const raw = localStorage.getItem(KEY);
@@ -133,34 +198,34 @@ const Store = (() => {
           console.warn("[Eggist] 旧数据备份失败，已暂停覆盖存档", error);
         }
       }
-      if (Array.isArray(data.projects) && data.projects.length) state.projects = data.projects;
-      if (data.activeProjectId && state.projects.some((p) => p.id === data.activeProjectId)) {
-        state.activeProjectId = data.activeProjectId;
-      }
-      if (data.modelId) state.modelId = data.modelId;
-      if (typeof data.sidebarCollapsed === "boolean") state.sidebarCollapsed = data.sidebarCollapsed;
-      if (data.usage) state.usage = data.usage;
-      if (Array.isArray(data.notifications)) state.notifications = data.notifications;
-      if (data.lastWebQuery) state.lastWebQuery = data.lastWebQuery;
+      applyData(data);
     } catch (e) {
       console.warn("[Eggist] 本地数据读取失败，使用初始数据", e);
     }
   }
+  function makePayload(projects = state.projects) {
+    return {
+      dataVersion: 2,
+      storageEpoch:state.storageEpoch,
+      projects,
+      activeProjectId: state.activeProjectId,
+      modelId: state.modelId,
+      aiSelection: state.aiSelection,
+      workRecent:state.workRecent,
+      sidebarCollapsed: state.sidebarCollapsed,
+      usage: state.usage,
+      notifications: state.notifications,
+      lastWebQuery: state.lastWebQuery,
+      savedAt: new Date().toISOString()
+    };
+  }
+
   function save(projects = state.projects) {
     try {
       if (migrationBlocked) throw new Error("请先导出旧数据备份并释放存储空间，再重新打开页面");
-      const payload = {
-        dataVersion: 2,
-        projects,
-        activeProjectId: state.activeProjectId,
-        modelId: state.modelId,
-        sidebarCollapsed: state.sidebarCollapsed,
-        usage: state.usage,
-        notifications: state.notifications,
-        lastWebQuery: state.lastWebQuery,
-        savedAt: new Date().toISOString()
-      };
+      const payload = makePayload(projects);
       localStorage.setItem(KEY, JSON.stringify(payload));
+      pushToDisk(payload);
       if (typeof window !== "undefined" && typeof window.__onSaved === "function") window.__onSaved();
       return true;
     } catch (e) {
@@ -176,6 +241,52 @@ const Store = (() => {
       save();
     }, 320);
   }
+  function storageUrl(name) {
+    const base = typeof location !== "undefined" && location.protocol === "file:"
+      ? "http://localhost:3001" : "";
+    return base + "/storage/" + name;
+  }
+  let diskTimer = null;
+  function pushToDisk(payload = makePayload()) {
+    clearTimeout(diskTimer);
+    diskTimer = setTimeout(() => {
+      try {
+        fetch(storageUrl("state"), {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ data: payload })
+        }).then(response=>{if(response.ok&&typeof window!=="undefined")window.dispatchEvent(new Event("eggist-disk-saved"));}).catch(() => {});
+      } catch (error) { /* 代理未启动时退回 localStorage */ }
+    }, 500);
+  }
+  async function hydrateFromDisk() {
+    let disk = null;
+    try {
+      const response = await fetch(storageUrl("state"), { cache: "no-store" });
+      if (!response.ok) return false;
+      disk = (await response.json())?.data;
+    } catch (error) {
+      return false;
+    }
+    if (!disk || !Array.isArray(disk.projects)) {
+      // 本地文件还没有存档：把当前 localStorage 数据写过去。
+      pushToDisk(makePayload());
+      return false;
+    }
+    let localSavedAt = 0;
+    try {
+      localSavedAt = Date.parse(JSON.parse(localStorage.getItem(KEY) || "{}").savedAt || 0) || 0;
+    } catch (error) { localSavedAt = 0; }
+    const diskSavedAt = Date.parse(disk.savedAt || 0) || 0;
+    if (localSavedAt && diskSavedAt && diskSavedAt < localSavedAt && (!disk.storageEpoch || disk.storageEpoch===state.storageEpoch)) {
+      pushToDisk(makePayload());
+      return false;
+    }
+    applyData(disk);
+    normalizeProjects();
+    try { localStorage.setItem(KEY, JSON.stringify(makePayload())); } catch (error) { /* 空间不足时仍可用文件存储 */ }
+    return true;
+  }
   function loadDraft() {
     try {
       const draft = JSON.parse(localStorage.getItem(DRAFT_KEY));
@@ -183,13 +294,18 @@ const Store = (() => {
       if (typeof draft.text === "string") state.draft = draft.text;
       if (Array.isArray(draft.attachments)) {
         state.attachments = draft.attachments.filter(file =>
-          typeof file?.name === "string" && Number.isFinite(file.size) && file.size >= 0 && typeof file.text === "string");
+          typeof file?.name === "string" && Number.isFinite(file.size) && file.size >= 0 && (typeof file.text === "string" || (file.type === "image" && /^data:image\/(png|jpeg|webp|gif);base64,[A-Za-z0-9+/=]+$/.test(file.dataUrl || ""))));
       }
     } catch (e) {
       console.warn("[Eggist] 草稿读取失败", e);
     }
   }
-  function saveDraft() {
+  function saveDraft(bind = true) {
+    const card=bind && project()?.board.cards.find(c=>c.id===state.inputCardId);
+    if (card) {
+      card.composerDraft={text:state.draft,attachments:JSON.parse(JSON.stringify(state.attachments)),version:(card.composerDraft?.version||0)+1};
+      scheduleSave();
+    }
     try {
       if (state.draft || state.attachments.length) {
         localStorage.setItem(DRAFT_KEY, JSON.stringify({ text: state.draft, attachments: state.attachments }));
@@ -200,7 +316,30 @@ const Store = (() => {
       console.warn("[Eggist] 草稿保存失败", e);
     }
   }
+  async function flush() {
+    clearTimeout(saveTimer);clearTimeout(diskTimer);
+    const payload=makePayload();try{localStorage.setItem(KEY,JSON.stringify(payload));}catch{}
+    const response=await fetch(storageUrl("state"),{method:"PUT",headers:{"Content-Type":"application/json"},body:JSON.stringify({data:payload})});
+    if(!response.ok)throw Error("无法保存当前存档，尚未替换任何数据");
+    return payload;
+  }
+  function prepareSnapshot(payload){
+    const copy=JSON.parse(JSON.stringify(payload));
+    if(!Array.isArray(copy.projects))throw Error("项目数据格式无效");
+    for(const p of copy.projects){migrateProject(p);ensureMessageIds(p);for(const c of p.board.cards)WhiteboardObjects.normalize(c);}
+    return copy;
+  }
+  function replaceSnapshot(payload) {
+    clearTimeout(saveTimer);clearTimeout(diskTimer);
+    const clone=prepareSnapshot(payload);
+    try{localStorage.setItem(KEY,JSON.stringify(clone));localStorage.removeItem(DRAFT_KEY);}catch{}
+    migrationBlocked=false;originalData=null;applyData(clone);
+    state.selectedCardIds=[];state.selectedMessageRefs=[];state.activeChatCardId=null;
+    state.inputMode="new";state.inputCardId=null;state.draft="";state.attachments=[];state.generating=false;
+    normalizeProjects();clearHistory();
+  }
   function reset() {
+    if (typeof window !== "undefined" && typeof window.dispatchEvent === "function" && typeof Event === "function") window.dispatchEvent(new Event("eggist-reset"));
     try {
       localStorage.removeItem(KEY);
       localStorage.removeItem(DRAFT_KEY);
@@ -209,13 +348,22 @@ const Store = (() => {
     location.reload();
   }
 
-  /* ---------- 撤销 / 重做（仅白板） ---------- */
+  /* ---------- 撤销 / 重做 ---------- */
   function snapshotBoard(p) {
-    return JSON.stringify({ cards: p.board.cards, links: p.board.links, chats: p.chats || [] });
+    return JSON.stringify({ cards: p.board.cards, links: p.board.links, chats: p.chats || [],
+      finalTurn:p.board.finalTurn || null, composer:{draft:state.draft,attachments:state.attachments,
+        inputCardId:state.inputCardId,inputMode:state.inputMode} });
   }
-  function pushHistory() {
+  let lastHistoryGroup = null;
+  let lastHistoryTime = 0;
+  function pushHistory(group = null) {
     const p = project();
     if (!p || !p.board) return;
+    const time = Date.now();
+    const merge = group && group === lastHistoryGroup && time - lastHistoryTime < 700 && !history.redo.length;
+    lastHistoryGroup = group;
+    lastHistoryTime = time;
+    if (merge) return;
     const snap = snapshotBoard(p);
     if (history.undo[history.undo.length - 1] === snap) return;
     history.undo.push(snap);
@@ -236,11 +384,17 @@ const Store = (() => {
           return snapshot;
         }
         const oldMessages = new Map((snapshot.messages || []).map(m => [m.id, m]));
+        if(current.workVersion){snapshot.work=current.work;snapshot.workVersion=current.workVersion;snapshot.title=current.title;}
+        if (current.aiBinding) {
+          for (const key of ["aiBinding", "aiTiming", "aiStatus", "aiItem", "aiEffort", "aiApprovals", "aiSyncError", "model", "title", "desc", "type"]) {
+            if (Object.hasOwn(current, key)) snapshot[key] = current[key];
+          }
+        }
         const messages = current.messages || [];
         for (const message of messages) {
           const old = oldMessages.get(message.id);
           if (!old) continue;
-          for (const key of ["boardX", "boardY", "reaction"]) {
+          for (const key of ["boardX", "boardY", "boardPosition", "reaction"]) {
             if (Object.hasOwn(old, key)) message[key] = old[key];
             else delete message[key];
           }
@@ -251,12 +405,24 @@ const Store = (() => {
           }
           if (current.meta?.rounds != null) snapshot.meta = { ...snapshot.meta, rounds: current.meta.rounds };
         }
+        if (current.workTaskId && current.workTaskId === snapshot.workTaskId) {
+          for (const key of ["workTaskId", "workStatus", "title", "desc", "result", "tokens", "model"]) {
+            if (Object.hasOwn(current, key)) snapshot[key] = current[key];
+          }
+        }
         for (const key of Object.keys(current)) {
           if (key !== "messages" && !Object.hasOwn(snapshot, key)) delete current[key];
         }
         return Object.assign(current, snapshot, { messages });
       });
       p.board.links = data.links || [];
+      p.board.finalTurn = data.finalTurn || null;
+      if (data.composer) {
+        state.draft = data.composer.draft || '';
+        state.attachments = data.composer.attachments || [];
+        state.inputCardId = p.board.cards.some(c => c.id === data.composer.inputCardId) ? data.composer.inputCardId : null;
+        state.inputMode = state.inputCardId ? data.composer.inputMode : 'new';
+      }
       const ids = new Set(p.board.cards.map(c => c.id));
       const history = new Map([...liveChats, ...(data.chats || [])].reverse()
         .filter(h => !h.cardId || ids.has(h.cardId)).map(h => [h.id, h]));
@@ -270,6 +436,7 @@ const Store = (() => {
     }
   }
   function undo() {
+    lastHistoryGroup = null;
     if (!history.undo.length) return false;
     const p = project();
     const current = snapshotBoard(p);
@@ -278,6 +445,7 @@ const Store = (() => {
     return applySnapshot(snap);
   }
   function redo() {
+    lastHistoryGroup = null;
     if (!history.redo.length) return false;
     const p = project();
     const current = snapshotBoard(p);
@@ -285,7 +453,7 @@ const Store = (() => {
     history.undo.push(current);
     return applySnapshot(snap);
   }
-  function clearHistory() { history.undo.length = 0; history.redo.length = 0; }
+  function clearHistory() { lastHistoryGroup = null; history.undo.length = 0; history.redo.length = 0; }
 
   // Reconcile successful board transactions in place so live streamed replies
   // retain their card/message identities. Failed writes never touch live data.
@@ -311,6 +479,7 @@ const Store = (() => {
   function commitBoard(change, projectId = state.activeProjectId) {
     const p = state.projects.find(p => p.id === projectId);
     if (!p) return false;
+    lastHistoryGroup = null;
     clearTimeout(saveTimer);
     const before = snapshotBoard(p);
     const draft = JSON.parse(JSON.stringify(p));
@@ -330,9 +499,7 @@ const Store = (() => {
 
   load();
   loadDraft();
-  state.projects.forEach(migrateProject);
-  state.projects.forEach(ensureMessageIds);
-  state.projects.forEach(p => p.board.cards.forEach(c => WhiteboardObjects.normalize(c)));
+  normalizeProjects();
 
   return {
     state, DB, KEY,
@@ -340,6 +507,7 @@ const Store = (() => {
     migrationBlocked: () => migrationBlocked,
     originalData: () => originalData || localStorage.getItem(BACKUP_KEY),
     snapshotProjects, recoverInterruptedReplies, save, scheduleSave, saveDraft, reset,
+    hydrateFromDisk,flush,replaceSnapshot,prepareSnapshot,
     pushHistory, undo, redo, clearHistory, commitBoard
   };
 })();

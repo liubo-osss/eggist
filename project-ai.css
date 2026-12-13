@@ -1,0 +1,37 @@
+/* All new business styles are scoped away from the independent test surface. */
+#view-workspace .pa-work-card{background:#f3f0fc;border:1px solid #e4def4;border-radius:22px;padding:17px 18px 21px;min-height:290px;overflow:visible;color:#252234;box-shadow:0 3px 10px #41317705}
+#view-workspace .pa-work-card.selected{border-color:#8271d1;box-shadow:0 0 0 2px #8271d126}
+#view-workspace .pa-work-head{display:flex;gap:7px;align-items:center;font-size:12px;color:#70677e}
+#view-workspace .pa-work-head .card-menu-btn{margin-left:auto;opacity:.65}
+#view-workspace .pa-state-dot{width:6px;height:6px;display:inline-block;border-radius:50%;background:#9c90b7;flex-shrink:0}
+#view-workspace [data-work-status="running"] .pa-state-dot{background:#8070b0}
+#view-workspace [data-work-status="failed"] .pa-state-dot{background:#cc5656}
+#view-workspace .pa-orbit{height:155px;position:relative;width:100%;display:grid;place-items:center;opacity:.42}
+#view-workspace .pa-orbit i{position:absolute;width:104px;height:104px;border:1px solid #a99bc8;border-radius:48%;transform:rotate(calc(var(--orbit)*15deg)) scaleX(.63);animation:pa-orbit 24s linear infinite;animation-delay:calc(var(--orbit)*-2s);animation-play-state:paused}
+#view-workspace .pa-orbit.is-running i{animation-play-state:running}
+@keyframes pa-orbit{from{transform:rotate(calc(var(--orbit)*15deg)) scaleX(.63)}to{transform:rotate(calc(var(--orbit)*15deg + 360deg)) scaleX(.63)}}
+#view-workspace .pa-work-meta{display:flex;align-items:center;justify-content:space-between;font-size:11px;color:#8b819c;gap:6px}
+#view-workspace .pa-work-meta>span{display:flex;align-items:center;gap:6px}
+#view-workspace .pa-work-meta svg{width:17px;height:17px;fill:none;stroke:currentColor;stroke-width:1.5}
+#view-workspace [data-topic-time]{font-variant-numeric:tabular-nums;white-space:nowrap}
+#view-workspace .pa-work-title{font-size:20px;font-weight:600;line-height:1.4;margin:12px 0 9px;overflow-wrap:anywhere}
+#view-workspace .pa-work-item{display:flex;align-items:center;gap:8px;min-width:0;color:#81758e;font-size:12px}
+#view-workspace .pa-work-item>span:last-child{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#view-workspace .pa-item-indicator{width:0;height:0;border-left:5px solid transparent;border-right:5px solid transparent;border-bottom:9px solid #d86a73;flex-shrink:0}
+#view-workspace .pa-topic-status{display:flex;gap:9px;align-items:center;margin:8px 0 22px;font-size:12px;color:#8a8096}
+#view-workspace .pa-approval{border:1px solid #e7d9ad;background:#fffbed;border-radius:12px;padding:14px;margin:12px 0;font-size:13px}
+#view-workspace .pa-approval pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px;margin:10px 0}
+#view-workspace .pa-approval button+button{margin-left:8px}
+#view-workspace .pa-question{display:grid;gap:7px;margin:14px 0}
+#view-workspace .pa-question input{font:inherit;padding:9px 11px;border:1px solid #ded6c3;border-radius:8px;background:white;min-width:0;width:100%;box-sizing:border-box}
+#view-workspace .pa-sync-error{font-size:12px;color:#9b6b53;background:#faf5ee;padding:10px 12px;border-radius:10px;margin:10px 0}
+#view-workspace .pa-process{margin:10px 0;border:1px solid #eae7ef;border-radius:10px;font-size:12px;color:#8a8193;overflow:hidden}
+#view-workspace .pa-process summary{display:flex;gap:12px;padding:10px 12px;cursor:pointer;align-items:center}
+#view-workspace .pa-process summary code{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:75%;font-size:11px}
+#view-workspace .pa-process>div,#view-workspace .pa-process>pre{padding:10px 14px;border-top:1px solid #eeeaf3;margin:0;max-height:400px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere}
+#view-workspace .pa-prose{color:var(--ink,#302936)}
+#view-workspace .pa-permission{font:inherit;font-size:11px;color:#8d8497;border:0;background:transparent;max-width:110px;cursor:pointer}
+#view-workspace .dock-bottom .project-picker-host{position:relative;flex-shrink:1;min-width:0}
+#view-workspace .pa-model-error{font-size:11px;color:#a66e61;padding:0 12px 7px}
+@media(prefers-reduced-motion:reduce){#view-workspace .pa-orbit i{animation:none}}
+@media(max-width:640px){#view-workspace .pa-permission{max-width:75px}#view-workspace .pa-topic-status{gap:6px}#view-workspace .pa-work-card{min-height:270px}}

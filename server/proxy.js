@@ -43,7 +43,7 @@ const SERPAPI_KEY = process.env.SERPAPI_KEY || "";
 function corsHeaders(origin) {
   return {
     "Access-Control-Allow-Origin": origin && origin !== "null" ? origin : "*",
-    "Access-Control-Allow-Methods": "GET,POST,OPTIONS",
+    "Access-Control-Allow-Methods": "GET,POST,PUT,OPTIONS",
     "Access-Control-Allow-Headers": "Content-Type",
     "Access-Control-Max-Age": "86400"
   };
@@ -63,11 +63,22 @@ const STATIC_ROOT = path.join(__dirname, "..");
 const PUBLIC_FILES = new Map([
   ["/index.html", "text/html; charset=utf-8"],
   ["/styles.css", "text/css; charset=utf-8"],
-  ...["/app.js", "/state.js", "/api.js", "/mock.js"].map(file => [file, "application/javascript; charset=utf-8"])
+  ["/codex.css", "text/css; charset=utf-8"],
+  ["/project-ai.css", "text/css; charset=utf-8"],
+  ["/settings.css", "text/css; charset=utf-8"],
+  ["/settings.js", "application/javascript; charset=utf-8"],
+  ["/work-board.css", "text/css; charset=utf-8"],
+  ["/work-projects.css", "text/css; charset=utf-8"],
+  ["/work-projects.js", "application/javascript; charset=utf-8"],
+  ["/project-model-picker.css", "text/css; charset=utf-8"],
+  ...["/app.js", "/state.js", "/api.js", "/mock.js", "/codex.js", "/codex-renderer.js", "/project-ai.js", "/project-model-picker.js"].map(file => [file, "application/javascript; charset=utf-8"])
 ]);
 for (const name of ["eggist-logo.png", "eggist-logo@1.5x.png", "eggist-logo@2x.png", "eggist-logo@3x.png", "eggist-logo@4x.png"]) {
   PUBLIC_FILES.set("/assets/brand/" + name, "image/png");
 }
+for (const name of ['openai.svg', 'deepseek.svg']) PUBLIC_FILES.set('/assets/models/' + name, 'image/svg+xml');
+for(const name of ["work-board.js","work-board-state.js","assets/agent-ball.js"])PUBLIC_FILES.set("/"+name,"application/javascript; charset=utf-8");
+PUBLIC_FILES.set("/assets/vendor/marked.min.js", "application/javascript; charset=utf-8");
 const emojiRoot = path.join(STATIC_ROOT, "assets/emoji/fluent");
 if (fs.existsSync(path.join(emojiRoot, "manifest.json"))) {
   const manifest = JSON.parse(fs.readFileSync(path.join(emojiRoot, "manifest.json"), "utf8"));
@@ -244,6 +255,18 @@ function callSerpAPI(query, num) {
   });
 }
 
+/* ---------- Codex 接入路由 ---------- */
+const createCodexRoutes = require("./codexHarness/index.cjs");
+const projectAiRoutes = require("./project-ai.cjs")({ sendJson, readBody });
+const excludeThread = id => projectAiRoutes.ownsThread(id) || workBoard.ownsThread(id);
+const codexRoutes = createCodexRoutes({ sendJson, readBody, corsHeaders, excludeThread });
+const { ChatProjectStore } = require("./codexHarness/chat-project-store.cjs");
+const chatRoutes = createCodexRoutes({ sendJson, readBody, projects: new ChatProjectStore(), prefix: "/codex/chat/", excludeThread });
+const localStore = require("./localStore.cjs")({ sendJson, readBody });
+const workProjects = require("./work-projects.cjs")({sendJson,readBody});
+const workBoard = require("./work-board.cjs")({sendJson,readBody,manager:workProjects.manager});
+const settings = require("./settings.cjs")({sendJson,readBody,busy:()=>[workBoard,projectAiRoutes,codexRoutes,chatRoutes].some(r=>r.isBusy?.())||!!workProjects.manager.pending});
+
 /* ---------- 请求处理 ---------- */
 const server = http.createServer(async (req, res) => {
   res._reqOrigin = req.headers.origin;
@@ -256,6 +279,29 @@ const server = http.createServer(async (req, res) => {
 
   const url = new URL(req.url, "http://localhost");
   const pathname = url.pathname;
+  if(pathname.startsWith("/settings/")){await settings.handle(req,res,pathname);return;}
+  if(pathname.startsWith("/work-board/")) {await workBoard.handle(req,res,pathname);return;}
+  if(pathname==="/work-projects"||pathname.startsWith("/work-projects/")) {await workProjects.handle(req,res,pathname);return;}
+
+  if (pathname.startsWith("/storage/")) {
+    if (["/storage/codex", "/storage/chatgpt"].includes(pathname) && !createCodexRoutes.isLocalRequest(req)) {
+      sendJson(res, 403, { message: "请从本机 Eggist 页面访问 Codex 记录" });
+      return;
+    }
+    const handled = await localStore.handle(req, res, pathname);
+    if (handled) return;
+  }
+
+  if (pathname.startsWith("/codex/")) {
+    const routes = pathname.startsWith("/codex/chat/") ? chatRoutes : codexRoutes;
+    const handled = await routes.handle(req, res, pathname);
+    if (handled) return;
+  }
+
+  if (pathname.startsWith("/workspace/ai/")) {
+    await projectAiRoutes.handle(req, res, pathname);
+    return;
+  }
 
   if (req.method === "GET" && pathname === "/health") {
     sendJson(res, 200, {
@@ -443,4 +489,5 @@ server.listen({ port: PORT, host: HOST }, () => {
   console.log("[Eggist Proxy] listening on http://" + HOST + ":" + PORT);
   console.log("[Eggist Proxy] model:", DEFAULT_MODEL);
   console.log("[Eggist Proxy] configured:", !!API_KEY);
+  console.log("[Eggist Proxy] data:", localStore.dir);
 });

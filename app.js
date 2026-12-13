@@ -2,6 +2,20 @@
    app.js · 渲染与交互
    ========================================================= */
 const S = Store.state;
+const chatTurns = new Map();
+const chatQueues = new Map();
+let boardDragSession = null;
+let boardRenderPending = false;
+
+function deferBoardPaintDuringDrag() {
+  if (!boardDragSession) return false;
+  if (boardDragSession.project !== Store.project() || S.view !== 'workspace' || S.mode === 'chat') {
+    boardDragSession.finish();
+    return false;
+  }
+  boardRenderPending = true;
+  return true;
+}
 
 /* ---------------- 基础工具 ---------------- */
 const $ = (sel, root = document) => root.querySelector(sel);
@@ -33,37 +47,180 @@ function uid(prefix) {
   return prefix + "_" + Date.now().toString(36) + Math.random().toString(36).slice(2, 5);
 }
 
+/* Project business integration owns its controls and storage; CodexUI is a frozen test surface. */
+const businessCatalogs = new Map();
+let projectPicker, businessPaintFrame;
+const businessPaintQueue = new Map();
+const businessAI = window.ProjectAI?.create({
+  contains: (p, c) => S.projects.includes(p) && p.board.cards.includes(c),
+  onChange(p, card) {
+    const final = card.finalTurn || (p.board.finalTurn?.cardId===card.id ? p.board.finalTurn : null);
+    const pending = card.messages?.findLast(m => m.pending);
+    if (final?.cardId === card.id && final.awaitingReply && pending && pending.id !== final.afterMessageId) setBoardFinalReply(p, card, pending);
+    syncChatEntry(card, p);
+    Store.scheduleSave();
+    businessPaintQueue.set(p.id + ":" + card.id, {p, card});
+    if (businessPaintFrame) return;
+    businessPaintFrame = requestAnimationFrame(() => {
+      businessPaintFrame = null;
+      for (const {p, card} of businessPaintQueue.values()) {
+        if (Store.project() !== p || S.view !== "workspace" || !p.board.cards.includes(card)) continue;
+        renderSidebar();
+        const node = getCardEl(card.id);
+        if (card.type === "work" && node) {
+          node.dataset.workStatus = card.aiStatus || "idle";
+          node.querySelector(".pa-orbit")?.classList.toggle("is-running", card.aiStatus === "running");
+          const label = node.querySelector(".pa-work-head>span:nth-child(2)");
+          if (label) label.textContent = businessStatus(card);
+          const title = node.querySelector(".pa-work-title"); if (title) title.textContent = card.title;
+          const item = node.querySelector(".pa-work-item>span:last-child");
+          if (item) item.textContent = card.aiItem ? ProjectAI.itemSummary(card.aiItem) : businessStatus(card);
+        } else if (S.mode !== "chat") renderBoard();
+        if (S.mode !== "board" && S.activeChatCardId === card.id) renderChat();
+        updateSendAvailability();
+      }
+      businessPaintQueue.clear(); updateBusinessTimes();
+    });
+  }
+});
+function businessStatus(card) {
+  return ({idle:"尚未开始",starting:"正在连接",running:"进行中",approval:"等待审批",stopping:"正在停止",reconciling:"正在核对",completed:"已完成",failed:"执行失败",interrupted:"已停止"})[card.aiStatus] || "尚未开始";
+}
+function businessSelection() {
+  return S.aiSelection || {kind:"chat",provider:"deepseek",modelId:S.modelId,effort:null};
+}
+function rememberBusinessSelection(selection) {
+  S.aiSelection = {...selection};
+  const p = Store.project(); if (p) p.aiSelection = {...selection};
+  if (selection.provider === "deepseek") S.modelId = selection.modelId;
+  Store.save();
+}
+function businessCatalog(p = Store.project(), kind = businessSelection().kind) {
+  return businessCatalogs.get(p?.id + ":" + kind);
+}
+function refreshBusinessModels(p = Store.project(), kind = businessSelection().kind, force = false) {
+  if (!p || !businessAI) return;
+  const key = p.id + ":" + kind, old = businessCatalogs.get(key);
+  if (old?.pending || (!force && old && Date.now() - old.at < 30000)) return old?.pending;
+  const entry = {at:Date.now(), models:old?.models || {data:[]}};
+  businessCatalogs.set(key,entry);
+  entry.pending = businessAI.context(p,kind,force).then(data => {
+    Object.assign(entry, data); delete entry.error;
+    if (Store.project() === p && businessSelection().kind === kind) {
+      let selection = businessSelection();
+      if (selection.provider === "chatgpt" && !selection.modelId) {
+        const preset = ProjectModelPicker.buildPresets(data.models)[0];
+        selection = {...selection,...preset};
+      }
+      rememberBusinessSelection(ProjectModelPicker.normalizeSelection(selection, data.models, S.availableModels));
+    }
+  }).catch(error => {entry.error = error.message;}).finally(() => {
+    delete entry.pending;
+    if (Store.project() === p && S.view === "workspace" && businessSelection().kind === kind) {
+      projectPicker?.update({selection:businessSelection(),models:entry.models,deepseekModels:S.availableModels});
+      updateBusinessPermission();
+    }
+  });
+  return entry.pending;
+}
+function updateBusinessTimes() {
+  for (const el of document.querySelectorAll('#view-workspace [data-topic-time]')) {
+    const card = Store.card(el.dataset.topicTime); if (card) el.textContent = ProjectAI.formatTime(card.aiTiming);
+  }
+}
+function updateBusinessPermission() {
+  const select=$("#project-ai-permission");if(!select)return;
+  const work=businessSelection().kind==="work";
+  select.hidden=!work;
+  const wrap=select.closest('.work-permission-wrap');
+  if(wrap)wrap.hidden=!work;
+  const mode=$("#dock .node-chip, #empty-composer .node-chip");
+  if(mode)mode.hidden=work;
+  const project=$("#dock .dock-project, #empty-composer .dock-project");
+  if(project)project.hidden=!work;
+  const modes=businessCatalog()?.health?.allowedSandboxModes || ["read-only"];
+  select.innerHTML=modes.map(mode=>'<option value="'+esc(mode)+'">'+(mode==="workspace-write"?'项目内修改':'只读')+'</option>').join('');
+  select.value=Store.project()?.aiSandbox || businessCatalog()?.health?.defaults?.sandbox || modes[0];
+  if(wrap)wrap.dataset.permission=select.value;
+  const kind=$("#dock .dock-kind, #empty-composer .dock-kind");
+  if(kind){kind.dataset.kind=work?'work':'chat';kind.innerHTML=icon(work?'i-bolt':'i-message')+'<span>'+(work?'WORK':'CHAT')+'</span>';
+    kind.setAttribute('aria-label',work?'当前 Work，切换到 Chat':'当前 Chat，切换到 Work');kind.title=work?'切换到 Chat':'切换到 Work';}
+}
+function createWorkCard(opts = {}) {
+  WorkBoard.openWorkPicker({point:opts.point,sourceIds:opts.from?[opts.from.id]:[]});return null;
+}
+function legacyCreateWorkCard(opts = {}) {
+  const source = opts.from;
+  const card = createChatCard({point:opts.point, title:opts.title || "新的 Work"});
+  if (!card) return null;
+  Object.assign(card,{type:"work",w:284,chatThread:false,kicker:"Work",aiStatus:"idle",model:"",aiTiming:{elapsedMs:0,activeSince:null}});
+  if (source) card.boardContext = [source.title,source.desc,...(source.messages || []).map(m => m.text)].filter(Boolean).join("\n\n");
+  const previous = businessSelection();
+  rememberBusinessSelection({kind:"work",provider:"chatgpt",modelId:previous.provider === "chatgpt" ? previous.modelId : "",effort:previous.provider === "chatgpt" ? previous.effort : null});
+  syncChatEntry(card); Store.save(); refreshBusinessModels(Store.project(),"work");
+  return card;
+}
+function newWorkFromSelection() {
+  const sources=boardContextCards();closeModal();closePopover();WorkBoard.openWorkPicker({sourceIds:sources.map(c=>c.id)});return;
+}
+function legacyNewWorkFromSelection() {
+  const cards = boardContextCards();
+  Store.pushHistory();
+  const card = createWorkCard({from:cards[0],title:cards[0] ? "关于「"+cards[0].title+"」的 Work" : "新的 Work"});
+  if (card && cards.length > 1) card.boardContext = cards.map(c => [c.title,c.desc,...(c.messages || []).map(m=>m.text)].filter(Boolean).join("\n")).join("\n\n");
+  closeModal(); closePopover(); renderAll(); focusDock();
+}
+async function sendBusinessTurn(card,p,text,attachments,selection,useDraft) {
+  const originalDraft = S.draft, originalAttachments = S.attachments;
+  const sentDraftVersion=card.composerDraft?.version || 0;
+  const inheritedImages = !card.aiBinding?.threadId && card.branchFrom ? branchDisplayMessages(card).filter(m => !(card.messages || []).includes(m)).flatMap(m => m.attachments || []).filter(a => a.type === 'image') : [];
+
+  if (card.type !== "work") {
+    const previous = card.finalTurn || (p.board.finalTurn?.cardId===card.id ? p.board.finalTurn : null);
+    writeTopicFinalTurn(p,card,{cardId:card.id,text,awaitingReply:true,afterMessageId:card.messages?.at(-1)?.id,
+      anchorMessageId:previous?.cardId === card.id && !previous.messageId ? previous.anchorMessageId : boardContinuationAnchor(card)});
+  }
+  renderAll();
+  try {await businessAI.send(card,p,text,attachments,{inheritedImages,...selection,sandbox:p.aiSandbox,onAccepted() {
+    const unchanged=(card.composerDraft?.version || 0)===sentDraftVersion &&
+      (!card.composerDraft || (card.composerDraft.text===originalDraft && JSON.stringify(card.composerDraft.attachments)===JSON.stringify(originalAttachments)));
+    if (useDraft && unchanged) {card.composerDraft={text:'',attachments:[],version:sentDraftVersion+1};Store.scheduleSave();}
+    if (useDraft && unchanged && Store.project() === p && composerCard() === card && S.draft === originalDraft && JSON.stringify(S.attachments)===JSON.stringify(originalAttachments)) {
+      S.draft="";S.attachments=[];Store.saveDraft();
+      const input=$("#dock-input");if(input){input.value="";input.style.height="28px";}
+      $(".attach-row",$("#view-workspace"))?.remove();updateSendAvailability();
+    }
+  }});}
+  catch (error) {
+    toast(error.message,"i-x");
+  }
+}
+
 /* 轻量 Markdown → HTML */
 function mdToHtml(md) {
-  const inline = (s) => esc(s)
-    .replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>")
-    .replace(/`([^`]+)`/g, "<code>$1</code>");
-  const lines = String(md || "").split(/\n/);
-  let html = "";
-  let listType = null;
-  const closeList = () => {
-    if (listType) { html += "</" + listType + ">"; listType = null; }
-  };
-  lines.forEach((raw) => {
-    const line = raw.trim();
-    if (!line) { closeList(); return; }
-    if (/^###\s+/.test(line)) { closeList(); html += "<h3>" + inline(line.replace(/^###\s+/, "")) + "</h3>"; return; }
-    if (/^##\s+/.test(line)) { closeList(); html += "<h2>" + inline(line.replace(/^##\s+/, "")) + "</h2>"; return; }
-    if (/^#\s+/.test(line)) { closeList(); html += "<h1>" + inline(line.replace(/^#\s+/, "")) + "</h1>"; return; }
-    if (/^>\s?/.test(line)) { closeList(); html += "<blockquote>" + inline(line.replace(/^>\s?/, "")) + "</blockquote>"; return; }
-    if (/^[-*]\s+/.test(line)) {
-      if (listType !== "ul") { closeList(); html += "<ul>"; listType = "ul"; }
-      html += "<li>" + inline(line.replace(/^[-*]\s+/, "")) + "</li>"; return;
+  const template = document.createElement('template');
+  template.innerHTML = marked.parse(String(md || ''), {gfm:true,breaks:false,async:false});
+  const allowed = new Set(['P','BR','STRONG','EM','DEL','CODE','PRE','BLOCKQUOTE','UL','OL','LI',
+    'H1','H2','H3','H4','H5','H6','HR','A','TABLE','THEAD','TBODY','TR','TH','TD']);
+  for (const el of [...template.content.querySelectorAll('*')]) {
+    if (!allowed.has(el.tagName)) {
+      if (['SCRIPT','STYLE','IFRAME','OBJECT','SVG','MATH'].includes(el.tagName)) el.remove();
+      else el.replaceWith(...el.childNodes);
+      continue;
     }
-    if (/^\d+\.\s+/.test(line)) {
-      if (listType !== "ol") { closeList(); html += "<ol>"; listType = "ol"; }
-      html += "<li>" + inline(line.replace(/^\d+\.\s+/, "")) + "</li>"; return;
+    const href = el.tagName === 'A' ? el.getAttribute('href') : null;
+    const start = el.tagName === 'OL' ? el.getAttribute('start') : null;
+    for (const attr of [...el.attributes]) el.removeAttribute(attr.name);
+    if (href && /^(https?:|mailto:)/i.test(href)) {
+      el.setAttribute('href',href);el.setAttribute('target','_blank');el.setAttribute('rel','noopener noreferrer');
+      el.setAttribute('title',href);
+      if (/^https?:\/\//i.test(el.textContent.trim())) {
+        try {el.textContent = new URL(href).hostname.replace(/^www\./,'');} catch {}
+      }
     }
-    closeList();
-    html += "<p>" + inline(line) + "</p>";
-  });
-  closeList();
-  return html;
+    if (start && /^\d+$/.test(start)) el.setAttribute('start',start);
+  }
+  return template.innerHTML;
 }
 
 /* ---------------- 浮层工具 ---------------- */
@@ -82,6 +239,7 @@ function toast(msg, ico = "i-check") {
 
 function openModal(html, cls = "") {
   const root = $("#modal-root");
+  delete root.dataset.workTaskId;
   root.innerHTML = '<div class="modal ' + cls + '">' + html + "</div>";
   root.classList.add("open");
   root.setAttribute("aria-hidden", "false");
@@ -90,6 +248,7 @@ function openModal(html, cls = "") {
 }
 function closeModal() {
   const root = $("#modal-root");
+  delete root.dataset.workTaskId;
   root.classList.remove("open");
   root.setAttribute("aria-hidden", "true");
   root.innerHTML = "";
@@ -149,6 +308,7 @@ function viewLabel() {
   if (S.view === "home") return "首页";
   if (S.view === "results") return "成果库";
   if (S.view === "history") return "聊天记录";
+  if (S.view === "codex") return "ChatGPT";
   return S.mode === "split" ? "双栏" : S.mode === "board" ? "白板" : "对话";
 }
 
@@ -165,7 +325,15 @@ let chatEndingPosition;
 function setMode(mode, endingMessageId) {
   if(mode!==S.mode)WhiteboardObjects.cancelResize();
   const previous = S.mode;
-  if (mode === "chat" && (previous !== "chat" || S.view !== "workspace")) openChatLists[S.activeProjectId] = true;
+  const pendingChatPosition = workspaceMotion?.position;
+  // Finish the previous layout before measuring: rapid reversals must not use
+  // an intermediate animated width as their next coordinate reference.
+  finishWorkspaceMotion(false);
+  boardFocusAnimation?.cancel();
+  const preserveBoardCenter = S.view === "workspace" &&
+    ((previous === "board" && mode === "split") || (previous === "split" && mode === "board"));
+  const oldCanvas = preserveBoardCenter ? $("#board-canvas").getBoundingClientRect() : null;
+  const oldView = preserveBoardCenter && {...Store.project().board.view};
   const workspace = $("#view-workspace");
   const canAnimate = S.view === "workspace" && mode !== previous &&
     (mode === "split" || previous === "split") &&
@@ -173,15 +341,14 @@ function setMode(mode, endingMessageId) {
   const before = canAnimate ? workspaceRects() : null;
   if (S.view === "workspace" && previous !== "board") {
     const scroll = $("#chat-scroll");
-    const position = workspaceMotion?.position;
+    const position = pendingChatPosition;
     lastChatPosition = position && !position.alignEnd && position.thread === scroll.dataset.thread
       ? position : readChatPosition();
   }
-  finishWorkspaceMotion(false);
-  if (before) boardFocusAnimation?.cancel();
   const target = composerCard();
+  if(WorkBoard.detailCard())WorkBoard.selectionChanged();
   if (mode === "board" && S.mode !== "board" && target && !S.selectedCardIds.length && !S.selectedMessageRefs?.length) setCardSelection([target.id]);
-  if (mode !== "board" && S.mode === "board" && target) S.activeChatCardId = target.id;
+  if (mode !== "board" && S.mode === "board" && target && !Store.card(S.activeChatCardId)?.workVersion) S.activeChatCardId = target.id;
   S.view = "workspace";
   S.mode = mode;
   chatEndingPosition = endingMessageId ? {
@@ -190,7 +357,15 @@ function setMode(mode, endingMessageId) {
   const position = chatEndingPosition || lastChatPosition;
   if (before) workspaceMotion = { mode, outgoing: mode === "split" ? null : mode === "chat" ? "board" : "chat", animations: [], position };
   renderAll({ keepChat: previous !== "board" && mode !== "board" });
-  if (mode === "split" && previous === "board") correctBoardView(false, $(".board-draft"));
+  if (oldCanvas && oldView) {
+    const canvas = $("#board-canvas").getBoundingClientRect();
+    const view = Store.project().board.view;
+    view.x = oldView.x + (canvas.width - oldCanvas.width) / 2;
+    view.y = oldView.y + (canvas.height - oldCanvas.height) / 2;
+    applyBoardTransform();
+    updateLinks();
+    Store.scheduleSave();
+  }
   if (mode !== "board" && !chatEndingPosition) restoreChatPosition(position);
   if (before) animateWorkspace(before, previous);
 }
@@ -219,7 +394,7 @@ function syncWorkspacePanes() {
 
 function finishWorkspaceMotion(restore = true) {
   if (!workspaceMotion) return;
-  const { animations, position, correctDraft } = workspaceMotion;
+  const { animations, position, correctDraft, focusPreview } = workspaceMotion;
   workspaceMotion = null;
   delete $("#view-workspace").dataset.front;
   $("#board-pane").style.removeProperty("--motion-board-inset");
@@ -227,7 +402,7 @@ function finishWorkspaceMotion(restore = true) {
   for (const animation of animations) animation.cancel();
   syncWorkspacePanes();
   if (restore && S.view === "workspace" && S.mode !== "board") restoreChatPosition(position);
-  if (restore && correctDraft) correctBoardView(true, $(".board-draft"));
+  if (restore && correctDraft) correctBoardView(true, focusPreview && boardMessageEl(focusPreview.cardId,focusPreview.messageId));
   updateMinimap();
 }
 
@@ -318,7 +493,7 @@ function animateWorkspace(before, previous) {
   });
 }
 function openSection(section) {
-  if (section === "results") { S.view = "results"; renderAll(); return; }
+  if (section === "results") { setMode("board"); return; }
   if (section === "chat" && !S.activeChatCardId) {
     const p = Store.project();
     const first = (p?.chats || []).find((h) => h.cardId && Store.card(h.cardId));
@@ -333,12 +508,14 @@ const projectSessions = new Map();
 function openProject(id, opts = {}) {
   finishWorkspaceMotion();
   openProjects[id] = true;
+  openChatLists[id] = true;
   if (id !== S.activeProjectId) {
     projectSessions.set(S.activeProjectId, {
       activeChatCardId: S.activeChatCardId, selectedCardIds: S.selectedCardIds.slice(), selectedMessageId: S.selectedMessageId,
       inputMode: S.inputMode, inputCardId: S.inputCardId
     });
     S.activeProjectId = id;
+    S.aiSelection = Store.project()?.aiSelection || {kind:"chat",provider:"deepseek",modelId:S.modelId,effort:null};
     const last = projectSessions.get(id);
     S.activeChatCardId = Store.card(last?.activeChatCardId)?.id || null;
     setCardSelection((last?.selectedCardIds || []).filter(cardId => Store.card(cardId)));
@@ -346,6 +523,7 @@ function openProject(id, opts = {}) {
       Store.card(cardId).messages?.some(m => m.id === last?.selectedMessageId)) ? last.selectedMessageId : null;
     if (Store.card(last?.inputCardId)) setComposerTarget(last.inputMode, last.inputCardId);
     else setComposerTarget("new");
+    restoreTopicDraft(composerCard());
     Store.clearHistory();
   }
   S.view = "workspace";
@@ -364,7 +542,8 @@ function renderSidebar() {
 
   // 顶部导航
   $$(".side-nav .nav-item").forEach((el) => {
-    el.classList.toggle("active", el.dataset.nav === "home" ? S.view === "home" : S.view === "workspace");
+    const nav = el.dataset.nav;
+    el.classList.toggle("active", S.view === nav);
   });
 
   const active = Store.project();
@@ -373,27 +552,22 @@ function renderSidebar() {
     const isActive = p.id === S.activeProjectId;
     const open = openProjects[p.id] ?? isActive;
     const chatsOpen = openChatLists[p.id] ?? true;
-    const cards = p.board.cards.length;
-    const chats = (p.chats || []).length;
     const threadRows = isActive && open ? (p.chats || []).filter(h => h.cardId && Store.card(h.cardId)).map(h =>
       '<button class="project-thread' + (S.activeChatCardId === h.cardId ? " active" : "") +
       '" data-action="select-chat" data-id="' + esc(h.id) + '" title="' + esc(h.title) + '">' +
-      icon("i-message") + '<span>' + esc(h.title) + "</span></button>").join("") : "";
-    const results = (p.results || []).length;
+      icon(Store.card(h.cardId)?.type === "work" ? "i-bolt" : "i-message") + '<span>' + esc(h.title) + "</span></button>").join("") : "";
+    const workRows=isActive&&open?WorkBoard.sidebarHTML(p):"";
     return (
       '<div class="project-item ' + (isActive ? "active " : "") + (open ? "open" : "") + '" data-project="' + p.id + '">' +
-        '<div class="project-row" data-project-row="' + p.id + '">' +
+        '<button type="button" class="project-row" data-project-row="' + p.id + '" aria-expanded="' + open + '">' +
           '<span class="p-ico">' + icon("i-folder") + "</span>" +
           '<span class="p-name">' + esc(p.name) + "</span>" +
-          '<button class="icon-btn tiny" data-action="toggle-project" data-id="' + p.id + '" title="' + (open ? "收起项目" : "展开项目") + '" aria-label="' + (open ? "收起项目" : "展开项目") + '" aria-expanded="' + open + '">' + icon("i-chevron-right", "p-chev") + "</button>" +
-        "</div>" +
+        "</button>" +
         '<div class="project-children">' +
-          '<button class="project-child ' + (isActive && S.view === "workspace" && S.mode === "board" ? "active" : "") + '" data-section="board">' + icon("i-grid") + "<span>白板</span><span class=\"child-count\">" + cards + "</span></button>" +
-          '<div class="project-chat-row"><button class="project-child ' + (isActive && S.view === "workspace" && S.mode === "chat" ? "active" : "") + '" data-section="chat" aria-expanded="' + chatsOpen + '" aria-controls="project-threads-' + esc(p.id) + '">' + icon("i-message") + "<span>对话</span><span class=\"child-count\">" + chats + '</span></button>' +
-          '<button class="icon-btn tiny" data-action="toggle-chats" data-id="' + esc(p.id) + '" aria-label="' + (chatsOpen ? "收起对话列表" : "展开对话列表") + '" title="' + (chatsOpen ? "收起对话列表" : "展开对话列表") + '" aria-expanded="' + chatsOpen + '" aria-controls="project-threads-' + esc(p.id) + '">' + icon("i-chevron-right", "chat-chev") + '</button>' +
+          '<button class="project-child ' + (isActive && S.view === "workspace" && S.mode === "board" ? "active" : "") + '" data-section="board">' + icon("i-grid") + "<span>白板</span></button>" +
+          '<div class="project-chat-row"><button class="project-child ' + (isActive && S.view === "workspace" && S.mode === "chat" ? "active" : "") + '" data-section="chat" aria-expanded="' + chatsOpen + '" aria-controls="project-threads-' + esc(p.id) + '">' + icon("i-message") + "<span>对话</span></button>" +
           '<button class="icon-btn tiny" data-action="new-chat" data-id="' + esc(p.id) + '" title="新建对话" aria-label="新建对话">' + icon("i-plus") + "</button></div>" +
-          '<div class="project-threads" id="project-threads-' + esc(p.id) + '"' + (chatsOpen ? "" : " hidden") + '>' + threadRows + "</div>" +
-          '<button class="project-child ' + (isActive && S.view === "results" ? "active" : "") + '" data-section="results">' + icon("i-egg-cracked") + "<span>成果库</span><span class=\"child-count\">" + results + "</span></button>" +
+          '<div class="project-threads" id="project-threads-' + esc(p.id) + '"' + (chatsOpen ? "" : " hidden") + '>' + threadRows + workRows + "</div>" +
         "</div>" +
       "</div>"
     );
@@ -405,6 +579,7 @@ function renderSidebar() {
 
 function toggleProject(id) {
   openProjects[id] = !(openProjects[id] ?? (id === S.activeProjectId));
+  if (openProjects[id]) openChatLists[id] = true;
   renderSidebar();
 }
 
@@ -443,6 +618,10 @@ function renderTopbar() {
   const crumb = $("#crumb");
   if (S.view === "home") {
     crumb.innerHTML = '<span class="brand-cn">Eggist</span><span class="crumb-sep">/</span><span class="crumb-sub">首页</span>';
+  } else if (S.view === "codex") {
+    crumb.innerHTML = '<b>ChatGPT</b><span class="crumb-sep">/</span><span class="crumb-sub">' + (window.CodexUI?.mode() || "Codex") + '</span>';
+  } else if (S.view === "work-projects") {
+    crumb.textContent = "工作台 / WORK 项目";
   } else {
     crumb.innerHTML =
       '<b>' + esc(p ? p.name : "项目") + "</b>" +
@@ -469,6 +648,17 @@ function renderWorkspace(keepChat) {
 }
 
 function renderAll({ keepChat = false } = {}) {
+  document.body.classList.toggle("wb-active",S.view==="workspace"&&S.mode!=="chat"&&!!Store.selectedCards().find(c=>c.workVersion));
+  if(document.getElementById("wb-composer"))document.getElementById("wb-composer").hidden=!document.body.classList.contains("wb-active");
+  if(S.view==="workspace")queueMicrotask(()=>WorkBoard.resumePicker());
+  pruneTasks();
+  for (const card of Store.project()?.board.cards || []) {
+    if (card.branchFrom && card.title?.startsWith('白板参考材料：')) {
+      card.title = (Store.card(card.branchFrom.cardId)?.title || '对话') + '分支';
+      syncChatEntry(card);
+      Store.scheduleSave();
+    }
+  }
   WhiteboardObjects.trackWorkspace();
   if (!WhiteboardObjects.finishEdit(false)) return;
   if (S.inputCardId && !composerCard()) setComposerTarget("new");
@@ -480,13 +670,18 @@ function renderAll({ keepChat = false } = {}) {
   $("#view-home").classList.toggle("active", S.view === "home");
   $("#view-results").classList.toggle("active", S.view === "results");
   $("#view-history").classList.toggle("active", S.view === "history");
+  $("#view-codex").classList.toggle("active", S.view === "codex");
+  $("#view-work-projects").classList.toggle("active", S.view === "work-projects");
+  if(S.view === "work-projects") window.WorkProjectsUI?.open();
   $("#view-workspace").classList.toggle("active", S.view === "workspace");
   renderWorkspace(keepChat);
+  if (S.view === "codex") window.CodexUI?.render();
   renderDock(selection);
+  WorkBoard.afterPaint();
   renderRightPanel();
+  AppPreferences.translateApp();
   restoreChatPosition(chatEndingPosition);
   if (S.view === "home") renderHome();
-  if (S.view === "results") renderResults();
   if (S.view === "history") renderHistory();
 }
 
@@ -529,6 +724,7 @@ function saveReaction(projectId, cardId, messageId, reaction) {
   if (!Store.commitBoard(project => {
     const card = project.board.cards.find(c => c.id === cardId);
     const target = messageId ? card.messages.find(m => m.id === messageId) : card;
+    if (messageId && reaction) rememberBoardMessagePosition(Store.card(cardId), target);
     if (reaction) target.reaction = reaction; else delete target.reaction;
   }, projectId)) return;
   closePopover();
@@ -583,6 +779,7 @@ function cancelBoardTool() {
 
 /* ---------------- 白板：卡片 ---------------- */
 const TYPE_META = {
+  work: { icon: "i-bolt", label: "Work" },
   chat: { icon: "i-message", label: "对话集" },
   passage: { icon: "i-message", label: "对话片段" },
   user: { icon: "i-user", label: "用户" },
@@ -599,11 +796,28 @@ function cardIcon(c) {
 }
 
 function cardHTML(c, idx) {
+  if (c.type==="work-project" || c.type==="work") return WorkBoard.html(c);
   if (WhiteboardObjects.isObject(c)) return WhiteboardObjects.html(c);
+  if (c.type === "work") return ProjectAI.workCardHTML(c, S.selectedCardIds.includes(c.id), icon);
+  if (c.type === "result" || c.type === "folder") return "";
   const threaded = isConversationCard(c);
   const typeMeta = TYPE_META[c.type] || TYPE_META.chat;
   const model = Store.model(c.model || S.modelId);
   const selected = S.selectedCardIds.includes(c.id);
+  if (threaded) {
+    const rounds = (c.messages || []).filter(m => m.role === "user").length || c.meta?.rounds || 0;
+    const branches = boardBranches(c).length || c.meta?.branches || 0;
+    return '<div class="card type-chat thread-card' + (selected ? ' selected' : '') + '" data-card-id="' + esc(c.id) +
+      '" style="left:' + c.x + 'px;top:' + c.y + 'px;width:217px;--i:' + idx + '">' +
+      '<div class="thread-card-head"><span>对话 ' + rounds + '</span><span>分支 ' + branches + '</span>' +
+      '<button class="card-menu-btn" data-action="card-menu" data-id="' + esc(c.id) + '" title="更多" aria-label="' + esc(c.title) + '更多操作">' + icon('i-more') + '</button></div>' +
+      (c.reaction ? '<button class="thread-card-emoji" data-action="reaction-card" data-id="' + esc(c.id) + '" aria-label="更换话题表情">' + emojiImage(c.reaction) + '</button>' :
+        '<button class="thread-card-emoji empty" data-action="reaction-card" data-id="' + esc(c.id) + '" aria-label="为话题添加表情">' + icon('i-plus') + '</button>') +
+      '<h3 class="thread-card-title">' + esc(c.title || '新的对话') + '</h3>' +
+      '<p class="thread-card-hint">选中卡片，在下方开始对话</p>' +
+      '<span class="port left" data-port="left" data-id="' + esc(c.id) + '"></span>' +
+      '<span class="port right" data-port="right" data-id="' + esc(c.id) + '"></span></div>';
+  }
   const kicker = c.kicker || typeMeta.label;
   const hasMsgs = (c.messages || []).length > 0;
   const lastAnswer = (c.messages || []).findLast(m => m.role === "ai" || m.role === "assistant");
@@ -617,41 +831,10 @@ function cardHTML(c, idx) {
   if (c.reaction) headRight += '<button class="generic-card-reaction" data-action="reaction-card" data-id="' + esc(c.id) + '" aria-label="更换或清除卡片表情">' + emojiImage(c.reaction) + "</button>";
   headRight += '<button class="card-menu-btn" data-action="card-menu" data-id="' + c.id + '" title="更多">' + icon("i-more") + "</button>";
 
-  let body = "";
-  if (c.type === "result") {
-    const r = c.result || {};
-    body =
-      '<div class="result-thumb">' +
-        '<span class="rt-sun"></span><span class="rt-hill"></span><span class="rt-hill two"></span><span class="rt-line"></span>' +
-        '<span class="rt-label">' + esc(r.type || "调研文档") + "</span>" +
-      "</div>" +
-      '<div class="card-body"><h3 class="card-title">' + esc(c.title) + '</h3><p class="card-desc">' + esc(c.desc || "") + "</p></div>" +
-      '<div class="result-actions">' +
-        '<button class="ra-main" data-action="open-result" data-id="' + (r.refId || "") + '">' + icon("i-arrow-up-right") + "打开 Work</button>" +
-        '<button class="ra-icon" data-action="export-md" data-id="' + (r.refId || "") + '" title="导出 Markdown">' + icon("i-download") + "</button>" +
-        '<button class="ra-icon" data-action="share" data-id="' + (r.refId || "") + '" title="分享">' + icon("i-share") + "</button>" +
-      "</div>";
-  } else if (c.type === "folder") {
-    const f = c.folder || { count: 0, items: [] };
-    body =
-      '<div class="folder-stack">' +
-        '<div class="folder-sheet"></div>' +
-        '<div class="folder-sheet"></div>' +
-        '<div class="folder-sheet"><b>' + esc((f.items && f.items[0]) || c.title) + "</b><i>" + esc((f.items && f.items[1]) || "共 " + f.count + " 份成果") + "</i></div>" +
-      "</div>" +
-      '<div class="card-body"><h3 class="card-title">' + esc(c.title) + '</h3><p class="card-desc">' + esc(c.desc || "") + "</p>" +
-        '<div class="folder-count">' + icon("i-folder") + "共 " + f.count + " 份成果</div></div>";
-  } else {
-    const tags = (c.tags || []).map((t) =>
-      '<span class="tag ' + (t.tone || "") + '">' + esc(t.text) + "</span>"
-    ).join("");
-    body =
-      '<div class="card-body">' +
-        '<h3 class="card-title">' + esc(c.title || "") + "</h3>" +
-        (description ? '<p class="card-desc">' + esc(description) + "</p>" : "") +
-        (tags ? '<div class="card-tags">' + tags + "</div>" : "") +
-      "</div>";
-  }
+  const tags = (c.tags || []).map(t => '<span class="tag ' + (t.tone || '') + '">' + esc(t.text) + '</span>').join('');
+  const body = '<div class="card-body"><h3 class="card-title">' + esc(c.title || '') + '</h3>' +
+    (description ? '<p class="card-desc">' + esc(description) + '</p>' : '') +
+    (tags ? '<div class="card-tags">' + tags + '</div>' : '') + '</div>';
 
   let expandHTML = "";
   if (hasMsgs && expand > 0 && !threaded) {
@@ -731,7 +914,7 @@ function renderBoardTool() {
   if (S.tool !== "select") {
     const tips = {
       chat: "点击画布任意位置，创建一张对话卡片",
-      result: "选择一张卡片创建 Work",
+      work: "点击画布，创建一个 Work 工作话题",
       sticky: "点击画布，放下一张便签",
       text: "点击画布，开始写一段文本",
       frame: "点击画布，框住一组卡片",
@@ -756,21 +939,84 @@ function setComposerTarget(mode, cardId = null) {
   S.inputCardId = cardId;
 }
 
-function selectComposerCard(card) {
+function restoreTopicDraft(card) {
+  const draft=card?.composerDraft;
+  S.draft=draft?.text || '';
+  S.attachments=JSON.parse(JSON.stringify(draft?.attachments || []));
+  Store.saveDraft(false);
+}
+
+function rememberVisibleFinalTurn(p) {
+  const final=p.board.finalTurn,card=p.board.cards.find(c=>c.id===final?.cardId);
+  if (card) {
+    card.finalTurn=final;
+    if (!card.composerDraft && !final.messageId) card.composerDraft={text:final.text||'',attachments:[]};
+  }
+}
+
+function writeTopicFinalTurn(p,card,turn,show = !p.board.finalTurn || p.board.finalTurn.cardId===card.id) {
+  rememberVisibleFinalTurn(p);
+  card.finalTurn=turn;
+  if (show) p.board.finalTurn=turn;
+}
+
+function openTopicFinalTurn(card) {
+  const p=Store.project();
+  if (!p || !card || card.type==='work' || !isConversationCard(card) || WhiteboardObjects.isObject(card)) return;
+  rememberVisibleFinalTurn(p);
+  if (!card.finalTurn) {
+    const sources=new Set(boardBranches(card).map(c=>c.branchFrom.messageId));
+    const latest=(card.messages || []).findLast(m=>(m.role==='ai'||m.role==='assistant')&&!m.reaction&&!sources.has(m.id));
+    card.finalTurn=latest && !card.composerDraft?.text ? {cardId:card.id,messageId:latest.id,anchorMessageId:boardContinuationAnchor(card)} :
+      {cardId:card.id,text:card.composerDraft?.text||'',anchorMessageId:boardContinuationAnchor(card)};
+  }
+  p.board.finalTurn=card.finalTurn;
+  Store.scheduleSave();
+}
+
+function ensureVisibleFinalTurn(p) {
+  const final=p.board.finalTurn;
+  if (!final) return;
+  const card=p.board.cards.find(c=>c.id===final.cardId);
+  if (!card || card.type==='work') {
+    p.board.finalTurn=null;
+    const replacement=p.board.cards.find(c=>c.finalTurn && c.type!=='work') || p.board.cards.find(c=>c.type==='chat');
+    if (replacement) openTopicFinalTurn(replacement);
+    return;
+  }
+  const reply=card.messages?.find(m=>m.id===final.messageId);
+  if (final.messageId && (!reply || reply.reaction || boardBranches(card).some(c=>c.branchFrom.messageId===reply.id))) {
+    p.board.finalTurn={cardId:card.id,text:card.composerDraft?.text||'',anchorMessageId:reply?.id || boardContinuationAnchor(card)};
+  }
+  rememberVisibleFinalTurn(p);
+}
+
+function selectComposerCard(card, {openFinal = true, restoreDraft = true} = {}) {
+  if (card?.aiBinding || card?.type === "work") {
+    const kind = card.type === "work" ? "work" : "chat";
+    const last = businessSelection();
+    S.aiSelection = {kind,provider:"chatgpt",modelId:card.aiBinding?.model || card.model || (last.provider === "chatgpt" ? last.modelId : ""),effort:card.aiEffort || (last.provider === "chatgpt" ? last.effort : null)};
+  } else if (card?.messages?.length && !card.aiBinding) {
+    S.aiSelection = {kind:"chat",provider:"deepseek",modelId:card.model || S.modelId,effort:null};
+  }
   const mode = card?.messages?.length ? "continue" : card?.branchFrom ? "branch" : "new";
   setComposerTarget(mode, card?.id);
+  if (openFinal) openTopicFinalTurn(card);
+  if (restoreDraft) restoreTopicDraft(card);
+  else {S.draft='';S.attachments=[];Store.saveDraft(false);}
 }
 
 function selectBoardComposerCard() {
+  if(S.selectedCardIds.some(id=>{const c=Store.card(id);return c?.type==="work"||c?.type==="work-project";}))return;
   if (S.mode !== "board") return;
   const refs = S.selectedMessageRefs || [];
   const selected = S.selectedCardIds.length === 1 && !refs.length ? Store.card(S.selectedCardIds[0]) :
     !S.selectedCardIds.length && refs.length === 1 ? Store.card(refs[0].cardId) : null;
-  if (WhiteboardObjects.isObject(selected)) return;
-  selectComposerCard(selected);
+  if (WhiteboardObjects.isObject(selected)) {selectComposerCard(null);return;}
+  const saved=refs.length===1 && !!boardMessageEl(refs[0].cardId,refs[0].messageId)?.closest('.board-saved');
+  const node= saved && isBoardNodeCard(selected,refs[0].messageId);
+  selectComposerCard(selected,{openFinal:!saved||node,restoreDraft:!saved||node});
 }
-
-let boardDraftTarget;
 
 function selectedBoardComposer() {
   const card = composerCard();
@@ -780,39 +1026,52 @@ function selectedBoardComposer() {
 }
 
 function updateBoardDraft(activate = false) {
-  const existing = $(".board-draft");
-  if (S.view !== "workspace" || S.mode === "chat") {
-    if (activate) boardDraftTarget = null;
-    existing?.remove();
-    return null;
-  }
+  const p = Store.project();
   const card = selectedBoardComposer();
-  const target = card && S.activeProjectId + ":" + card.id;
-  const root = card && getCardEl(card.id);
-  if (!root || root.hidden || !S.draft.trim() || (!activate && boardDraftTarget !== target)) {
-    boardDraftTarget = null;
-    existing?.remove();
-    return null;
+  if (activate && card && card.type!=='work' && isConversationCard(card)) {
+    const current = card.finalTurn || (p.board.finalTurn?.cardId===card.id ? p.board.finalTurn : null);
+    if (p.board.finalTurn?.cardId!==card.id || current?.cardId !== card.id || current.messageId || current.text !== S.draft) {
+      writeTopicFinalTurn(p,card,{cardId:card.id, text:S.draft,
+        anchorMessageId:current?.cardId === card.id && !current.messageId ? current.anchorMessageId : boardContinuationAnchor(card)},true);
+      updateFoldedBranches();
+      paintSelection();
+      Store.scheduleSave();
+    }
   }
-  const thread = boardThreadEl(card.id);
-  const parent = thread && !thread.hidden ? thread : $("#cards-layer");
-  const preview = existing || document.createElement("aside");
-  if (!existing) {
-    preview.className = "board-draft";
-    preview.innerHTML = '<p></p>';
-  }
-  boardDraftTarget = target;
-  const body = $("p", preview);
-  if (body.textContent !== S.draft) body.textContent = S.draft;
-  if (parent === thread) {
-    preview.style.cssText = "";
-  } else {
-    preview.style.left = card.x + "px";
-    preview.style.top = (card.y + root.offsetHeight + 16) + "px";
-    preview.style.maxWidth = Math.round(root.offsetWidth * .9) + "px";
-  }
-  if (preview.parentNode !== parent) parent.append(preview);
-  return preview;
+  return $('.board-final .board-draft');
+}
+
+function setBoardFinalReply(p, card, reply) {
+  if (!reply || card.type === "work") return;
+  const previous = card.finalTurn || (p.board.finalTurn?.cardId===card.id ? p.board.finalTurn : null);
+  writeTopicFinalTurn(p,card,{cardId:card.id, messageId:reply.id,
+    anchorMessageId:previous?.cardId === card.id && !previous.messageId ? previous.anchorMessageId : boardContinuationAnchor(card),
+    boardX:previous?.cardId === card.id ? previous.boardX || 0 : 0,
+    boardY:previous?.cardId === card.id ? previous.boardY || 0 : 0});
+}
+
+function boardContinuationAnchor(card) {
+  const sources = new Set(boardBranches(card).map(branch => branch.branchFrom.messageId));
+  const saved = (card.messages || []).filter(message => message.reaction || sources.has(message.id));
+  const selected = S.selectedMessageRefs?.find(ref => ref.cardId === card.id && saved.some(message => message.id === ref.messageId));
+  return selected?.messageId || saved.at(-1)?.id || null;
+}
+
+function positionBoardFinalTurn(p) {
+  const final = p.board.finalTurn;
+  const thread = final && boardThreadEl(final.cardId);
+  const node = thread?.querySelector('.board-final');
+  if (!node || !node.getClientRects().length) return;
+  const source = final.anchorMessageId ? boardMessageEl(final.cardId, final.anchorMessageId) :
+    [...thread.querySelectorAll('.board-saved > .board-message')].at(-1);
+  node.style.translate = '0px 0px';
+  if (!source || source.closest('.board-final')) return;
+  const scale = p.board.view?.scale || 1;
+  const anchor = source.getBoundingClientRect();
+  const target = node.getBoundingClientRect();
+  const dx = (anchor.left + anchor.width / 2 - target.left - target.width / 2) / scale;
+  const dy = (anchor.bottom - target.top) / scale + 50;
+  node.style.translate = dx + 'px ' + dy + 'px';
 }
 
 const INPUT_MODE_LABELS = { continue: "继续当前对话", new: "NewCHAT", branch: "新分支" };
@@ -827,7 +1086,7 @@ function boardMessageHTML(message) {
     '" data-message-id="' + esc(message.id) + '"' + (message.pending ? ' data-board-stream' : '') +
     ' style="translate:' + (Number(message.boardX) || 0) + 'px ' + (Number(message.boardY) || 0) + 'px">' +
     reactionControl(message) +
-    (user ? '' : '<div class="board-model"><span class="board-model-icon">' + icon("i-bot") + '</span><span class="board-message-model">' +
+    (user ? '' : '<div class="board-model"><span class="board-model-icon">' + modelLogo(message.model) + '</span><span class="board-message-model">' +
       esc(message.demo ? "演示回复" : model.name || model.short) + '</span></div>' +
       '<h3 class="board-message-title">' + esc(message.summary || (message.pending ? "正在回复…" : message.error ? "回复未完成" : message.summaryStatus === "pending" ? "正在生成总结…" : message.summaryStatus === "failed" ? "总结暂不可用" : "对话回复")) + '</h3>') +
     (!user && message.pending ? '<span class="board-reason"' + (thinking ? '' : ' hidden') + '>思考中</span>' : '') +
@@ -855,6 +1114,10 @@ function boardBranches(card) {
     .sort((a, b) => a.branchOrder - b.branchOrder);
 }
 
+function isBoardNodeCard(card,messageId) {
+  return !!card && !!messageId && boardBranches(card).some(branch=>branch.branchFrom.messageId===messageId);
+}
+
 function branchName(order) {
   let suffix = "";
   for (let n = order; n > 0; n = Math.floor((n - 1) / 26)) {
@@ -864,8 +1127,7 @@ function branchName(order) {
 }
 
 function branchIsFolded(branch, parent) {
-  if (branch.branchClosed != null) return branch.branchClosed;
-  return composerCard() !== branch && hiddenBoardMessages(parent).some(m => m.id === branch.branchFrom.messageId);
+  return false;
 }
 
 function foldedBoardBranches(card) {
@@ -873,23 +1135,24 @@ function foldedBoardBranches(card) {
 }
 
 function boardThreadContents(card, folded) {
-  if (card.threadClosed) return "";
-  const messages = card.messages || [];
-  const hidden = hiddenBoardMessages(card);
-  const favorites = hidden.filter(m => m.reaction);
-  const hiddenRounds = Math.max(1, hidden.filter(m => m.role === "user").length);
-  const canToggleHistory = hidden.length || card.historyOpen;
-  return (favorites.length ? '<div class="board-favorites">' + favorites.map(m => boardMessageHTML(m)).join("") + "</div>" : "") +
-    (canToggleHistory ? '<button class="thread-fold" data-action="toggle-history" data-id="' + esc(card.id) + '" aria-expanded="' +
-      !!card.historyOpen + '">' + icon("i-layers") + (card.historyOpen ? "收起历史" : "已折叠 " + hiddenRounds + " 条对话") + "</button>" : "") +
-    messages.slice(hidden.length).map(m => boardMessageHTML(m)).join("") +
-    (folded.length ? '<div class="branch-index">' + folded.map(branch => {
-      const prompt = branch.messages?.find(m => m.role === "user");
-      const preview = prompt?.text || prompt?.attachments?.[0]?.name || "";
-      return '<button class="thread-fold" data-action="toggle-branch" data-id="' + esc(branch.id) + '">' +
-        icon("i-branch") + '<span class="branch-fold-name">' + esc(branch.title) + "</span>" +
-        (preview ? '<span class="branch-fold-preview">' + esc(preview.slice(0, 38)) + "</span>" : "") + "</button>";
-    }).join("") + "</div>" : "");
+  const p = Store.project();
+  const final = p.board.finalTurn;
+  const sources = new Set(boardBranches(card).map(branch => branch.branchFrom.messageId));
+  const saved = (card.messages || []).filter(m => m.reaction || sources.has(m.id));
+  let html = saved.map(m => '<div class="board-saved" data-saved-id="' + esc(m.id) + '">' + boardMessageHTML(m) + '</div>').join('');
+  if (final?.cardId !== card.id) return html;
+  const reply = card.messages?.find(m => m.id === final.messageId);
+  if (final.messageId && !reply) return html;
+  if (saved.includes(reply)) return html;
+  let content;
+  if (reply && !reply.pending) {
+    content = boardMessageHTML({...reply, boardX:reply.boardX ?? final.boardX, boardY:reply.boardY ?? final.boardY});
+  } else {
+    const prompt = reply && card.messages.find(m => m.id === reply.replyTo);
+    content = '<aside tabindex="0" data-message-id="' + esc(final.messageId || 'draft:' + card.id) + '" class="board-draft' + (reply?.pending ? ' thinking' : '') + '" style="translate:' + (final.boardX || 0) + 'px ' + (final.boardY || 0) + 'px"><p>' +
+      esc(prompt?.text || final.text || ((prompt?.attachments?.length || card.composerDraft?.attachments?.length) ? '附件提问' : '在下方输入，开始对话')) + '</p>' + (reply?.pending ? '<span class="board-thinking" aria-label="思考中"></span>' : '') + '</aside>';
+  }
+  return html + '<div class="board-final" data-final-card="' + esc(card.id) + '">' + content + '</div>';
 }
 
 function boardThreadEl(id) {
@@ -901,7 +1164,7 @@ function positionBoardThread(card) {
   const root = getCardEl(card.id);
   if (!thread || !root) return;
   thread.style.left = card.x + "px";
-  thread.style.top = card.y + root.offsetHeight + 16 + "px";
+  thread.style.top = card.y + root.offsetHeight + 50 + "px";
 }
 
 function boardMessageEl(cardId, messageId) {
@@ -909,88 +1172,92 @@ function boardMessageEl(cardId, messageId) {
 }
 
 function placeBoardBranches(p) {
-  const stack = p.board.cards.filter(c => !c.branchFrom || !Store.card(c.branchFrom.cardId)).map(c => ({ card: c, visible: true }));
-  const visited = new Set();
-  while (stack.length) {
-    const { card, visible } = stack.shift();
-    if (visited.has(card.id)) continue;
-    visited.add(card.id);
-    const root = getCardEl(card.id);
-    const thread = boardThreadEl(card.id);
-    if (root) root.hidden = !visible;
-    if (thread) thread.hidden = !visible;
-    if (visible) positionBoardThread(card);
-    let nextY = -Infinity;
-    let branchIndexOffset = 24;
-    for (const branch of boardBranches(card)) {
-      const show = visible && !card.threadClosed && !branchIsFolded(branch, card);
-      if (show && !branch.branchManual) {
-        const source = boardMessageEl(card.id, branch.branchFrom.messageId);
-        branch.x = card.x + (card.w || 250) + 64;
-        const message = card.messages?.find(m => m.id === branch.branchFrom.messageId);
-        branch.y = Math.max(nextY, source ? thread.offsetTop + source.offsetTop + (Number(message?.boardY) || 0) : card.y + 36);
-        const el = getCardEl(branch.id);
-        const list = boardThreadEl(branch.id);
-        if (el) {
-          el.hidden = false;
-          el.style.left = branch.x + "px";
-          el.style.top = branch.y + "px";
-        }
-        if (list) list.hidden = false;
-        nextY = branch.y + (el?.offsetHeight || 100) + (list?.offsetHeight || 0) + 48;
-      }
-      if (show) branchIndexOffset = Math.max(branchIndexOffset, branch.x - card.x - (card.w || 250) + (branch.w || 250) + 24);
-      stack.push({ card: branch, visible: show });
-    }
-    const index = thread?.querySelector(".branch-index");
-    if (index) {
-      index.style.left = "calc(100% + " + branchIndexOffset + "px)";
-      index.style.top = (thread.querySelector('[data-action="toggle-history"]')?.offsetTop || 0) + "px";
-    }
+  for (const card of p.board.cards) {
+    const root = getCardEl(card.id), thread = boardThreadEl(card.id);
+    if (root) root.hidden = false;
+    if (thread) thread.hidden = false;
+    positionBoardThread(card);
   }
+  // Saved replies retain world bases; linked dragging applies one shared offset.
+  const world = $('#board-world').getBoundingClientRect();
+  const scale = p.board.view?.scale || 1;
+  const saved = [...document.querySelectorAll('#cards-layer .board-saved')].map(wrapper => {
+    const thread = wrapper.closest('[data-thread-id]');
+    const card = Store.card(thread.dataset.threadId);
+    const node = wrapper.querySelector('.board-message');
+    const message = card?.messages?.find(m => m.id === node?.dataset.messageId);
+    if (!message) return null;
+    if (!message.boardPosition) {
+      const rect = node.getBoundingClientRect();
+      message.boardPosition = {x:(rect.left-world.left)/scale-(Number(message.boardX)||0),
+        y:(rect.top-world.top)/scale-(Number(message.boardY)||0)};
+    }
+    return {wrapper,thread,message};
+  }).filter(Boolean);
+  for (const {wrapper,thread,message} of saved) {
+    Object.assign(wrapper.style,{position:'absolute',left:(message.boardPosition.x-thread.offsetLeft)+'px',
+      top:(message.boardPosition.y-thread.offsetTop)+'px'});
+  }
+  positionBoardFinalTurn(p);
+}
+
+function rememberBoardMessagePosition(card, message) {
+  if (!card) return;
+  if (message.boardPosition) return;
+  const node = boardMessageEl(card.id,message.id);
+  if (!node || !node.getClientRects().length) return;
+  const rect = node.getBoundingClientRect(), world = $('#board-world').getBoundingClientRect();
+  const scale = Store.project().board.view?.scale || 1;
+  message.boardPosition = {x:(rect.left-world.left)/scale-(Number(message.boardX)||0),
+    y:(rect.top-world.top)/scale-(Number(message.boardY)||0)};
 }
 
 function updateFoldedBranches() {
   if (S.mode === "chat") return;
-  let layoutChanged = false;
+  if (deferBoardPaintDuringDrag()) return;
+  ensureVisibleFinalTurn(Store.project());
   for (const thread of $$("#cards-layer [data-thread-id]")) {
     const card = Store.card(thread.dataset.threadId);
     if (!card) continue;
-    const folded = foldedBoardBranches(card);
-    const signature = folded.map(c => c.id).join(",");
-    if (thread.dataset.folded !== signature) {
-      thread.innerHTML = boardThreadContents(card, folded);
-      thread.dataset.folded = signature;
-      layoutChanged = true;
+    const html = boardThreadContents(card, []);
+    if (thread._contents !== html) {
+      thread.innerHTML = html;
+      thread._contents = html;
     }
   }
-  if (layoutChanged) placeBoardBranches(Store.project());
+  placeBoardBranches(Store.project());
   updateLinks();
 }
 
 function renderBoard() {
+  if (deferBoardPaintDuringDrag()) return;
   WhiteboardObjects.trackWorkspace();
   if (!WhiteboardObjects.finishEdit(false)) return;
   const p = Store.project();
   if (!p) return;
+  ensureVisibleFinalTurn(p);
   const layer = $("#cards-layer");
-  const cards = p.board.cards || [];
+  WorkBoard.beforePaint();
+  const balls=new Map([...layer.querySelectorAll(".wb-work agent-ball")].map(el=>[el.closest("[data-card-id]").dataset.cardId,el]));
+  const cards = (p.board.cards || []).filter(c=>!["result","folder"].includes(c.type));
   renderBoardTool();
   layer.innerHTML = cards.map((c, i) => {
     const root = cardHTML(c, i);
     if (!isConversationCard(c) || WhiteboardObjects.isObject(c)) return root;
     const folded = foldedBoardBranches(c);
     return root + '<section class="board-thread" data-thread-id="' + esc(c.id) +
-      '" data-folded="' + esc(folded.map(branch => branch.id).join(",")) +
-      '" style="width:' + (c.w || 250) + 'px">' + boardThreadContents(c, folded) + "</section>";
+      '" style="width:217px">' + boardThreadContents(c, folded) + "</section>";
   }).join("");
+  for(const [id,ball] of balls){const slot=layer.querySelector('[data-card-id="'+id+'"] agent-ball');if(slot){ball.state=slot.state;slot.replaceWith(ball);}}
+  WorkBoard.afterPaint();
+  // Measure replies and Final Turn only after the current view scale is applied.
+  ensureBoardView(true);
+  applyBoardTransform();
   placeBoardBranches(p);
   updateBoardDraft();
   $("#board-count").textContent = cards.length + " 张卡片";
 
   // 画布视图
-  ensureBoardView(true);
-  applyBoardTransform();
   requestAnimationFrame(() => { updateLinks(); updateMinimap(); });
   paintSelection();
 }
@@ -1000,7 +1267,7 @@ function ensureBoardView(silent) {
   if (!p) return;
   if (p.board.view && !silent) return;
   if (!p.board.view) {
-    const cards = p.board.cards || [];
+    const cards = (p.board.cards || []).filter(c=>!["result","folder"].includes(c.type));
     if (!cards.length) {
       p.board.view = { x: 80, y: 120, scale: 1 };
     } else {
@@ -1058,6 +1325,23 @@ function updateLinks() {
     const r = el.getBoundingClientRect();
     return { x: (r.left - origin.left) / scale, y: (r.top - origin.top) / scale, w: r.width / scale, h: r.height / scale };
   };
+  const highlightedTurns = new Set();
+  const highlightedBranches = new Set();
+  const highlightedSources = new Set();
+  const markPath = (cardId, messageId, visited = new Set()) => {
+    if (visited.has(cardId)) return;
+    visited.add(cardId);
+    const card = Store.card(cardId);
+    if (!card) return;
+    const nodes = [...(boardThreadEl(cardId)?.querySelectorAll('.board-saved > .board-message,.board-final > .board-message,.board-final > .board-draft') || [])];
+    const end = messageId ? nodes.findIndex(node => node.dataset.messageId === messageId) : nodes.length - 1;
+    for (const node of nodes.slice(0, end + 1)) highlightedTurns.add(node);
+    if (card.branchFrom) {
+      highlightedBranches.add(card.id);
+      markPath(card.branchFrom.cardId, card.branchFrom.messageId, visited);
+    }
+  };
+  for (const item of linkedBoardSelection()) markPath(item.cardId, item.messageId);
   let html = "";
   (p.board.links || []).forEach((l) => {
     const a = Store.card(l.from);
@@ -1069,17 +1353,20 @@ function updateLinks() {
     const ah = cardHeight(a, aEl);
     const bh = cardHeight(b, bEl);
     const message = b.branchFrom?.cardId === a.id && boardMessageEl(a.id, b.branchFrom.messageId);
-    const source = message ? bounds(message) : aEl?.dataset.resizing === 'true' ? bounds(aEl) : { x: a.x, y: a.y, w: a.w || 250, h: ah };
-    const target = bEl?.dataset.resizing === 'true' ? bounds(bEl) : { x: b.x, y: b.y, h: bh };
-    const x1 = source.x + source.w;
+    const source = message ? bounds(message) : aEl ? bounds(aEl) : { x: a.x, y: a.y, w: a.w || 250, h: ah };
+    const target = bEl ? bounds(bEl) : { x: b.x, y: b.y, h: bh };
+    const rightward = target.x >= source.x + source.w / 2;
+    const x1 = rightward ? source.x + source.w : source.x;
     const y1 = source.y + source.h / 2;
-    const x2 = target.x;
+    const x2 = rightward ? target.x : target.x + target.w;
     const y2 = target.y + target.h / 2;
     const dx = Math.max(40, Math.abs(x2 - x1) / 2);
-    const path = "M" + x1 + " " + y1 + " C" + (x1 + dx) + " " + y1 + ", " + (x2 - dx) + " " + y2 + ", " + x2 + " " + y2;
-    const selectedBranch = message && (message.classList.contains("selected") || bEl?.classList.contains("selected"));
-    html += '<path class="link-path' + (selectedBranch ? " thread-branch-selected" : "") + '" d="' + path +
-      '" marker-end="url(#arrow-head)"></path>';
+    const direction = rightward ? 1 : -1;
+    const path = "M" + x1 + " " + y1 + " C" + (x1 + direction * dx) + " " + y1 + ", " + (x2 - direction * dx) + " " + y2 + ", " + x2 + " " + y2;
+    const selectedBranch = highlightedBranches.has(b.id) || (!b.branchFrom && (S.selectedCardIds.includes(a.id) || S.selectedCardIds.includes(b.id)));
+    if (message && selectedBranch) highlightedSources.add(message);
+    html += '<path class="link-path' + (selectedBranch ? " selected" : "") + '" d="' + path +
+      '" data-branch-link="' + esc(b.id) + '"></path>';
   });
   for (const list of $$("#cards-layer .board-thread:not([hidden])")) {
     const root = getCardEl(list.dataset.threadId);
@@ -1095,21 +1382,24 @@ function updateLinks() {
         mid + ' ' + y2 + ',' + x2 + ' ' + y2 + '"></path>';
     }
     let from = bounds(root);
-    let first = true;
-    for (const child of Array.from(list.children).filter(el => el.matches(".board-message,.thread-fold"))) {
-      const to = bounds(child);
-      if (!(first && child.matches(".thread-fold"))) {
-        const selected = child.classList.contains("selected");
-        const x1 = from.x + from.w / 2, x2 = to.x + to.w / 2, y1 = from.y + from.h, y2 = to.y;
-        const mid = (y1 + y2) / 2;
-        html += '<path class="link-path' + (selected ? " thread-selected" : "") + '" d="M' + x1 + ' ' + y1 +
-          ' C' + x1 + ' ' + mid + ',' + x2 + ' ' + mid + ',' + x2 + ' ' + y2 + '"></path>';
+    for (const child of list.querySelectorAll('.board-saved > .board-message,.board-final > .board-message,.board-final > .board-draft')) {
+      if (child.closest('.board-final') && p.board.finalTurn?.anchorMessageId) {
+        const anchor = boardMessageEl(list.dataset.threadId, p.board.finalTurn.anchorMessageId);
+        if (anchor && anchor !== child) from = bounds(anchor);
       }
+      const to = bounds(child);
+      const x1 = from.x + from.w / 2, x2 = to.x + to.w / 2;
+      const y1 = from.y + from.h, y2 = to.y;
+      const mid = (y1 + y2) / 2;
+      const path = Math.abs(x1 - x2) < 0.5 ? 'M' + x1 + ' ' + y1 + ' L' + x2 + ' ' + y2 :
+        'M' + x1 + ' ' + y1 + ' C' + x1 + ' ' + mid + ',' + x2 + ' ' + mid + ',' + x2 + ' ' + y2;
+      html += '<path class="link-path' + (highlightedTurns.has(child) ? ' selected' : '') +
+        '" data-turn-link d="' + path + '"></path>';
       from = to;
-      first = false;
     }
   }
   group.innerHTML = html;
+  $$("#cards-layer .board-message").forEach(el => el.classList.toggle("branch-path-source", highlightedSources.has(el)));
 }
 
 function updateMinimap() {
@@ -1166,7 +1456,7 @@ function allBoardSelectionItems() {
   for (const c of Store.project()?.board.cards || []) {
     const el = getCardEl(c.id);
     if (visibleBoardElement(el)) items.push({kind:"card",cardId:c.id,el});
-    for (const node of boardThreadEl(c.id)?.querySelectorAll(".board-message[data-message-id]") || []) {
+    for (const node of boardThreadEl(c.id)?.querySelectorAll(".board-message[data-message-id],.board-draft[data-message-id]") || []) {
       if (visibleBoardElement(node)) items.push({kind:"message",cardId:c.id,messageId:node.dataset.messageId,el:node});
     }
   }
@@ -1174,30 +1464,64 @@ function allBoardSelectionItems() {
 }
 function setBoardSelection(ids, refs, focus = null) {
   S.selectedCardIds = [...new Set(ids)].filter(id => Store.card(id));
-  const covered = new Set(chatGroupIds(S.selectedCardIds));
+  const covered = new Set(S.selectedCardIds);
   const seen = new Set();
   S.selectedMessageRefs = refs.filter(ref => {
     const key = ref.cardId + ":" + ref.messageId;
-    if (covered.has(ref.cardId) || seen.has(key) || !Store.card(ref.cardId)?.messages?.some(m=>m.id===ref.messageId)) return false;
+    if (covered.has(ref.cardId) || seen.has(key) || !(Store.card(ref.cardId)?.messages?.some(m=>m.id===ref.messageId) || (Store.project().board.finalTurn?.cardId === ref.cardId && ref.messageId === "draft:" + ref.cardId))) return false;
     seen.add(key); return true;
   }).map(ref=>({cardId:ref.cardId,messageId:ref.messageId}));
   S.selectedMessageId = focus || (S.selectedMessageRefs.length === 1 ? S.selectedMessageRefs[0].messageId : null);
 }
 function boardSelectionItems() {
+  if (boardDragSession) return boardDragSession.selection;
   const all = allBoardSelectionItems();
   const available = new Set(all.filter(i=>i.kind==="message").map(i=>i.cardId+":"+i.messageId));
   const before=S.selectedMessageRefs || [],refs=before.filter(ref=>available.has(ref.cardId+":"+ref.messageId));
   const focus=before.some(ref=>ref.messageId===S.selectedMessageId)&&!refs.some(ref=>ref.messageId===S.selectedMessageId)?null:S.selectedMessageId;
   setBoardSelection(S.selectedCardIds, refs, focus);
-  const keys = new Set(S.selectedMessageRefs.map(ref=>ref.cardId+":"+ref.messageId));
-  return all.filter(item=>item.kind==="card" ? S.selectedCardIds.includes(item.cardId) : keys.has(item.cardId+":"+item.messageId));
+  return linkedBoardSelection(all);
+}
+// Keep explicit selection as the user's intent; expand the same graph for paint and drag.
+function linkedBoardSelection(all = null) {
+  if (!all && boardDragSession) return boardDragSession.selection;
+  all ||= allBoardSelectionItems();
+  const cards = new Set(S.selectedCardIds);
+  const key = (cardId,messageId) => cardId+":"+messageId;
+  const messages = new Set((S.selectedMessageRefs || []).map(ref=>key(ref.cardId,ref.messageId)));
+  const p = Store.project();
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const card of p.board.cards) {
+      if (card.branchFrom && messages.has(key(card.branchFrom.cardId,card.branchFrom.messageId)) && !cards.has(card.id)) {
+        cards.add(card.id); changed = true;
+      }
+      let downstream = cards.has(card.id);
+      for (const message of card.messages || []) {
+        const id = key(card.id,message.id);
+        if (messages.has(id)) downstream = true;
+        if (downstream && !messages.has(id)) { messages.add(id); changed = true; }
+      }
+      const final = p.board.finalTurn;
+      if (final?.cardId === card.id && (cards.has(card.id) || (final.anchorMessageId ? messages.has(key(card.id,final.anchorMessageId)) : downstream))) {
+        for (const item of all.filter(i=>i.cardId===card.id && i.el.closest('.board-final'))) {
+          const id = key(card.id,item.messageId);
+          if (!messages.has(id)) { messages.add(id); changed = true; }
+        }
+      }
+    }
+  }
+  return all.filter(item=>item.kind==='card' ? cards.has(item.cardId) : messages.has(key(item.cardId,item.messageId)));
 }
 function boardContextCards() {
   const cards = Store.selectedCards().slice();
-  const covered = new Set(chatGroupIds(S.selectedCardIds));
+  const covered = new Set(S.selectedCardIds);
   for (const ref of S.selectedMessageRefs || []) {
     if (covered.has(ref.cardId)) continue;
-    const c=Store.card(ref.cardId),message=c?.messages?.find(m=>m.id===ref.messageId);
+    const c=Store.card(ref.cardId);
+    const final=Store.project().board.finalTurn;
+    const message=c?.messages?.find(m=>m.id===ref.messageId) || (final?.cardId === ref.cardId && ref.messageId === "draft:" + ref.cardId ? {role:"user",text:final.text} : null);
     if (message) cards.push({...c,title:message.text?.slice(0,40)||"选中消息",desc:message.text||"",messages:[message]});
   }
   return cards;
@@ -1229,13 +1553,17 @@ function positionToolbarMenus(bar,bounds) {
     Object.assign(menu.style,{position:'fixed',left:x+'px',top:y+'px',bottom:'auto',right:'auto',margin:'0'});
   }
 }
+function closeFloatingToolbarMenus(bar) {
+  bar.querySelectorAll('.wb-toolbar-menu').forEach(menu=>{if(menu.matches(':popover-open'))menu.hidePopover();menu.hidden=true;});
+  bar.querySelectorAll('[aria-expanded="true"]').forEach(button=>button.setAttribute('aria-expanded','false'));
+}
 function positionSelectionToolbar() {
+  if (boardDragSession?.dragging) return;
   const bars = [$("#object-toolbar"), $("#selection-bar")].filter(Boolean);
   const bar = bars.find(el=>el.id==="object-toolbar" ? !el.hidden : el.classList.contains("show"));
   const hide = el => {
     el.dataset.offscreen="true";
-    el.querySelectorAll(".wb-toolbar-menu").forEach(menu=>{if(menu.matches(':popover-open'))menu.hidePopover();menu.hidden=true;});
-    el.querySelectorAll('[aria-expanded="true"]').forEach(button=>button.setAttribute("aria-expanded","false"));
+    closeFloatingToolbarMenus(el);
   };
   if (!bar || S.view!=="workspace" || S.mode==="chat" || S.tool!=="select") {bars.forEach(hide);return;}
   bars.filter(el=>el!==bar).forEach(hide);
@@ -1243,15 +1571,12 @@ function positionSelectionToolbar() {
   const area=canvas.getBoundingClientRect(), host=pane.getBoundingClientRect();
   const bounds={left:Math.max(area.left,host.left)+8,right:Math.min(area.right,host.right)-8,
     top:Math.max(area.top,host.top)+8,bottom:Math.min(area.bottom,host.bottom)-8};
-  for(const header of [$("#topbar"),pane.querySelector(".split-board-header")]) {
-    if(visibleBoardElement(header)) bounds.top=Math.max(bounds.top,header.getBoundingClientRect().bottom+8);
-  }
   const intersects=(a,b)=>a.left<b.right&&a.right>b.left&&a.top<b.bottom&&a.bottom>b.top;
   const items=boardSelectionItems();
   const rects=items.map(item=>item.el.getBoundingClientRect()).filter(b=>intersects(b,bounds));
   if(!rects.length || bounds.right<=bounds.left || bounds.bottom<=bounds.top) {hide(bar);return;}
-  const anchor={left:Math.min(...rects.map(b=>Math.max(bounds.left,b.left))),right:Math.max(...rects.map(b=>Math.min(bounds.right,b.right))),
-    top:Math.min(...rects.map(b=>Math.max(bounds.top,b.top))),bottom:Math.max(...rects.map(b=>Math.min(bounds.bottom,b.bottom)))};
+  const anchor={left:Math.min(...rects.map(b=>b.left)),right:Math.max(...rects.map(b=>b.right)),
+    top:Math.min(...rects.map(b=>b.top)),bottom:Math.max(...rects.map(b=>b.bottom))};
   bar.dataset.offscreen="false";
   const controls=pane.querySelector('.board-controls');
   if(bar.dataset.inline==='true' && bar.parentElement===controls && area.height<280){
@@ -1263,35 +1588,13 @@ function positionSelectionToolbar() {
   const width=bar.offsetWidth,height=bar.offsetHeight;
   const clamp=(v,min,max)=>Math.max(min,Math.min(Math.max(min,max),v));
   const x=clamp((anchor.left+anchor.right-width)/2,bounds.left,bounds.right-width);
-  const clearance=items.length===1 && Store.card(items[0].cardId)?.type==='note' ? 44 : 12;
+  const clearance=16;
   const above=anchor.top-clearance-height, below=anchor.bottom+clearance;
   let y=above>=bounds.top ? above : below+height<=bounds.bottom ? below :
     anchor.top-bounds.top>bounds.bottom-anchor.bottom ? bounds.top : bounds.bottom-height;
   y=clamp(y,bounds.top,bounds.bottom-height);
-  const obstacles=[...document.querySelectorAll("#board-pane .board-toolbar,#board-zoom,#board-minimap,#board-pane .board-status,#dock-wrap,.board-draft,.thread-toggle,#cards-layer .card,#cards-layer .board-message")]
-    .filter(visibleBoardElement).map(el=>el.getBoundingClientRect()).filter(b=>intersects(b,bounds));
-  const candidates=[{x,y}];
-  for(const o of obstacles)candidates.push({x:o.right+8,y},{x:o.left-width-8,y});
-  candidates.push({x,y:clamp(y===above?below:above,bounds.top,bounds.bottom-height)});
-  for(const o of obstacles){
-    candidates.push({x,y:o.top-height-8},{x,y:o.bottom+8},{x:o.left-width-8,y},{x:o.right+8,y});
-  }
-  const fits=point=>point.x>=bounds.left&&point.x+width<=bounds.right+.5&&point.y>=bounds.top&&point.y+height<=bounds.bottom+.5;
-  const clear=point=>!obstacles.some(o=>intersects({left:point.x,right:point.x+width,top:point.y,bottom:point.y+height},o));
-  let chosen=candidates.find(point=>fits(point)&&clear(point));
-  if(!chosen){
-    // Narrow panes may require moving across both axes to avoid the dock and tools.
-    const xs=[x,bounds.left,bounds.right-width],ys=[y,bounds.top,bounds.bottom-height,...candidates.map(p=>p.y)];
-    chosen=ys.flatMap(y=>xs.map(x=>({x,y}))).find(point=>fits(point)&&clear(point));
-  }
-  if(!chosen && area.height<280 && controls){
-    controls.prepend(bar);bar.dataset.inline='true';
-    Object.assign(bar.style,{position:'static',maxWidth:'none',left:'auto',top:'auto',transform:'none'});
-    positionToolbarMenus(bar,bounds);return;
-  }
-  if(!chosen)chosen={x,y};
-  bar.style.left=(chosen.x-host.left)+"px";bar.style.top=(chosen.y-host.top)+"px";
-  bar.dataset.menuSide=chosen.y+height+110>bounds.bottom ? "above" : "below";
+  bar.style.left=(x-host.left)+"px";bar.style.top=(y-host.top)+"px";
+  bar.dataset.menuSide=y+height+110>bounds.bottom ? "above" : "below";
   positionToolbarMenus(bar,bounds);
   if(selectionToolbarResizeObserver){
     const observed=[bar,...items.map(item=>item.el)];
@@ -1301,18 +1604,26 @@ function positionSelectionToolbar() {
   }
 }
 function updateCardSelection() {
+  WorkBoard.selectionChanged();
+  updateFoldedBranches();
   paintSelection();
   renderDock();
-  updateFoldedBranches();
   updateBoardDraft();
 }
 function paintSelection() {
-  boardSelectionItems();
+  const selected = new Set(boardSelectionItems().map(item=>item.el));
   $$("#cards-layer .card").forEach((el) => {
-    el.classList.toggle("selected", S.selectedCardIds.includes(el.dataset.cardId));
+    el.classList.toggle("selected", selected.has(el));
   });
-  $$("#cards-layer .board-message[data-message-id]").forEach(el => {
-    el.classList.toggle("selected", S.selectedMessageRefs.some(ref=>ref.cardId===el.closest("[data-thread-id]").dataset.threadId && ref.messageId===el.dataset.messageId));
+  $$("#cards-layer .board-message[data-message-id],#cards-layer .board-draft[data-message-id]").forEach(el => {
+    el.classList.toggle("selected", selected.has(el));
+  });
+  const final = Store.project()?.board.finalTurn;
+  const target = selectedBoardComposer();
+  $$(".board-final").forEach(el => {
+    const active = target?.id === final?.cardId;
+    el.classList.toggle("active", active);
+    el.classList.toggle("inactive", !active);
   });
   renderSelectionBar();
 }
@@ -1322,7 +1633,7 @@ function renderSelectionBar() {
   WhiteboardObjects.renderToolbar();
   const bar = $("#selection-bar");
   if (!bar) return;
-  const n = S.selectedCardIds.length + (S.selectedMessageRefs?.length || 0);
+  const n = boardSelectionItems().length;
   if (n === 1 && WhiteboardObjects.isObject(Store.card(S.selectedCardIds[0]))) {
     bar.classList.remove("show");
     bar.replaceChildren();
@@ -1347,6 +1658,7 @@ function renderSelectionBar() {
 
 /* ---------------- 底部输入区 ---------------- */
 function renderDock(selection) {
+  S.generating = !!currentChatJob() || !!businessAI?.isBusy(composerCard());
   const modeHadFocus = document.activeElement?.closest('.node-chip, .composer-mode-option');
   if (popoverAnchor?.dataset.action === "node-mode") closePopover();
   const dockWrap = $("#dock-wrap");
@@ -1370,7 +1682,7 @@ function renderDock(selection) {
 
   const attachHTML = S.attachments.length
     ? '<div class="attach-row">' + S.attachments.map((a, i) =>
-        '<span class="attach-chip">' + icon("i-file") + esc(a.name) +
+        '<span class="attach-chip' + (a.type === 'image' ? ' image-attachment' : '') + '">' + (attachmentImage(a) || icon("i-file") + esc(a.name)) +
         '<button data-action="remove-attach" data-idx="' + i + '" title="移除">' + icon("i-x") + "</button></span>"
       ).join("") + "</div>"
     : "";
@@ -1391,17 +1703,32 @@ function renderDock(selection) {
     '<div class="dock-bottom">' +
       '<button class="dock-attach" data-action="attach" title="添加文本附件" aria-label="添加文本附件">' + icon("i-plus") + "</button>" +
       '<button class="node-chip" data-action="node-mode" data-input-mode="' + S.inputMode +
-        '" aria-expanded="false" aria-controls="popover-root">' +
+        '"' + (businessSelection().kind === "work" ? ' hidden' : '') +
+        ' aria-expanded="false" aria-controls="popover-root">' +
         '<span class="mode-dot" aria-hidden="true"></span><span class="nc-text">' + modeLabel + "</span>" + icon("i-chevron-down") + "</button>" +
+      '<span class="work-permission-wrap"' + (businessSelection().kind === "work" ? '' : ' hidden') + '><span class="mode-dot" aria-hidden="true"></span>' +
+      ('<select class="pa-permission" id="project-ai-permission" aria-label="Work 执行权限">' +
+        (businessCatalog()?.health?.allowedSandboxModes || ["read-only"]).map(mode => '<option value="'+esc(mode)+'"'+((Store.project()?.aiSandbox || businessCatalog()?.health?.defaults?.sandbox || "read-only")===mode?' selected':'')+'>'+(mode==="workspace-write"?'项目内修改':'只读')+'</option>').join('')+'</select>') + '</span>' +
+      '<span class="dock-project"' + (businessSelection().kind === "work" ? '' : ' hidden') + '>' + icon('i-folder') + '<span>' + esc(Store.project()?.name || '当前项目') + '</span></span>' +
       '<span class="spacer"></span>' +
-      '<button class="model-btn" data-action="pick-model" title="切换模型">' +
-        '<span class="m-dot" style="background:' + model.color + '"></span><span class="m-name">' +
-        esc(S.availableModels.length ? model.short : S.modelStatus === "checking" ? "检测模型…" : "模型") + "</span>" + icon("i-chevron-down") + "</button>" +
+      '<span class="project-picker-host" id="project-model-picker"></span>' +
+      '<button type="button" class="dock-kind" data-action="switch-business-kind" data-kind="' + esc(businessSelection().kind) + '" aria-label="' + (businessSelection().kind === 'work' ? '当前 Work，切换到 Chat' : '当前 Chat，切换到 Work') + '" title="' + (businessSelection().kind === 'work' ? '切换到 Chat' : '切换到 Work') + '">' + icon(businessSelection().kind === 'work' ? 'i-bolt' : 'i-message') + '<span>' + (businessSelection().kind === 'work' ? 'WORK' : 'CHAT') + '</span></button>' +
       '<button class="send-btn ' + (S.generating ? "generating" : "") + '" data-action="send" title="' +
         (S.generating ? "停止生成" : "发送 (Enter)") + '"' +
         (composerCanSend() ? "" : " disabled") + ">" +
         icon(S.generating ? "i-stop" : "i-arrow-up") + "</button>" +
-    "</div>";
+      (S.generating ? '<button class="btn sm" data-action="stop-chat" title="只停止当前对话">停止</button>' : '') +
+      ((chatQueues.get(nodeCard) || []).length ? '<span class="task-queue-status">' + chatQueues.get(nodeCard).length + ' 条等待中</span>' : '') +
+    "</div>" + (businessCatalog()?.error && businessSelection().provider === "chatgpt" ? '<div class="pa-model-error" role="status">'+esc(businessCatalog().error)+'</div>' : '');
+
+  projectPicker?.destroy();
+  if (window.ProjectModelPicker) {
+    projectPicker = ProjectModelPicker.mount($("#project-model-picker"), {selection:businessSelection(), models:businessCatalog()?.models || {data:[]},deepseekModels:S.availableModels,
+      onChange(next) {rememberBusinessSelection(next);refreshBusinessModels(Store.project(),next.kind);updateBusinessPermission();}});
+    const permission = $("#project-ai-permission");
+    permission?.addEventListener("change", () => {Store.project().aiSandbox=permission.value;permission.closest('.work-permission-wrap').dataset.permission=permission.value;Store.save();});
+    refreshBusinessModels();
+  }
 
   const input = $("#dock-input");
   if (input) {
@@ -1414,20 +1741,53 @@ function renderDock(selection) {
     }
   }
   if (modeHadFocus && S.view === "workspace") $(".node-chip", dock).focus({ preventScroll: true });
+  updateSendAvailability();
 }
 
 function composerCanSend() {
-  return S.generating || (!S.readingAttachments && !!(S.draft.trim() || S.attachments.length));
+  return !!currentChatJob() || !!businessAI?.isBusy(composerCard()) || (!S.readingAttachments && !!(S.draft.trim() || S.attachments.length));
 }
 
 function updateSendAvailability() {
   const send = $('[data-action="send"]');
-  if (send) send.disabled = !composerCanSend();
+  if (send) {
+    const busy = !!currentChatJob() || !!businessAI?.isBusy(composerCard());
+    const hasDraft = !!(S.draft.trim() || S.attachments.length);
+    const stopping = busy && !hasDraft;
+    send.disabled = !!S.readingAttachments || !composerCanSend();
+    send.classList.toggle("generating", stopping);
+    send.title = stopping ? "停止生成" : busy ? "当前话题仍在执行" : "发送 (Enter)";
+    send.innerHTML = icon(stopping ? "i-stop" : "i-arrow-up");
+  }
+}
+
+function modelLogo(modelId) {
+  const provider = /deepseek/i.test(modelId || '') ? 'deepseek' : 'openai';
+  return '<img class="model-logo" src="./assets/models/' + provider + '.svg" alt="' + (provider === 'openai' ? 'OpenAI' : 'DeepSeek') + '" />';
+}
+
+function cleanBranchText(text) {
+  const marker = '用户本轮请求：';
+  return text?.startsWith('白板参考材料：') && text.includes(marker) ? text.slice(text.lastIndexOf(marker) + marker.length).trim() : text || '';
+}
+
+function branchDisplayMessages(card, visited = new Set()) {
+  if (!card || visited.has(card.id)) return [];
+  visited.add(card.id);
+  const parent = card.branchFrom && Store.card(card.branchFrom.cardId);
+  const messages = parent ? branchDisplayMessages(parent, visited) : [];
+  const index = messages.findIndex(m => m.id === card.branchFrom?.messageId);
+  return (index >= 0 ? messages.slice(0, index + 1) : []).concat(card.messages || []);
+}
+
+function attachmentImage(file) {
+  return file.type === 'image' && /^data:image\/(png|jpeg|webp|gif);base64,[A-Za-z0-9+/=]+$/.test(file.dataUrl || '')
+    ? '<img class="attachment-image" src="' + file.dataUrl + '" alt="' + esc(file.name) + '" />' : '';
 }
 
 function messageFilesHTML(message) {
   return message.attachments?.length
-    ? '<div class="message-files">' + message.attachments.map(file => '<span>' + icon("i-file") + esc(file.name) + "</span>").join("") + "</div>"
+    ? '<div class="message-files">' + message.attachments.map(file => '<span>' + (attachmentImage(file) || icon("i-file") + esc(file.name)) + "</span>").join("") + "</div>"
     : "";
 }
 
@@ -1478,7 +1838,11 @@ function renderChat() {
   const p = Store.project();
   let card = S.activeChatCardId ? Store.card(S.activeChatCardId) : null;
   if (S.activeChatCardId && !card) S.activeChatCardId = null;
+  if(card?.type==="work"){WorkBoard.renderDetail(card);return;}
+  delete scroll.dataset.workDetail;
   const threadKey = card ? p.id + ":" + card.id : "";
+  if (scroll.dataset.thread === threadKey && scroll.contains(document.activeElement) && document.activeElement.matches('input,select,textarea') && document.activeElement.closest('.pa-approval')) return;
+  const openParts = new Set([...scroll.querySelectorAll('details[data-part-id][open]')].map(el=>el.dataset.partId));
   const follow = scroll.dataset.thread !== threadKey || chatAtBottom(scroll);
   const previousTop = scroll.scrollTop;
   scroll.dataset.thread = threadKey;
@@ -1501,25 +1865,21 @@ function renderChat() {
   }
 
   const model = Store.model(card.model || S.modelId);
-  const msgs = card.messages || [];
+  const msgs = branchDisplayMessages(card);
   scroll.innerHTML =
     '<div class="chat-thread">' +
-      '<div class="chat-context-bar">' +
-        '<button class="cc-back" data-action="to-board">' + icon("i-arrow") + "返回白板</button>" +
-        '<span class="cc-title">' + esc(card.title) + "</span>" +
-        '<span class="msg-model">' + esc(model.short) + "</span>" +
-        '<span class="text-meta" style="margin-left:auto;color:var(--ink-4)">' + msgs.length + " 条消息</span>" +
-      "</div>" +
+      (card.aiBinding || card.type === "work" ? ProjectAI.controlsHTML(card,icon) : "") +
       msgs.map(m => messageHTML(m)).join("") +
     "</div>";
   scroll.scrollTop = follow ? scroll.scrollHeight : previousTop;
+  for (const part of scroll.querySelectorAll('details[data-part-id]')) if (openParts.has(part.dataset.partId)) part.open=true;
 }
 
 function messageHTML(m) {
   if (m.role === "user") {
-    return '<div class="msg user" data-message-id="' + esc(m.id || "") + '"><div class="msg-body">' + esc(m.text) + messageFilesHTML(m) + "</div></div>";
+    return '<div class="msg user" data-message-id="' + esc(m.id || "") + '"><div class="msg-body">' + esc(cleanBranchText(m.text)) + messageFilesHTML(m) + "</div></div>";
   }
-  const model = Store.model(m.model || S.modelId);
+  const model = m.projectAI && !m.model ? {name:"ChatGPT",short:"ChatGPT"} : Store.model(m.model || S.modelId);
   const streaming = m.pending;
   const sources = (m.sources || []).flatMap(source => {
     const link = typeof source === "string" ? source : source?.url || source?.link;
@@ -1538,12 +1898,12 @@ function messageHTML(m) {
     ' <button class="btn sm" data-action="retry-turn" data-id="' + esc(m.id) + '">重试</button></div>' : "";
   return (
     '<div class="msg ai" data-message-id="' + esc(m.id || "") + '"' + (streaming ? ' data-stream-reply' : '') + '>' +
-      '<span class="msg-avatar">' + icon("i-bot") + "</span>" +
+      '<span class="msg-avatar">' + modelLogo(m.model) + "</span>" +
       '<div class="msg-body">' +
         '<div class="msg-meta"><b>' + esc(m.demo ? "演示回复" : model.name || model.short) + '</b><span class="msg-model">' +
         '' + "</span><span>" + esc(m.time || "") + "</span></div>" +
-        thinking +
-        '<div class="msg-text">' + (streaming && !m.text ? "正在生成…" : mdToHtml(m.text)) + "</div>" +
+        (m.projectAI ? '' : thinking) +
+        '<div class="msg-text">' + (m.projectAI && m.parts?.length ? ProjectAI.partsHTML(m.parts,mdToHtml) : streaming && !m.text ? (m.queued ? "等待前一条消息完成…" : "正在生成…") : mdToHtml(m.text)) + "</div>" +
         (sources.length ? '<div class="source-row">' + sources.join("") + "</div>" : "") +
         failure +
         (m.sticker ? '<div class="sticker">' + esc(m.sticker) + "</div>" : "") +
@@ -1648,11 +2008,11 @@ function renderHome() {
     '<div class="s-label">' + label + "</div></div>";
 
   $("#home-inner").innerHTML =
-    '<div class="home-greet"><div><h1>' + greet + "</h1><p>这些是你最近在 Eggist 里留下的思路与成果。</p></div>" +
+    '<div class="home-greet"><div><h1>' + greet + "</h1><p>这些是你最近在 Eggist 里留下的思路与工作。</p></div>" +
       '<span class="date-pill">' + icon("i-calendar") + dateStr + "</span></div>" +
     '<div class="stat-grid">' +
       stat("i-message", t.rounds, "轮", "今日对话轮次", "+" + u.delta.rounds + "%") +
-      stat("i-file", t.results, "份", "今日产出成果", "+" + u.delta.results) +
+      stat("i-bolt", S.projects.reduce((n,p)=>n+p.board.cards.filter(c=>c.type==="work").length,0), "个", "Work 话题", "") +
       stat("i-coins", fmtTokens(t.tokens), "", "消耗 Token", "+" + u.delta.tokens + "%") +
       stat("i-flame", t.streak, "天", "连续调研", "保持") +
     "</div>" +
@@ -1681,39 +2041,6 @@ function renderHome() {
           '<span class="profile-tag">LOCAL</span></div>' +
       "</div>" +
     "</div>";
-}
-
-/* ---------------- 成果库 ---------------- */
-function renderResults() {
-  const p = Store.project();
-  const filters = ["全部", "调研文档", "竞品报告", "痛点观察", "IDEA", "PPT"];
-  const all = p.results || [];
-  const list = S.resultFilter === "全部" ? all : all.filter((r) => r.type === S.resultFilter);
-
-  $("#results-inner").innerHTML =
-    '<div class="page-head"><div><div class="page-eyebrow">Results · ' + esc(p.name) + '</div><h1 class="page-title">成果库</h1>' +
-      '<p class="page-sub">从白板上的对话与卡片沉淀而来，共 ' + all.length + " 份成果。</p></div>" +
-      '<button class="btn" data-action="back-to-board">' + icon("i-grid") + "回到白板</button></div>" +
-    '<div class="results-toolbar">' +
-      filters.map((f) => '<button class="filter-chip ' + (S.resultFilter === f ? "active" : "") + '" data-filter="' + f + '">' + f + "</button>").join("") +
-      '<span class="text-meta" style="margin-left:auto;color:var(--ink-4)">共 ' + list.length + " 份</span>" +
-    "</div>" +
-    (list.length
-      ? '<div class="results-grid">' + list.map((r, i) =>
-          '<article class="result-item" data-result-id="' + r.id + '" style="--i:' + i + '">' +
-            '<div class="ri-cover"><div class="cover-art" style="' + coverStyle(r.cover) + '"></div>' +
-              '<span class="ri-type">' + esc(r.type) + "</span>" +
-              '<button class="ri-star ' + (r.starred ? "on" : "") + '" data-action="star-result" data-id="' + r.id + '" title="收藏">' + icon("i-bookmark") + "</button></div>" +
-            '<div class="ri-body"><h3>' + esc(r.title) + "</h3><p>" + esc(r.summary) + "</p>" +
-              '<div class="ri-meta"><span>' + r.words + " 字</span><span class=\"dot\"></span><span>" + esc(r.updated) + '</span><span class="dot"></span><span>Markdown</span></div></div>' +
-            '<div class="ri-actions"><button class="ri-btn" data-action="open-result" data-id="' + r.id + '">' + icon("i-arrow-up-right") + "打开</button>" +
-              '<button class="ri-btn" data-action="export-md" data-id="' + r.id + '">' + icon("i-download") + "MD</button>" +
-              '<span class="spacer"></span><button class="ri-btn" data-action="share" data-id="' + r.id + '">' + icon("i-share") + "分享</button></div>" +
-          "</article>"
-        ).join("") + "</div>"
-      : '<div class="empty-state">' + '<span class="es-ico">' + icon("i-folder") + "</span>" +
-        "<b>还没有这类成果</b><p>回到白板，框选几张对话卡片，点「新 Work」就能沉淀第一份调研文档。</p>" +
-        '<button class="btn primary" data-action="back-to-board">' + icon("i-grid") + "去白板框选卡片</button></div>");
 }
 
 /* ---------------- 聊天记录 ---------------- */
@@ -1760,7 +2087,7 @@ function setTool(tool) {
 function openNewProjectModal() {
   openModal(modalShell(
     "新建项目",
-    "给项目起个名字，白板与成果都会归档在这里。",
+    "给项目起个名字，白板与对话都会归档在这里。",
     '<div class="field"><label>项目名称</label><input type="text" id="np-name" placeholder="例如：城市骑行调研" autofocus /></div>' +
     '<div class="field"><label>一句话描述（可选）</label><input type="text" id="np-desc" placeholder="想弄清楚什么？" /></div>',
     '<span class="spacer"></span><button class="btn" data-action="close-modal">取消</button>' +
@@ -1769,7 +2096,8 @@ function openNewProjectModal() {
   setTimeout(() => { const el = $("#np-name"); if (el) el.focus(); }, 40);
 }
 
-function openSettingsModal() {
+function openSettingsModal() {AppSettings.open();}
+function legacySettingsModal() {
   let size = "—";
   try {
     const raw = localStorage.getItem(Store.KEY) || "";
@@ -1837,7 +2165,7 @@ function openSearch() {
   overlay.innerHTML =
     '<div class="search-box">' +
       '<div class="search-input-row">' + icon("i-search") +
-        '<input id="search-input" placeholder="搜索对话、卡片、成果…" autocomplete="off" />' +
+        '<input id="search-input" placeholder="搜索对话、卡片、Work…" autocomplete="off" />' +
         "<kbd>ESC</kbd></div>" +
       '<div class="search-results" id="search-results"></div>' +
       '<div class="search-foot"><span><kbd>↑</kbd><kbd>↓</kbd> 浏览</span><span><kbd>Enter</kbd> 打开</span><span style="margin-left:auto">在 ' + esc(Store.project().name) + " 中搜索</span></div>" +
@@ -1860,10 +2188,11 @@ function renderSearchResults(q) {
   const p = Store.project();
   const query = q.trim().toLowerCase();
   const cardMatches = (p.board.cards || []).filter((c) => {
+    if (["result", "folder"].includes(c.type)) return false;
     if (!query) return true;
     return (c.title + " " + (c.desc || "") + " " + (c.messages || []).map((m) => m.text).join(" ")).toLowerCase().includes(query);
   }).slice(0, query ? 8 : 4);
-  const resultMatches = (p.results || []).filter((r) => !query || (r.title + r.summary + r.body).toLowerCase().includes(query)).slice(0, query ? 6 : 3);
+  const resultMatches = [];
   const chatMatches = (p.chats || []).filter((h) => !query || (h.title + h.preview).toLowerCase().includes(query)).slice(0, query ? 6 : 3);
 
   const item = (kind, id, ico, title, sub) =>
@@ -1875,20 +2204,17 @@ function renderSearchResults(q) {
   if (!query) {
     box.innerHTML =
       '<div class="search-group-label">最近卡片</div>' +
-      cardMatches.map((c) => item("card", c.id, cardIcon(c), c.title, TYPE_META[c.type] ? TYPE_META[c.type].label : "卡片")).join("") +
-      '<div class="search-group-label">成果</div>' +
-      resultMatches.map((r) => item("result", r.id, "i-file", r.title, r.type + " · " + r.words + " 字")).join("");
+      cardMatches.map((c) => item("card", c.id, cardIcon(c), c.title, TYPE_META[c.type] ? TYPE_META[c.type].label : "卡片")).join("");
     return;
   }
   if (!cardMatches.length && !resultMatches.length && !chatMatches.length) {
     box.innerHTML = '<div class="empty-state" style="border:0;background:transparent;padding:34px 20px">' +
       '<span class="es-ico">' + icon("i-search") + "</span><b>没有找到「" + esc(q) + "」</b>" +
-      "<p>试试搜索「土楼」「成果」「分支」等关键词。</p></div>";
+      "<p>试试搜索话题名称、Work 或分支。</p></div>";
     return;
   }
   box.innerHTML =
     (cardMatches.length ? '<div class="search-group-label">白板卡片</div>' + cardMatches.map((c) => item("card", c.id, cardIcon(c), c.title, stripMd(c.desc || "").slice(0, 46))).join("") : "") +
-    (resultMatches.length ? '<div class="search-group-label">成果</div>' + resultMatches.map((r) => item("result", r.id, "i-file", r.title, r.summary.slice(0, 46))).join("") : "") +
     (chatMatches.length ? '<div class="search-group-label">聊天记录</div>' + chatMatches.map((h) => item("chat", h.id, "i-message", h.title, h.preview.slice(0, 46))).join("") : "");
 }
 
@@ -1905,7 +2231,7 @@ function jumpTo(kind, id) {
     toast("已定位到卡片「" + card.title + "」", "i-search");
   } else if (kind === "result") {
     closeSearch();
-    openResultPreview(id);
+    setMode("board");
   } else if (kind === "chat") {
     closeSearch();
     openChatById(id);
@@ -1929,25 +2255,6 @@ function centerCard(id) {
   Store.scheduleSave();
 }
 
-/* ---------------- 结果相关 ---------------- */
-function openResultPreview(id) {
-  const r = Store.result(id);
-  if (!r) { toast("没有找到这份成果", "i-file"); return; }
-  S.activeResultId = id;
-  const body = r.body.replace(/^#\s+.*\n+/, "");
-  openModal(modalShell(
-    esc(r.title),
-    r.type + " · " + r.words + " 字 · " + esc(r.updated),
-    '<div class="result-doc">' + mdToHtml(body) + "</div>",
-    '<button class="btn sm" data-action="star-result" data-id="' + r.id + '">' + icon("i-bookmark") + (r.starred ? "已收藏" : "收藏") + "</button>" +
-    '<button class="btn sm" data-action="share" data-id="' + r.id + '">' + icon("i-share") + "分享</button>" +
-    '<span class="spacer"></span>' +
-    '<button class="btn sm" data-action="export-md" data-id="' + r.id + '">' + icon("i-download") + "Markdown</button>" +
-    '<button class="btn sm primary" data-action="export-pdf" data-id="' + r.id + '">' + icon("i-presentation") + "导出 PDF</button>",
-    "wide"
-  ));
-}
-
 function downloadFile(filename, content, mime) {
   try {
     const blob = new Blob([content], { type: mime || "text/plain;charset=utf-8" });
@@ -1963,157 +2270,6 @@ function downloadFile(filename, content, mime) {
     return false;
   }
 }
-function exportMarkdown(id) {
-  const r = Store.result(id);
-  if (!r) { toast("没有找到这份成果"); return; }
-  const ok = downloadFile(r.title.replace(/[\\/:*?"<>|]/g, "-") + ".md", r.body, "text/markdown;charset=utf-8");
-  toast(ok ? "Markdown 已开始下载" : "导出失败，请稍后再试", ok ? "i-download" : "i-x");
-}
-function exportPDF(id) {
-  const r = Store.result(id);
-  if (!r) { toast("没有找到这份成果"); return; }
-  try {
-    const w = window.open("", "_blank", "width=880,height=1000");
-    if (!w) { toast("浏览器拦截了打印窗口，请允许弹窗", "i-x"); return; }
-    w.document.write("<!DOCTYPE html><html lang='zh-CN'><head><meta charset='utf-8'><title>" + esc(r.title) +
-      "</title><style>body{font-family:'PingFang SC','Microsoft YaHei',sans-serif;color:#1E1C18;max-width:720px;margin:48px auto;padding:0 28px;line-height:1.85;font-size:13px}h1{font-size:24px;margin-bottom:6px}h2{font-size:15px;margin-top:22px}h3{font-size:13.5px}blockquote{border-left:2px solid #F4B31C;background:#FFF7E0;margin:12px 0;padding:8px 12px;border-radius:0 6px 6px 0}li{margin:3px 0}@media print{body{margin:20px auto}}</style></head><body>" +
-      mdToHtml(r.body) + "</body></html>");
-    w.document.close();
-    setTimeout(() => { try { w.focus(); w.print(); } catch (e) { /* ignore */ } }, 350);
-    toast("已打开打印预览，可选择「另存为 PDF」", "i-presentation");
-  } catch (e) {
-    toast("当前环境不支持导出 PDF", "i-x");
-  }
-}
-function shareResult(id) {
-  const r = Store.result(id);
-  if (!r) return;
-  const link = "https://eggist.app/r/" + r.id;
-  const done = () => toast("分享链接已复制：" + link, "i-link");
-  if (navigator.clipboard && navigator.clipboard.writeText) {
-    navigator.clipboard.writeText(link).then(done).catch(() => toast("演示链接：" + link, "i-link"));
-  } else {
-    toast("演示链接：" + link, "i-link");
-  }
-}
-function toggleStar(id) {
-  const r = Store.result(id);
-  if (!r) return;
-  r.starred = !r.starred;
-  Store.save();
-  if (S.view === "results") renderResults();
-  if ($("#modal-root").classList.contains("open") && S.activeResultId === id) openResultPreview(id);
-  toast(r.starred ? "已收藏到成果库" : "已取消收藏", "i-bookmark");
-}
-
-/* ---------------- 生成成果 ---------------- */
-function openGenerateModal() {
-  const cards = WhiteboardObjects.modelCards(boardContextCards());
-  if (!cards.length) { toast("先框选或点选几张卡片", "i-pointer"); return; }
-  S.genCardIds = cards.map(c => c.id);
-  S.genCards = JSON.parse(JSON.stringify(cards));
-  S.genType = S.genType || "调研文档";
-  const types = [
-    { name: "调研文档", icon: "i-file", desc: "结构完整，可直接交付" },
-    { name: "竞品报告", icon: "i-layers", desc: "横向对照与结论" },
-    { name: "痛点观察", icon: "i-eye", desc: "从追问里提炼" },
-    { name: "IDEA", icon: "i-lightbulb", desc: "收敛成机会点" },
-    { name: "PPT", icon: "i-presentation", desc: "10 页评审提案" }
-  ];
-  openModal(modalShell(
-    "从 " + cards.length + " 张卡片创建 Work",
-    "AI 会保留原始对话中的判断与证据，生成后可直接导出。",
-    '<div class="selected-summary">' +
-      cards.map((c) => '<span class="ss-chip">' + icon("i-message") + esc(c.title) + "</span>").join("") +
-    "</div>" +
-    '<div class="field"><label>Work 类型</label><div class="gen-types">' +
-      types.map((t) =>
-        '<button class="gen-type ' + (S.genType === t.name ? "active" : "") + '" data-gen-type="' + t.name + '">' +
-          '<span class="gt-ico">' + icon(t.icon) + "</span><span><b>" + t.name + "</b><i>" + t.desc + "</i></span></button>"
-      ).join("") +
-    "</div></div>" +
-    '<div class="field"><label>Work 标题</label><input type="text" id="gen-title" value="' + esc((cards[0].title || "未命名调研") + " · " + S.genType) + '" /></div>',
-    '<span class="spacer"></span><button class="btn" data-action="close-modal">取消</button>' +
-    '<button class="btn primary" data-action="gen-confirm">' + icon("i-egg-cracked") + "开始生成 Work</button>"
-  ));
-}
-
-async function runGenerate() {
-  const p = Store.project();
-  const modelId = S.modelId;
-  const titleEl = $("#gen-title");
-  const title = titleEl ? titleEl.value.trim() : "";
-  const type = S.genType || "调研文档";
-  const cards = (S.genCards || (S.genCardIds || S.selectedCardIds).map(id => Store.card(id))).filter(c => c && c.type !== "image");
-  if (!cards.length) { closeModal(); return; }
-  const bodyEl = $("#modal-root .modal-body");
-  if (bodyEl) {
-    bodyEl.innerHTML =
-      '<div class="gen-stream">' +
-        '<div class="gs-head"><span class="gl-ring"></span><b>正在生成 Work ·「' + esc(type) + '」</b><i>边写边预览，完成后自动归档</i></div>' +
-        '<div class="gs-preview" id="gs-preview"></div>' +
-      "</div>";
-  }
-  const foot = $("#modal-root .modal-foot");
-  if (foot) foot.style.display = "none";
-
-  const preview = $("#gs-preview");
-  const closePreview = () => { if (preview?.isConnected && $("#gs-preview") === preview) closeModal(); };
-  let tick = 0;
-  let pending = "";
-  const flush = () => {
-    if (preview && pending) preview.innerHTML = mdToHtml(pending);
-  };
-
-  let res;
-  try {
-    res = await Api.generateResultStream({
-      cards, type, title,
-      onDelta: (full) => {
-        pending = full;
-        tick++;
-        if (tick % 3 === 0) flush();
-      }
-    });
-  } catch (e) { res = null; }
-  flush();
-
-  if (!res?.data) {
-    closePreview();
-    toast("生成没有完成，请再试一次", "i-x");
-    return;
-  }
-  const result = res.data;
-  const maxX = Math.max(...cards.map((c) => c.x + (c.w || 250)));
-  const avgY = Math.round(cards.reduce((a, c) => a + c.y, 0) / cards.length);
-  const foreground = Store.project() === p;
-  if (foreground) Store.pushHistory();
-  p.results.unshift(result);
-
-  const card = {
-    id: uid("c"), type: "result", x: maxX + 52, y: avgY, w: 252, expand: 0,
-    kicker: "Work", title: result.title, desc: result.summary,
-    meta: { rounds: 0, branches: 0 }, model: modelId,
-    result: { type: result.type, refId: result.id, words: result.words, updated: "刚刚" },
-    tokens: res.tokens || 0,
-    messages: []
-  };
-  p.board.cards.push(card);
-  const sourceIds = new Set(cards.map(c => c.id));
-  for (const source of p.board.cards) {
-    if (sourceIds.has(source.id)) p.board.links.push({ id: uid("l"), from: source.id, to: card.id });
-  }
-  if (foreground) setCardSelection([card.id]);
-  S.usage.today.results += 1;
-  const wk = S.usage.week[S.usage.week.length - 1];
-  if (wk) wk.results += 1;
-  p.updated = "刚刚";
-  Store.save();
-  closePreview();
-  renderAll();
-  toast("Work 已生成，并归档到成果库", "i-sparkles");
-}
-
 /* =========================================================
    第三部分 · 交互
    ========================================================= */
@@ -2145,7 +2301,9 @@ function canvasCenterWorld() {
   };
 }
 function focusDock() {
+  const projectId=S.activeProjectId,cardId=S.inputCardId;
   setTimeout(() => {
+    if(S.view!=="workspace" || S.activeProjectId!==projectId || S.inputCardId!==cardId || document.activeElement?.closest('.project-model-picker, .pa-approval, #modal-root'))return;
     const el = $("#dock-input");
     if (el) el.focus();
   }, 80);
@@ -2170,14 +2328,15 @@ function syncChatEntry(card, p = Store.project()) {
 }
 
 function createChatCard(opts = {}) {
+  if(!opts.from&&!opts.useSelection&&AppPreferences.get().defaultChatModel){S.modelId=AppPreferences.get().defaultChatModel;rememberBusinessSelection(AppPreferences.defaultChatSelection(businessSelection()));}
   const p = Store.project();
   if (!p) return null;
-  const w = 268;
+  const w = 217;
   let x, y;
   if (opts.point) {
     ({ x, y } = opts.point);
   } else if (opts.from) {
-    x = opts.from.x + (opts.from.w || 250) + 96;
+    x = opts.from.x + (getCardEl(opts.from.id)?.offsetWidth || opts.from.w || 250) + 96;
     y = opts.from.y + (opts.dir === "top" ? -300 : 300);
   } else {
     const c = canvasCenterWorld();
@@ -2185,7 +2344,7 @@ function createChatCard(opts = {}) {
     x = c.x - w / 2;
     y = c.y - 70;
     for (const other of p.board.cards.slice().sort((a, b) => a.x - b.x)) {
-      const right = other.x + (other.w || 250);
+      const right = other.x + (getCardEl(other.id)?.offsetWidth || other.w || 250);
       const height = (getCardEl(other.id)?.offsetHeight || 150) + (boardThreadEl(other.id)?.offsetHeight || 0);
       if (y < other.y + height + gap && y + 150 + gap > other.y &&
           x < right + gap && x + w + gap > other.x) x = right + gap;
@@ -2224,6 +2383,11 @@ function createBranchFrom(card, dir, messageId) {
     : (card.messages || []).findLast(isBranchReply);
   if (messageId && !source) return;
   Store.pushHistory();
+  if (source) rememberBoardMessagePosition(card,source);
+  const sourceNode = source && boardMessageEl(card.id,source.id);
+  const sourceRect = sourceNode?.getBoundingClientRect();
+  const worldRect = $('#board-world').getBoundingClientRect();
+  const scale = Store.project().board.view?.scale || 1;
   const order = (boardBranches(card).at(-1)?.branchOrder || 0) + 1;
   const nc = createChatCard({ from: card, dir, title: source ? branchName(order) : "分支：" + (card.title || "未命名") });
   if (!nc) return;
@@ -2231,6 +2395,12 @@ function createBranchFrom(card, dir, messageId) {
     card.chatThread = true;
     nc.branchFrom = { cardId: card.id, messageId: source.id };
     nc.branchOrder = order;
+    if (sourceRect) {
+      nc.x = Math.round((sourceRect.right-worldRect.left)/scale+64);
+      nc.y = Math.round((sourceRect.top-worldRect.top)/scale);
+    }
+    nc.title = (card.title || "对话") + "分支";
+    ensureVisibleFinalTurn(Store.project());
   }
   nc.desc = "从「" + card.title + "」长出的新分支，可以换一个模型继续验证。";
   nc.tags = [{ text: "分支", tone: "blue" }];
@@ -2258,6 +2428,7 @@ function createToolCard(tool, clientX, clientY) {
   let card;
   Store.pushHistory();
   if (tool === "chat") {
+    rememberBusinessSelection({...businessSelection(),kind:"chat"});
     card = createChatCard({ point: pt });
   } else if (tool === "sticky") {
     card = Object.assign(base, { type: "note", w: 210, kicker: "便签", title: "新便签", desc: "记下此刻的想法，稍后可以选中它创建 Work。" });
@@ -2271,6 +2442,7 @@ function createToolCard(tool, clientX, clientY) {
   if (tool !== "chat") p.board.cards.push(card);
   p.updated = "刚刚";
   setCardSelection([card.id]);
+  if (tool === 'chat') selectComposerCard(card);
   if (tool === "chat" && S.mode !== "board") S.activeChatCardId = card.id;
   else if (tool !== "chat") selectBoardComposerCard();
   Store.save();
@@ -2305,7 +2477,7 @@ function removeBoardCards(p, ids) {
   p.board.cards = p.board.cards.filter(c => !group.has(c.id));
   p.board.links = (p.board.links || []).filter(l => !group.has(l.from) && !group.has(l.to));
   p.chats = (p.chats || []).filter(h => !group.has(h.cardId));
-  if (activeTurn?.p === p && group.has(activeTurn.card.id)) stopTurn();
+  pruneTasks();
   setCardSelection(S.selectedCardIds.filter(id => !group.has(id)));
   if (group.has(S.activeChatCardId)) S.activeChatCardId = null;
   if (!S.selectedCardIds.length) {
@@ -2321,6 +2493,7 @@ function duplicateCard(id) {
   const p = Store.project();
   const c = Store.card(id);
   if (!p || !c) return;
+  if (c.aiBinding || c.type === "work") {toast("工作话题保留唯一绑定，请新建话题或使用分支","i-message");return;}
   Store.pushHistory();
   const copy = JSON.parse(JSON.stringify(c));
   copy.id = uid("c");
@@ -2328,6 +2501,11 @@ function duplicateCard(id) {
   for (const message of copy.messages || []) {
     message.id = copiedIds.get(message.id);
     if (message.replyTo) message.replyTo = copiedIds.get(message.replyTo);
+  }
+  if (copy.finalTurn) {
+    copy.finalTurn.cardId=copy.id;
+    if (copy.finalTurn.messageId) copy.finalTurn.messageId=copiedIds.get(copy.finalTurn.messageId);
+    if (copy.finalTurn.anchorMessageId) copy.finalTurn.anchorMessageId=copiedIds.get(copy.finalTurn.anchorMessageId);
   }
   Store.recoverInterruptedReplies(copy);
   delete copy.branchFrom;
@@ -2372,12 +2550,21 @@ function chatGroupIds(ids) {
 }
 
 function isConversationCard(card) {
+  if (card.type === "work") return false;
   return card.type === "chat" || card.chatThread || !!card.messages?.length;
 }
 
 function openBoardCard(cardId, messageId = null) {
   const card = Store.card(cardId);
+  if(card?.type==="work"){WorkBoard.openDetails(card.id);return;}
+  if(card?.type==="work-project"){WorkBoard.select(card);return;}
   if (!card) return;
+  if (card.type === "work") {
+    setCardSelection([cardId]);S.selectedMessageId=null;S.activeChatCardId=cardId;selectComposerCard(card);setMode("split");
+    correctBoardView();
+    businessAI.sync(card,Store.project()).catch(error=>toast(error.message,"i-x"));
+    requestAnimationFrame(()=>{const scroll=$("#chat-scroll");scroll.scrollTop=scroll.scrollHeight;});return;
+  }
   if (!isConversationCard(card)) {
     openCardDetails(card);
     return;
@@ -2399,9 +2586,11 @@ function openBoardCard(cardId, messageId = null) {
   if(messageId)setBoardSelection([], [{cardId,messageId}],messageId);
   else {setCardSelection([cardId]);S.selectedMessageId=null;}
   S.activeChatCardId = cardId;
-  selectComposerCard(card);
+  const saved=messageId && !!boardMessageEl(cardId,messageId)?.closest('.board-saved');
+  const node=saved && isBoardNodeCard(card,messageId);
+  selectComposerCard(card,{openFinal:!saved||node,restoreDraft:!saved||node});
   setMode("split", ending?.id);
-  if (!workspaceMotion) correctBoardView();
+  correctBoardView();
 }
 
 let boardFocusAnimation;
@@ -2411,8 +2600,11 @@ function correctBoardView(animate = true, preview = null) {
   const view = Store.project()?.board.view;
   const el = card && (boardMessageEl(card.id, S.selectedMessageId) || getCardEl(card.id));
   if (!view || !el || !el.getClientRects().length) return;
+  // A draft in another conversation must never redirect this selection's view.
+  if (preview?.closest('[data-thread-id]')?.dataset.threadId !== card.id) preview = null;
   if (workspaceMotion?.animations.length) {
     workspaceMotion.correctDraft = true;
+    workspaceMotion.focusPreview = preview ? {cardId:card.id,messageId:preview.dataset.messageId} : null;
     return;
   }
   const area = $("#board-canvas").getBoundingClientRect();
@@ -2421,30 +2613,27 @@ function correctBoardView(animate = true, preview = null) {
   const world = $("#board-world");
   const from = getComputedStyle(world).transform;
   const visual = new DOMMatrixReadOnly(from);
-  const shift = (lo, hi, draftLo, draftHi, min, max, ratio, offset) => {
-    const size = max - min;
-    const red = Math.min(64 * ratio, size / 4);
-    const green = Math.min(108 * ratio, size / 3);
-    let start = Math.min(lo, draftLo) + offset;
-    let end = Math.max(hi, draftHi) + offset;
-    if (start >= min + red && end <= max - red) return 0;
-    if (end - start > size - green * 2) {
-      start = draftLo + offset;
-      end = draftHi + offset;
-      if (end - start > size - green * 2) {
-        const margin = Math.min(green, Math.max(0, (size - (end - start)) / 2));
-        if (start < min || end > max) return min + margin - start;
-        return 0;
-      }
+  // The outer red boundary triggers correction; the inner green boundary
+  // stops it. Both use the visible canvas short side, independent of zoom.
+  const shortSide = Math.min(area.width,area.height);
+  const shift = (lo, hi, draftLo, draftHi, min, max, offset) => {
+    const size=max-min,red=shortSide*.14,green=shortSide*.23;
+    let start=Math.min(lo,draftLo)+offset,end=Math.max(hi,draftHi)+offset;
+    if (start>=min+red && end<=max-red) return 0;
+    // A long thread cannot fit as a whole; keep the actual focused turn safe.
+    if (end-start>size-2*green) { start=draftLo+offset; end=draftHi+offset; }
+    if (start>=min+red && end<=max-red) return 0;
+    if (end-start>size) {
+      if (start<=min && end>=max) return 0;
+      return start>min ? min-start : max-end;
     }
-    if (start < min + red) return min + green - start;
-    if (end > max - red) return max - green - end;
+    const margin=Math.min(green,Math.max(0,(size-(end-start))/2));
+    if (start<min+red) return min+margin-start;
+    if (end>max-red) return max-margin-end;
     return 0;
   };
-  const dx = shift(bounds.left, bounds.right, draft.left, draft.right, area.left, area.right,
-    window.innerWidth / 1440, view.x - visual.e);
-  const dy = shift(bounds.top, bounds.bottom, draft.top, draft.bottom, area.top, area.bottom,
-    window.innerHeight / 900, view.y - visual.f);
+  const dx=shift(bounds.left,bounds.right,draft.left,draft.right,area.left,area.right,view.x-visual.e);
+  const dy=shift(bounds.top,bounds.bottom,draft.top,draft.bottom,area.top,area.bottom,view.y-visual.f);
   if (!dx && !dy) return;
   boardFocusAnimation?.cancel();
   view.x += dx;
@@ -2463,36 +2652,88 @@ function sendMessage(override) {
   const text = String(useDraft ? (input?.value ?? S.draft) : override).trim();
   const attachments = useDraft ? S.attachments.slice() : [];
 
-  if (activeTurn || S.generating || (useDraft && S.readingAttachments)) return;
+  if (useDraft && S.readingAttachments) return;
   if (!text && !attachments.length) {
     toast("先写点什么，再发给 AI", "i-edit");
     if (input) input.focus();
     return;
   }
   if (!Store.project()) return;
+  const project = Store.project(), selectedAI = {...businessSelection()};
+  if(selectedAI.kind==="work"){const c=Store.selectedCards().find(c=>c.workVersion);if(c){c.work.draft=text;WorkBoard.send(c);}else WorkBoard.openWorkPicker({});return;}
+  if (selectedAI.provider === "deepseek" && !ProjectModelPicker.isSelectionAvailable(selectedAI,businessCatalog()?.models,S.availableModels)) {
+    toast("所选 Deepseek 模型当前不可用，请重新选择模型","i-x");return;
+  }
   const title = (text || attachments[0]?.name || "新的对话").slice(0, 20);
   let target = useDraft ? composerCard() : null;
-  if (!target && useDraft && S.inputMode !== "new") {
+  if (target && ((target.type === "work" ? "work" : "chat") !== selectedAI.kind ||
+      (target.aiBinding ? "chatgpt" : target.messages?.length ? "deepseek" : selectedAI.provider) !== selectedAI.provider)) {
+    target = null;
+  }
+  if (!target && useDraft && S.inputMode !== "new" && !composerCard()) {
     toast("当前发送目标不可用，请重新选择", "i-message");
     return;
   }
   if (!target) {
     Store.pushHistory();
-    target = createChatCard({ title });
+    target = selectedAI.kind === "work" ? createWorkCard({title}) : createChatCard({ title,useSelection:true });
   }
   if (!target) return;
 
   setComposerTarget("continue", target.id);
   setCardSelection([target.id]);
+  openTopicFinalTurn(target);
   if (S.mode !== "board") S.activeChatCardId = target.id;
 
-  runTurn(target, text, null, attachments, useDraft);
+  if (selectedAI.provider === "chatgpt" || selectedAI.kind === "work") {
+    if (target.branchFrom && !target.aiBinding && !target.boardContext) target.boardContext=chatHistory(project,target,0).map(m=>m.role+": "+(Array.isArray(m.content)?m.content.filter(block=>block.type==="text").map(block=>block.text).join("\n"):m.content)).join("\n\n");
+    sendBusinessTurn(target,project,text,attachments,selectedAI,useDraft);
+  } else {
+    S.modelId = selectedAI.modelId || S.modelId;
+    runTurn(target, text, null, attachments, useDraft);
+  }
 }
 
-let activeTurn = null;
+function currentChatJob() {
+  return chatTurns.get(composerCard()) || null;
+}
+
+function liveChatJob(job) {
+  return S.projects.includes(job.p) && job.p.board.cards.includes(job.card) &&
+    job.card.messages.includes(job.ai) && job.card.messages.includes(job.user);
+}
+
+function pruneTasks() {
+  for (const [card, queue] of chatQueues) {
+    const keep = queue.filter(job => {
+      if (liveChatJob(job)) return true;
+      job.controller.abort(); job.resolve?.(); return false;
+    });
+    if (keep.length) chatQueues.set(card, keep); else chatQueues.delete(card);
+  }
+  for (const [card, job] of chatTurns) {
+    if (liveChatJob(job)) continue;
+    chatTurns.delete(card); job.controller.abort(); job.resolve?.();
+    if (chatQueues.has(card)) queueMicrotask(() => { startNextChat(card); renderAll(); });
+  }
+
+}
+
+function startNextChat(card) {
+  if (chatTurns.has(card)) return;
+  const queue = chatQueues.get(card);
+  const job = queue?.shift();
+  if (!queue?.length) chatQueues.delete(card);
+  if (!job) return;
+  if (!liveChatJob(job)) { job.resolve?.(); startNextChat(card); return; }
+  chatTurns.set(card, job);
+  card.thinking = true;
+  delete job.ai.queued;
+  executeChat(job);
+}
 
 function messageContent(message) {
-  return [message.text, ...(message.attachments || []).map(file => "附件「" + file.name + "」\n" + file.text)]
+  return [message.text, ...(message.attachments || []).filter(file => file.type !== "image").map(file => "附件「" + file.name + "」\n" + file.text)]
     .filter(Boolean).join("\n\n");
 }
 
@@ -2510,7 +2751,7 @@ function chatHistory(p, card, before) {
   }
   const history = sections.flat()
     .filter(m => !m.pending && !m.error && ["user", "ai", "assistant"].includes(m.role))
-    .map(m => ({ role: m.role === "user" ? "user" : "assistant", content: messageContent(m) }))
+    .map(m => ({ role: m.role === "user" ? "user" : "assistant", content: (m.attachments || []).some(a => a.type === "image") ? [{type:"text",text:messageContent(m) || "图片"},...(m.attachments || []).filter(a=>a.type === "image").map(a=>({type:"image_url",image_url:{url:a.dataUrl}}))] : messageContent(m) }))
     .filter(m => m.content);
   if (card.boardContext) history.unshift({role:"user", content:"用户选中的白板参考材料：\n" + card.boardContext});
   return history;
@@ -2518,8 +2759,9 @@ function chatHistory(p, card, before) {
 
 async function runTurn(card, text, retry, attachments = [], consumeDraft = false) {
   const p = Store.project();
-  if (!p || !card || activeTurn) return;
-  const model = Store.model(S.modelId);
+  if (!p || !card || !p.board.cards.includes(card)) return;
+  if (retry && (chatTurns.get(card)?.ai === retry || (chatQueues.get(card) || []).some(job => job.ai === retry))) return;
+  const model = { ...Store.model(S.modelId) };
   const controller = new AbortController();
   const user = retry
     ? card.messages.find(m => m.id === retry.replyTo && m.role === "user")
@@ -2530,16 +2772,15 @@ async function runTurn(card, text, retry, attachments = [], consumeDraft = false
   card.chatThread = true;
   delete card.forceHistoryFold;
   card.messages = card.messages || [];
-  const before = retry ? card.messages.indexOf(user) : card.messages.length;
-  const history = chatHistory(p, card, before);
   const ai = retry || { id: uid("m"), role: "ai", replyTo: user.id };
   if (!retry) card.messages.push(user, ai);
+  setBoardFinalReply(p, card, ai);
   if (consumeDraft) {
     S.draft = "";
     S.attachments = [];
   }
   Object.assign(ai, {
-    text: "", reasoning: "", sources: [], sticker: null, pending: true,
+    text: "", reasoning: "", sources: [], sticker: null, pending: true, queued: true,
     model: model.id, time: nowTime(), replyVersion: uid("reply")
   });
   delete ai.error;
@@ -2547,9 +2788,10 @@ async function runTurn(card, text, retry, attachments = [], consumeDraft = false
   delete ai.summaryStatus;
   delete ai.summarySourceVersion;
 
-  const job = { p, card, ai, controller, model, retry: !!retry };
-  activeTurn = job;
-  S.generating = true;
+  const job = { p, card, ai, user, controller, model, retry: !!retry };
+  const done = new Promise(resolve => { job.resolve = resolve; });
+  const queue = chatQueues.get(card) || [];
+  queue.push(job); chatQueues.set(card, queue);
   card.thinking = true;
   if (S.mode !== "chat") S.selectedMessageId = ai.id;
   if (!card.title || card.title === "新的对话") card.title = (text || user.attachments?.[0]?.name || "新的对话").slice(0, 20);
@@ -2557,20 +2799,26 @@ async function runTurn(card, text, retry, attachments = [], consumeDraft = false
   const saved = Store.save();
   if (consumeDraft && saved) Store.saveDraft();
   job.draftNeedsSave = consumeDraft && !saved;
+  startNextChat(card);
   renderAll();
   if (text && !retry) correctBoardView();
+  return done;
+}
 
+async function executeChat(job) {
+  const { p, card, ai, user, controller, model } = job;
+  const history = chatHistory(p, card, card.messages.indexOf(user));
   let frame = 0;
   try {
     const result = await Api.askAI({
-      prompt: messageContent(user), model: S.availableModels.find(m => m.id === model.id), history, signal: controller.signal,
+      prompt: messageContent(user), images:(user.attachments || []).filter(a => a.type === "image").map(a => a.dataUrl), model, history, signal: controller.signal, requireService:true,
       onDelta: (fullText, reasoning) => {
-        if (activeTurn !== job) return;
+        if (chatTurns.get(card) !== job || !liveChatJob(job)) return;
         ai.text = fullText;
         ai.reasoning = reasoning || "";
         if (!frame) frame = requestAnimationFrame(() => {
           frame = 0;
-          if (activeTurn === job && Store.project() === p) updateStreamingReply(card, ai);
+          if (chatTurns.get(card) === job && liveChatJob(job) && Store.project() === p) updateStreamingReply(card, ai);
         });
       }
     });
@@ -2583,13 +2831,15 @@ async function runTurn(card, text, retry, attachments = [], consumeDraft = false
 }
 
 function finishTurn(job, result, error) {
-  if (activeTurn !== job) return;
-  activeTurn = null;
-  S.generating = false;
+  if (chatTurns.get(job.card) !== job) return;
+  chatTurns.delete(job.card);
+  job.resolve?.();
+  queueMicrotask(() => { startNextChat(job.card); renderAll(); });
   const { p, card, ai, model } = job;
-  if (!p.board.cards.includes(card)) { renderAll(); return; }
+  if (!liveChatJob(job)) { pruneTasks(); renderAll(); return; }
   card.thinking = false;
   delete ai.pending;
+  delete ai.queued;
   if (!result) {
     ai.error = error;
     if (Store.save() && job.draftNeedsSave) Store.saveDraft();
@@ -2631,8 +2881,7 @@ function finishTurn(job, result, error) {
   }
 }
 
-function stopTurn() {
-  const job = activeTurn;
+function stopTurn(job = currentChatJob()) {
   if (!job) return;
   job.controller.abort();
   finishTurn(job, null, "已停止生成，可重试");
@@ -2640,15 +2889,16 @@ function stopTurn() {
 
 function applyBoardHistory(action) {
   if (!Store[action]()) return false;
-  if (activeTurn?.p === Store.project() && !activeTurn.p.board.cards.includes(activeTurn.card)) stopTurn();
+  pruneTasks();
   Store.save();
+  Store.saveDraft(false);
   renderAll();
   return true;
 }
 
 function updateStreamingReply(card, message) {
   const scroll = $("#chat-scroll");
-  const reply = S.activeChatCardId === card.id && scroll.querySelector("[data-stream-reply] .msg-text");
+  const reply = S.activeChatCardId === card.id && scroll.querySelector('[data-message-id="' + message.id + '"] .msg-text');
   if (reply) {
     const follow = chatAtBottom(scroll);
     reply.innerHTML = message.text ? mdToHtml(message.text) : "正在生成…";
@@ -2660,7 +2910,8 @@ function updateStreamingReply(card, message) {
     if (chatEndingPosition) restoreChatPosition(chatEndingPosition);
     else if (follow) scroll.scrollTop = scroll.scrollHeight;
   }
-  const streamingCard = boardThreadEl(card.id)?.querySelector("[data-board-stream]");
+  updateFoldedBranches();
+  const streamingCard = boardThreadEl(card.id)?.querySelector('[data-message-id="' + message.id + '"][data-board-stream]');
   if (streamingCard) {
     streamingCard.querySelector("p").textContent = stripMd(message.text || message.reasoning) || "正在生成…";
     streamingCard.querySelector(".board-reason").hidden = !!message.text || !message.reasoning;
@@ -2705,23 +2956,18 @@ function onCanvasPointerDown(e) {
     startPan(e);
     return;
   }
+  if(e.target.closest("[data-wb],.wb-result,.wb-approval,input,textarea,select"))return;
   if (portEl && cardEl) {
     e.preventDefault();
     startLinkDrag(cardEl.dataset.cardId, e);
     return;
   }
   if (actionEl) return;
-  if (S.tool === "result") {
-    if (cardEl) {
-      setCardSelection([cardEl.dataset.cardId]);
-      S.selectedMessageId = null;
-      selectBoardComposerCard();
-      updateCardSelection();
-    }
-    openGenerateModal();
+  if (S.tool === "work") {
+    e.preventDefault();Store.pushHistory();createWorkCard({point:toWorld(e.clientX,e.clientY)});setTool("select");renderAll();focusDock();
     return;
   }
-  const messageEl = e.target.closest(".board-message");
+  const messageEl = e.target.closest(".board-message,.board-draft");
   if (messageEl) {
     e.preventDefault();
     focusBoardTarget(messageEl);
@@ -2778,61 +3024,109 @@ function focusBoardTarget(el) {
   el.focus({preventScroll:true});
 }
 function startCardDrag(e) {
+  boardDragSession?.finish();
   const p = Store.project();
-  const v = p.board.view || { x: 0, y: 0, scale: 1 };
+  const scale = p.board.view?.scale || 1;
   const startX = e.clientX, startY = e.clientY;
-  const items = chatGroupIds(S.selectedCardIds).map((id) => {
-    const c = Store.card(id);
-    return c ? { c: c, el: getCardEl(id), x: c.x, y: c.y } : null;
-  }).filter(Boolean);
-  const covered = new Set(items.map(it=>it.c.id));
-  const messages = (S.selectedMessageRefs || []).filter(ref=>!covered.has(ref.cardId)).map(ref=>{
-    const m=Store.card(ref.cardId)?.messages?.find(m=>m.id===ref.messageId);
-    return m ? {m,el:boardMessageEl(ref.cardId,ref.messageId),x:Number(m.boardX)||0,y:Number(m.boardY)||0} : null;
+  // Freeze the complete deduplicated group before moving. Never derive a child's
+  // next position from its parent's already-updated coordinates.
+  placeBoardBranches(p);
+  const selection = boardSelectionItems();
+  const items = selection.filter(it=>it.kind==='card').map(it=>{
+    const c=Store.card(it.cardId);
+    const thread=boardThreadEl(c.id);
+    return {c,el:it.el,x:c.x,y:c.y,thread,threadY:parseFloat(thread?.style.top)||0,
+      saved:[...(thread?.querySelectorAll('.board-saved') || [])].map(el=>({el,x:parseFloat(el.style.left)||0,y:parseFloat(el.style.top)||0}))};
+  });
+  const selectedElements = new Set(selection.map(it=>it.el));
+  const messages = selection.filter(it=>it.kind==='message').map(it=>{
+    const final = it.el.closest('.board-final');
+    if (final) {
+      const anchorId = p.board.finalTurn?.anchorMessageId;
+      const anchor = anchorId ? boardMessageEl(it.cardId,anchorId) : [...(boardThreadEl(it.cardId)?.querySelectorAll('.board-saved > .board-message') || [])].at(-1);
+      // Final Turn already follows this moving anchor; applying an offset too
+      // would move it twice. Without a reply anchor it follows its root thread.
+      if (selectedElements.has(anchor) || (!anchor && items.some(item=>item.c.id===it.cardId))) return null;
+    }
+    const m=it.el.matches('.board-draft') ? p.board.finalTurn : Store.card(it.cardId)?.messages?.find(m=>m.id===it.messageId);
+    return m ? {cardId:it.cardId,messageId:it.messageId,draft:it.el.matches('.board-draft'),el:it.el,x:Number(m.boardX)||0,y:Number(m.boardY)||0} : null;
   }).filter(Boolean);
   if (!items.length && !messages.length) return;
-  let moved = false;
-
-  const move = (ev) => {
-    if (!moved && Math.hypot(ev.clientX - startX, ev.clientY - startY) > 3) {
-      moved = true;
-      Store.pushHistory();
-      items.forEach((it) => { if (it.el) it.el.classList.add("dragging"); });
+  const capture = $('#board-canvas');
+  let moved = false, frame = 0, latestX = startX, latestY = startY;
+  const apply = () => {
+    frame = 0;
+    if (!moved || Store.project() !== p || S.view !== 'workspace') return;
+    const dx = (latestX - startX) / scale, dy = (latestY - startY) / scale;
+    for (const it of items) {
+      it.c.x = it.x + dx; it.c.y = it.y + dy;
+      if (it.c.workVersion) it.c.workManual=true;
+      if (it.c.branchFrom) it.c.branchManual = true;
+      if (it.el) { it.el.style.left=it.c.x+'px'; it.el.style.top=it.c.y+'px'; }
+      if (it.thread) {
+        it.thread.style.left=it.c.x+'px'; it.thread.style.top=(it.threadY+dy)+'px';
+      }
     }
-    if (!moved) return;
-    const dx = (ev.clientX - startX) / v.scale;
-    const dy = (ev.clientY - startY) / v.scale;
-    items.forEach((it) => {
-      const nx = Math.round(it.x + dx);
-      const ny = Math.round(it.y + dy);
-      it.c.x = nx;
-      it.c.y = ny;
-      if (it.c.branchFrom && S.selectedCardIds.includes(it.c.id)) it.c.branchManual = true;
-      if (it.el) { it.el.style.left = nx + "px"; it.el.style.top = ny + "px"; }
-      positionBoardThread(it.c);
-    });
-    messages.forEach(it=>{
-      it.m.boardX=Math.round(it.x+dx);it.m.boardY=Math.round(it.y+dy);
-      if(it.el)it.el.style.translate=it.m.boardX+"px "+it.m.boardY+"px";
-    });
-    updateLinks();
-    updateMinimap();
-  };
-  const up = (ev) => {
-    document.removeEventListener("pointermove", move);
-    document.removeEventListener("pointerup", up);
-    document.removeEventListener("pointercancel", up);
-    items.forEach((it) => { if (it.el) it.el.classList.remove("dragging"); });
-    if (moved) {
-      p.updated = "刚刚";
-      Store.scheduleSave();
-      updateLinks();
-      updateMinimap();
+    for (const it of messages) {
+      // History synchronization replaces message objects. Resolve the live
+      // object by ID rather than writing coordinates into an obsolete copy.
+      const m=it.draft ? p.board.finalTurn : Store.card(it.cardId)?.messages?.find(m=>m.id===it.messageId);
+      if (!m || it.draft && m.cardId!==it.cardId) continue;
+      m.boardX=it.x+dx; m.boardY=it.y+dy;
+      it.el.style.translate=m.boardX+'px '+m.boardY+'px';
     }
+    // Saved replies use absolute world bases. Rebase their wrappers after moving
+    // their thread, without reading layout or changing their own offsets again.
+    for (const it of items) {
+      for (const saved of it.saved) {
+        saved.el.style.left=(saved.x-dx)+'px'; saved.el.style.top=(saved.y-dy)+'px';
+      }
+    }
+    positionBoardFinalTurn(p);
+    updateLinks(); updateMinimap(); scheduleSelectionToolbar();
   };
-  document.addEventListener("pointermove", move);
-  document.addEventListener("pointerup", up);
-  document.addEventListener("pointercancel", up);
+  const move = ev => {
+    if (Store.project() !== p || S.view !== 'workspace' || S.mode === 'chat') { up(); return; }
+    latestX=ev.clientX; latestY=ev.clientY;
+    if (!moved && Math.hypot(latestX-startX,latestY-startY)>3) {
+      Store.pushHistory(); moved=true;
+      boardDragSession.dragging=true;
+      $('#board-pane').dataset.selectionDragging='true';
+      $$('#selection-bar,#object-toolbar').forEach(closeFloatingToolbarMenus);
+      items.forEach(it=>it.el?.classList.add('dragging'));
+      // Capture only real drags so stationary clicks/double-clicks retain their
+      // original target, while an outside release still ends this session.
+      try { capture.setPointerCapture(e.pointerId); } catch {}
+    }
+    if (moved && !frame) frame=requestAnimationFrame(apply);
+  };
+  const up = ev => {
+    if (ev?.type==='pointerup') move(ev);
+    if (frame) cancelAnimationFrame(frame);
+    apply();
+    document.removeEventListener('pointermove',move);
+    document.removeEventListener('pointerup',up);
+    document.removeEventListener('pointercancel',up);
+    capture.removeEventListener('lostpointercapture',up);
+    window.removeEventListener('blur',up);
+    if (capture.hasPointerCapture(e.pointerId)) capture.releasePointerCapture(e.pointerId);
+    items.forEach(it=>it.el?.classList.remove('dragging'));
+    boardDragSession = null;
+    if (moved) { p.updated='刚刚'; Store.scheduleSave(); }
+    // Coalesce any number of backend paints into one after releasing the group.
+    const repaint=boardRenderPending;
+    boardRenderPending=false;
+    if (repaint && S.view==='workspace' && S.mode!=='chat') renderBoard();
+    positionSelectionToolbar();
+    delete $('#board-pane').dataset.selectionDragging;
+    scheduleSelectionToolbar();
+  };
+  boardDragSession = {project:p,selection,finish:up};
+  document.addEventListener('pointermove',move);
+  document.addEventListener('pointerup',up);
+  document.addEventListener('pointercancel',up);
+  capture.addEventListener('lostpointercapture',up);
+  window.addEventListener('blur',up);
 }
 
 function startMessageDrag(e, message, el) {
@@ -3049,6 +3343,11 @@ function popItem(action, id, ico, title, sub, cls) {
 function openCardMenu(id, anchor) {
   const c = Store.card(id);
   if (!c) return;
+  if(c.type==="work"||c.type==="work-project"){WorkBoard.select(c);return;}
+  if (c.type === "work") {
+    showPopover(anchor,'<div class="popover-label">Work</div>'+popItem("open-card",id,"i-maximize","查看工作话题","定位最新工作情况")+
+      popItem("rename-business-topic",id,"i-edit","重命名话题","同步更新白板与左栏")+popItem("delete-card",id,"i-trash","移除卡片","保留后端话题记录"),248);return;
+  }
   if (WhiteboardObjects.isObject(c)) {
     showPopover(anchor,
       '<div class="popover-label">白板对象</div>' +
@@ -3065,7 +3364,7 @@ function openCardMenu(id, anchor) {
     popItem("open-card", id, "i-maximize", "打开卡片", isConversationCard(c) ? "在双栏查看对话" : "查看卡片详情") +
     popItem("continue-card", id, "i-message", "继续对话", "在对话视图中继续追问") +
     popItem("branch-card", id, "i-branch", "创建分支", "从这张卡片长出新节点") +
-    popItem("duplicate-card", id, "i-copy", "复制卡片", "保留一份副本") +
+    (c.aiBinding ? popItem("rename-business-topic",id,"i-edit","重命名话题","同步更新白板与左栏") : popItem("duplicate-card", id, "i-copy", "复制卡片", "保留一份副本")) +
     popItem("reaction-card", id, "i-sparkles", c.reaction ? "更换表情" : "添加表情", "在白板标记这张卡片") +
     '<div class="popover-sep"></div>' +
     popItem("generate-one", id, "i-egg-cracked", "新 Work", "引用这张卡片创建 Work") +
@@ -3113,6 +3412,7 @@ async function refreshAvailableModels() {
   if (label) label.textContent = S.availableModels.length ? Store.model().short : "模型";
   const status = $("#ai-status");
   if (status) status.innerHTML = renderAiStatus(S.availableModels.length > 0);
+  projectPicker?.update({selection:businessSelection(),models:businessCatalog()?.models || {data:[]},deepseekModels:S.availableModels});
 }
 
 function openNodeModePopover(anchor) {
@@ -3179,7 +3479,7 @@ async function compareSelection() {
     '<div class="selected-summary">' + cards.map((c) => '<span class="ss-chip">' + icon(cardIcon(c)) + esc(c.title) + "</span>").join("") + "</div>" +
     '<div id="compare-body"><div class="gen-loading"><span class="gl-ring"></span><b>正在交叉验证</b><i>对齐结论 · 找出冲突 · 给出判断</i></div></div>',
     '<span class="spacer"></span><button class="btn" data-action="close-modal">关闭</button>' +
-    '<button class="btn primary" data-action="compare-to-result">' + icon("i-file-spark") + "生成对比成果</button>",
+    '<button class="btn primary" data-action="compare-to-result">' + icon("i-bolt") + "交给 Work</button>",
     "wide"
   ));
 
@@ -3297,46 +3597,62 @@ function exportSnapshot() {
 }
 
 /* ---------------- 文件附件 ---------------- */
-const ATTACHMENT_LIMIT = 128 * 1024;
+const ATTACHMENT_LIMIT = 10 * 1024 * 1024;
 async function onFilesPicked(e) {
   const files = Array.from(e.target.files || []);
-  e.target.value = "";
+  e.target.value = '';
+  await addChatAttachments(files);
+}
+async function addChatAttachments(files) {
   if (!files.length || S.readingAttachments) return;
-  let total = S.attachments.reduce((sum, file) => sum + file.size, 0);
   const additions = [];
-  const rejected = [];
   S.readingAttachments = true;
   updateSendAvailability();
   try {
     for (const file of files) {
-      if (!/\.(txt|md|markdown|csv|json)$/i.test(file.name) || total + file.size > ATTACHMENT_LIMIT) {
-        rejected.push(file.name);
-        continue;
+      if ([...S.attachments,...additions].reduce((sum, item) => sum + item.size, 0) + file.size > ATTACHMENT_LIMIT) {
+        toast('附件总大小最多 10 MB', 'i-x'); continue;
       }
-      try {
-        const text = new TextDecoder("utf-8", { fatal: true }).decode(await file.arrayBuffer());
-        if (!text.trim()) { rejected.push(file.name); continue; }
-        additions.push({ name: file.name, size: file.size, text });
-        total += file.size;
-      } catch (error) {
-        rejected.push(file.name);
-      }
+      if (/^image\/(png|jpeg|webp|gif)$/.test(file.type)) {
+        const dataUrl = await new Promise((resolve, reject) => {
+          const reader = new FileReader();reader.onload = () => resolve(reader.result);reader.onerror = reject;reader.readAsDataURL(file);
+        });
+        additions.push({type:'image',name:file.name || '剪贴板图片.png',size:file.size,dataUrl});
+      } else if (/\.(txt|md|markdown|csv|json)$/i.test(file.name)) {
+        const text = new TextDecoder('utf-8', {fatal:true}).decode(await file.arrayBuffer());
+        if (text.trim()) additions.push({name:file.name,size:file.size,text});
+      } else toast('支持 PNG、JPEG、WebP、GIF 和文本文件', 'i-x');
     }
     if (additions.length) {
+      Store.pushHistory();
       S.attachments.push(...additions);
       Store.saveDraft();
-      toast("已添加 " + additions.length + " 个附件", "i-file");
     }
-    if (rejected.length) toast("附件需为非空 UTF-8 文本，总计最多 128 KB：" + rejected.join("、"), "i-x");
-  } finally {
-    S.readingAttachments = false;
-    renderDock();
-  }
+  } catch (error) { toast('附件读取失败，请重新添加', 'i-x'); }
+  finally { S.readingAttachments = false;renderDock(); }
 }
 
 /* ---------------- 动作分发 ---------------- */
 function onClick(e) {
   if (!(e.target instanceof Element)) return;
+  const businessAction=e.target.closest("[data-project-ai-action]");
+  if (businessAction) {
+    e.preventDefault();
+    const card=Store.card(businessAction.dataset.projectAiCard),p=Store.project();if(!card)return;
+    const action=businessAction.dataset.projectAiAction;
+    if (action==="rename") {
+      openModal(modalShell("重命名话题","白板和左栏会同步更新。",'<div class="field"><label>话题名称</label><input id="business-topic-title" maxlength="200" value="'+esc(card.title)+'"></div>',
+        '<button class="btn" data-action="close-modal">取消</button><button class="btn primary" data-action="save-business-title" data-id="'+esc(card.id)+'" data-project="'+esc(p.id)+'">保存</button>'));return;
+    }
+    let answer;
+    if (action==="answer") {
+      const form=businessAction.closest('.pa-approval'),fields=[...form.querySelectorAll('[data-ai-question]')];
+      if(fields.some(field=>!field.reportValidity()))return;
+      answer={answers:Object.fromEntries(fields.map(field=>[field.dataset.aiQuestion,{answers:[field.value]}]))};
+    }
+    const task=action==="approve"||action==="answer"?businessAI.approve(card,p,businessAction.dataset.approvalId,answer||businessAction.dataset.decision):action==="stop"?businessAI.stop(card,p):businessAI.sync(card,p);
+    task.catch(error=>toast(error.message,"i-x"));return;
+  }
   const actionEl = e.target.closest("[data-action]");
   if (actionEl) {
     e.preventDefault();
@@ -3353,7 +3669,8 @@ function onClick(e) {
     e.preventDefault();
     closePopover();
     S.sidebarOpen = false;
-    setView(navEl.dataset.nav === "home" ? "home" : "workspace");
+    const nav = navEl.dataset.nav;
+    setView(nav);
     return;
   }
   const modeEl = e.target.closest(".mode-btn[data-mode]");
@@ -3367,8 +3684,7 @@ function onClick(e) {
     S.sidebarOpen = false;
     const projectId = sectionEl.closest("[data-project]")?.dataset.project;
     if (sectionEl.dataset.section === "chat" && projectId) {
-      const alreadyInChat = projectId === S.activeProjectId && S.view === "workspace" && S.mode === "chat";
-      openChatLists[projectId] = alreadyInChat ? !(openChatLists[projectId] ?? true) : true;
+      openChatLists[projectId] = projectId === S.activeProjectId ? !(openChatLists[projectId] ?? true) : true;
     }
     if (projectId && projectId !== S.activeProjectId) openProject(projectId);
     openSection(sectionEl.dataset.section);
@@ -3379,7 +3695,7 @@ function onClick(e) {
     closePopover();
     S.sidebarOpen = false;
     if (projectRow.dataset.projectRow !== S.activeProjectId) openProject(projectRow.dataset.projectRow);
-    else { openProjects[S.activeProjectId] = true; renderAll(); }
+    else toggleProject(S.activeProjectId);
     return;
   }
   const toolEl = e.target.closest("[data-tool]");
@@ -3387,7 +3703,7 @@ function onClick(e) {
   const filterEl = e.target.closest("[data-filter]");
   if (filterEl) {
     S.resultFilter = filterEl.dataset.filter;
-    renderResults();
+    setMode("board");
     return;
   }
   const genTypeEl = e.target.closest("[data-gen-type]");
@@ -3399,8 +3715,6 @@ function onClick(e) {
     if (titleEl && cards.length) titleEl.value = (cards[0].title || "未命名调研") + " · " + S.genType;
     return;
   }
-  const resultEl = e.target.closest("[data-result-id]");
-  if (resultEl) { openResultPreview(resultEl.dataset.resultId); return; }
   const folderEl = e.target.closest(".card.type-folder");
   if (folderEl) { openSection("results"); return; }
 }
@@ -3411,6 +3725,27 @@ function handleAction(el) {
   const p = Store.project();
 
   switch (action) {
+    case "switch-business-kind": {
+      closePopover();
+      const current=businessSelection(),kind=current.kind==='work'?'chat':'work';
+      const models=businessCatalog(p,kind)?.models || {data:[]};
+      const next=ProjectModelPicker.normalizeSelection({...current,kind},models,S.availableModels);
+      rememberBusinessSelection(next);
+      projectPicker?.update({selection:next,models,deepseekModels:S.availableModels});
+      updateBusinessPermission();
+      refreshBusinessModels(p,kind);
+      break;
+    }
+    case "rename-business-topic": {
+      closePopover();const card=Store.card(id);if(!card)break;
+      openModal(modalShell("重命名话题","白板和左栏会同步更新。",'<div class="field"><label>话题名称</label><input id="business-topic-title" maxlength="200" value="'+esc(card.title)+'"></div>',
+        '<button class="btn" data-action="close-modal">取消</button><button class="btn primary" data-action="save-business-title" data-id="'+esc(card.id)+'" data-project="'+esc(p.id)+'">保存</button>'));break;
+    }
+    case "save-business-title": {
+      const project=S.projects.find(p=>p.id===el.dataset.project),card=project?.board.cards.find(c=>c.id===id),title=$("#business-topic-title")?.value;
+      if(card&&title?.trim())businessAI.rename(card,project,title).then(closeModal).catch(error=>toast(error.message,"i-x"));
+      break;
+    }
     case "edit-whiteboard":
       closePopover();
       WhiteboardObjects.beginEdit(id);
@@ -3423,12 +3758,14 @@ function handleAction(el) {
       openNewProjectModal();
       break;
     case "new-chat": {
+      rememberBusinessSelection({...businessSelection(),kind:"chat"});
       openProjects[id] = true;
       openChatLists[id] = true;
       if (id !== S.activeProjectId) openProject(id, { mode: "chat" });
       Store.pushHistory();
       const card = createChatCard();
       if (!card) break;
+      selectComposerCard(card);
       S.activeChatCardId = card.id;
       Store.save();
       setMode("chat");
@@ -3657,12 +3994,12 @@ function handleAction(el) {
         selectBoardComposerCard();
       }
       updateCardSelection();
-      openGenerateModal();
+      newWorkFromSelection();
       break;
 
     /* 选择栏 */
     case "generate":
-      openGenerateModal();
+      newWorkFromSelection();
       break;
     case "compare":
       compareSelection();
@@ -3670,12 +4007,13 @@ function handleAction(el) {
     case "compare-to-result":
       S.genType = "竞品报告";
       closeModal();
-      setTimeout(openGenerateModal, 80);
+      newWorkFromSelection();
       break;
     case "chat-from-selection": {
       const cards = WhiteboardObjects.modelCards(boardContextCards());
       if (!cards.length) { toast("先点选几张卡片作为上下文", "i-pointer"); break; }
       const nc = createChatCard({ title: "关于「" + cards[0].title + "」的新对话" });
+      selectComposerCard(nc);
       nc.boardContext = cards.map(c => [c.title, c.desc, ...(c.messages || []).map(m => m.text)].filter(Boolean).join("\n")).join("\n\n");
       S.activeChatCardId = nc.id;
       Store.save();
@@ -3696,8 +4034,13 @@ function handleAction(el) {
 
     /* 输入区 */
     case "send":
-      if (S.generating) stopTurn();
+      if (businessAI?.isBusy(composerCard()) && !S.draft.trim() && !S.attachments.length) businessAI.stop(composerCard(),p).catch(error=>toast(error.message,"i-x"));
+      else if (currentChatJob() && !S.draft.trim() && !S.attachments.length) stopTurn();
       else sendMessage();
+      break;
+    case "stop-chat":
+      if(businessAI?.isBusy(composerCard()))businessAI.stop(composerCard(),p).catch(error=>toast(error.message,"i-x"));
+      else stopTurn();
       break;
     case "retry-turn": {
       const threadId = el.closest("[data-thread-id]")?.dataset.threadId || S.activeChatCardId;
@@ -3705,7 +4048,8 @@ function handleAction(el) {
       const reply = card?.messages?.find(m => m.id === id && m.error);
       const question = reply && card.messages.find(m => m.id === reply.replyTo);
       if (question) {
-        runTurn(card, question.text, reply);
+        if(card.aiBinding)sendBusinessTurn(card,p,question.text,question.attachments||[],{kind:card.aiBinding.kind,provider:"chatgpt",modelId:card.model,effort:card.aiEffort},false);
+        else runTurn(card, question.text, reply);
       }
       break;
     }
@@ -3715,6 +4059,7 @@ function handleAction(el) {
     case "remove-attach": {
       const idx = Number(el.dataset.idx != null ? el.dataset.idx : id);
       if (Number.isInteger(idx) && idx >= 0 && idx < S.attachments.length) {
+        Store.pushHistory();
         S.attachments.splice(idx, 1);
         Store.saveDraft();
       }
@@ -3815,29 +4160,9 @@ function handleAction(el) {
       }
       break;
 
-    /* 结果 */
-    case "open-result":
-      openResultPreview(id);
-      break;
-    case "export-md":
-      exportMarkdown(id);
-      break;
-    case "export-pdf":
-      exportPDF(id);
-      break;
-    case "share":
-      shareResult(id);
-      break;
-    case "star-result":
-      toggleStar(id);
-      break;
-
     /* 弹层 */
     case "close-modal":
       closeModal();
-      break;
-    case "gen-confirm":
-      runGenerate();
       break;
     case "create-project":
       createProjectFromModal();
@@ -3864,7 +4189,7 @@ function dupAndRefresh(id) {
 }
 
 function quickStart(text) {
-  if (!text || activeTurn || S.generating || !Store.project()) return;
+  if (!text || !Store.project()) return;
   S.mode = "chat";
   S.view = "workspace";
   sendMessage(text);
@@ -3921,6 +4246,7 @@ function onInput(e) {
   const el = e.target;
   if (!el) return;
   if (el.id === "dock-input") {
+    Store.pushHistory(e.inputType === "insertText" || e.inputType === "insertCompositionText" ? "composer-text" : null);
     S.draft = el.value;
     Store.saveDraft();
     el.style.height = "auto";
@@ -3937,6 +4263,8 @@ function onInput(e) {
 }
 
 function onKeyDown(e) {
+  if(document.querySelector(".egg-settings[open]"))return;
+  if (e.target.closest?.('.project-model-picker')) return;
   if (e.defaultPrevented) return;
   const tag = (e.target.tagName || "").toLowerCase();
   const typing = tag === "input" || tag === "textarea" || e.target.isContentEditable;
@@ -3968,18 +4296,17 @@ function onKeyDown(e) {
     toggleSidebar();
     return;
   }
-  if (!typing && mod && e.key.toLowerCase() === "z") {
+  if (mod && (e.key.toLowerCase() === 'z' || e.key.toLowerCase() === 'y') &&
+      (!typing || e.target.id === 'dock-input' || e.target.closest?.('#dock,#empty-composer'))) {
+    if (e.isComposing) return;
     e.preventDefault();
-    if (e.shiftKey) {
-      if (applyBoardHistory("redo")) toast("已重做", "i-redo");
-    } else if (applyBoardHistory("undo")) {
-      toast("已撤销", "i-undo");
+    const action = e.shiftKey || e.key.toLowerCase() === 'y' ? 'redo' : 'undo';
+    const focused = e.target.id === 'dock-input';
+    if (applyBoardHistory(action) && focused) {
+      const input = $('#dock-input');
+      input?.focus({preventScroll:true});
+      input?.setSelectionRange(input.value.length,input.value.length);
     }
-    return;
-  }
-  if (!typing && mod && e.key.toLowerCase() === "y") {
-    e.preventDefault();
-    if (applyBoardHistory("redo")) toast("已重做", "i-redo");
     return;
   }
 
@@ -4016,6 +4343,7 @@ function onKeyDown(e) {
   else if (key === "s") setTool("sticky");
   else if (key === "a") setTool("arrow");
   else if (key === "c") setTool("chat");
+  else if (key === "w") setTool("work");
   else if (key === "f") setTool("frame");
   else if (key === "r") setTool("shape");
   else if (key === "t") setTool("text");
@@ -4070,7 +4398,7 @@ function bindEvents() {
     });
     canvas.addEventListener("dblclick", (e) => {
       if (e.target.isContentEditable) return;
-      if (S.tool === "hand" || S.tool === "arrow" || S.tool === "result" ||
+      if (S.tool === "hand" || S.tool === "arrow" || S.tool === "work" ||
           e.target.closest("[data-action], .port")) return;
       const message = e.target.closest(".board-message[data-message-id]");
       if (message) {
@@ -4086,6 +4414,19 @@ function bindEvents() {
       if (cardEl) openBoardCard(cardEl.dataset.cardId);
     });
   }
+  document.addEventListener('paste', e => {
+    if (!e.target.closest?.('#dock,#empty-composer')) return;
+    const files = [...(e.clipboardData?.files || [])];
+    if (files.length) {e.preventDefault();addChatAttachments(files);}
+  });
+  document.addEventListener('dragover', e => {
+    if (e.target.closest?.('#dock,#empty-composer') && e.dataTransfer.types.includes('Files')) e.preventDefault();
+  });
+  document.addEventListener('drop', e => {
+    if (!e.target.closest?.('#dock,#empty-composer')) return;
+    const files = [...(e.dataTransfer?.files || [])];
+    if (files.length) {e.preventDefault();e.stopPropagation();addChatAttachments(files);}
+  });
   const fileInput = $("#file-input");
   if (fileInput) fileInput.addEventListener("change", onFilesPicked);
 
@@ -4104,7 +4445,17 @@ function bindEvents() {
   };
 }
 
-function boot() {
+window.addEventListener("eggist-preferences",()=>{if(!composerCard()&&AppPreferences.get().defaultChatModel)rememberBusinessSelection(AppPreferences.defaultChatSelection(businessSelection()));});
+async function boot() {
+  await AppPreferences.hydrate();
+  // 优先读取用户本地文件（~/.eggist/state.json），失败时回退 localStorage。
+  try { await Store.hydrateFromDisk(); } catch (error) { console.warn("[Eggist] 本地文件读取失败", error); }
+  window.addEventListener("eggist-reset", () => {
+    businessAI?.clear();
+    const tasks = [...chatTurns.values(), ...[...chatQueues.values()].flat(), ];
+    chatTurns.clear(); chatQueues.clear();
+    tasks.forEach(job => { job.controller.abort(); job.resolve?.(); });
+  });
   // 清理上次未完成的生成状态
   (S.projects || []).forEach((p) => {
     ((p.board && p.board.cards) || []).forEach(Store.recoverInterruptedReplies);
@@ -4120,6 +4471,14 @@ function boot() {
   $("#board-pane .board-controls").addEventListener('scroll',scheduleSelectionToolbar,{passive:true});
   renderAll();
   refreshAvailableModels();
+  WorkBoard.restore();
+  for (const p of S.projects) for (const card of p.board.cards) if (card.aiBinding?.threadId || card.aiBinding?.runId) businessAI.sync(card,p).catch(()=>{});
+  setInterval(() => {
+    updateBusinessTimes();
+    if (document.hidden || S.view !== "workspace") return;
+    const p=Store.project();
+    for (const card of p?.board.cards || []) if ((card.aiBinding?.threadId || card.aiBinding?.runId) && (card.aiBinding.runId || card.aiStatus==="reconciling" || S.activeChatCardId===card.id)) businessAI.sync(card,p).catch(()=>{});
+  },2000);
   if (Store.migrationBlocked()) {
     const status = $("#save-text");
     if (status) status.textContent = "旧数据备份失败：请先在设置中导出快照";
