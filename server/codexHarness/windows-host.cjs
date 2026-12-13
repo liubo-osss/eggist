@@ -13,7 +13,7 @@ function readFrames(stream, receive, fail) {
   stream.setEncoding("utf8");
   stream.on("data", chunk => {
     buffer += chunk;
-    if (Buffer.byteLength(buffer) > 4 * 1024 * 1024) {
+    if (Buffer.byteLength(buffer) > 48 * 1024 * 1024) {
       buffer = "";
       fail(Error("Codex 宿主响应超过缓冲上限"));
       return;

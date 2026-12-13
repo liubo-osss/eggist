@@ -229,6 +229,7 @@ const Store = (() => {
       if (typeof window !== "undefined" && typeof window.__onSaved === "function") window.__onSaved();
       return true;
     } catch (e) {
+      pushToDisk(makePayload(projects));
       console.warn("[Eggist] 本地保存失败", e);
       if (typeof window !== "undefined" && typeof window.__onSaveFailed === "function") window.__onSaveFailed();
       return false;
@@ -384,6 +385,7 @@ const Store = (() => {
           return snapshot;
         }
         const oldMessages = new Map((snapshot.messages || []).map(m => [m.id, m]));
+        if(current.titleManual){snapshot.title=current.title;snapshot.titleManual=true;}
         if(current.workVersion){snapshot.work=current.work;snapshot.workVersion=current.workVersion;snapshot.title=current.title;}
         if (current.aiBinding) {
           for (const key of ["aiBinding", "aiTiming", "aiStatus", "aiItem", "aiEffort", "aiApprovals", "aiSyncError", "model", "title", "desc", "type"]) {
@@ -394,6 +396,7 @@ const Store = (() => {
         for (const message of messages) {
           const old = oldMessages.get(message.id);
           if (!old) continue;
+          if(message.summaryManual){old.summary=message.summary;old.summaryManual=true;}
           for (const key of ["boardX", "boardY", "boardPosition", "reaction"]) {
             if (Object.hasOwn(old, key)) message[key] = old[key];
             else delete message[key];

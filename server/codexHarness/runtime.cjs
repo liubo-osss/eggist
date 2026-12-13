@@ -55,9 +55,9 @@ function desktopCandidates() {
   return candidates;
 }
 
-function resolveRuntime() {
+function resolveRuntime({refresh=false}={}) {
   const explicit=process.env.CODEX_BIN || process.env.CODEX_APP_RUNTIME_CLI_PATH;
-  if (cached && cached.override===explicit && fileExists(cached.info.path)) return cached.info;
+  if (!refresh && cached && cached.override===explicit && fileExists(cached.info.path)) return cached.info;
   if (explicit) {
     const info=inspect(path.resolve(explicit)) || {found:false,path:path.resolve(explicit),version:"",error:"配置的 Codex App Server 运行时无法启动"};
     cached={override:explicit,info};return info;

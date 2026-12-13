@@ -479,12 +479,12 @@
   function updateItem(job,event) {
     const item = event.item;
     if (!item || typeof item.id !== "string") return;
-    const kinds = {agent_message:"message",reasoning:"reasoning",command_execution:"command",file_change:"file",todo_list:"todo",mcp_tool_call:"mcp",web_search:"search"};
+    const kinds = {image:'image',activity:'activity',plan:'plan',agent_message:"message",reasoning:"reasoning",command_execution:"command",file_change:"file",todo_list:"todo",mcp_tool_call:"mcp",web_search:"search"};
     const kind = kinds[item.type] || item.kind || "message";
     let part = job.message.parts.find(part=>part.id === item.id);
     if (!part) { part = {id:item.id,kind};job.message.parts.push(part); }
     part.kind = kind;
-    for (const key of ["text","command","status","changes","items","query","args","result","server","tool"]) if (item[key] !== undefined) part[key] = item[key];
+    for (const key of ["text","command","status","changes","items","query","args","result","server","tool","image","viewed","failure","label","results","content"]) if (item[key] !== undefined) part[key] = item[key];
     if(item.arguments!==undefined)part.args=item.arguments;
     if (item.aggregated_output !== undefined) part.output = item.aggregated_output;
     if (item.output !== undefined) part.output = item.output;

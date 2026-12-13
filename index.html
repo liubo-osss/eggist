@@ -525,7 +525,7 @@ const WhiteboardObjects = (() => {
       '<span class="wb-toolbar-divider"></span>'+button("bold","粗体","i-bold",!!c.bold)+button("italic","斜体","i-italic",!!c.italic)+
       button("strike","删除线","i-strikethrough",!!c.strike)+
       (c.type==='text'?button("more","更多文字格式","i-more",false,true):''))+
-      '<span class="wb-toolbar-divider"></span>'+ai("generate","新 Work","i-egg-cracked")+ai("chat-from-selection","新 Chat","i-message")+button("delete","删除","i-trash")+'</div>'+
+      '<button type="button" data-action="rename-card" data-id="'+c.id+'" aria-label="重命名标题">'+icon('i-edit')+'</button>'+(c.type==='image'?'<button type="button" data-attach-board data-id="'+c.id+'" aria-label="添加到 Chat">'+icon('i-message')+'</button>':'')+'<span class="wb-toolbar-divider"></span>'+ai("generate","新 Work","i-egg-cracked")+ai("chat-from-selection","新 Chat","i-message")+button("delete","删除","i-trash")+'</div>'+
       (c.type==='note'?'<div class="wb-toolbar-menu wb-palette" popover="manual" data-object-menu="palette" role="group" aria-label="预设底色" hidden>'+palette.map(([value,label])=>
         '<button type="button" data-object-color="'+value+'" aria-label="'+label+'" title="'+label+'" aria-pressed="'+(value===c.background.toLowerCase())+'" style="--swatch-color:'+value+'"></button>').join('')+'</div>':'')+
       (c.type==='text'?'<div class="wb-toolbar-menu wb-more-format" popover="manual" data-object-menu="more" role="group" aria-label="更多文字格式" hidden>'+
@@ -865,6 +865,7 @@ const WhiteboardObjects = (() => {
 
 </script>
 <script src="./assets/emoji/fluent/catalog.js?v=20261201b"></script>
+<script src="./content-ui.js?v=20261214"></script>
 <script src="./state.js?v=20261213-settings"></script>
 <script src="./project-ai.js?v=20261210"></script>
 <script src="./project-model-picker.js?v=20261211-iteration4"></script>
@@ -873,6 +874,8 @@ const WhiteboardObjects = (() => {
 <script src="./assets/agent-ball.js?v=20261212"></script>
 <script src="./work-board-state.js?v=20261213-work-followup"></script>
 <script src="./work-board.js?v=20261213-settings"></script>
+<link rel="stylesheet" href="./first-run.css">
+<script src="./first-run.js"></script>
 <script src="./settings.js?v=20261213-settings"></script>
 <script src="./app.js?v=20261213-settings"></script>
 <script src="./codex-renderer.js?v=20261208appserver"></script>

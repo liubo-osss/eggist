@@ -1,7 +1,7 @@
 "use strict";
 const fs=require("node:fs"),path=require("node:path"),os=require("node:os"),{randomUUID,createHash}=require("node:crypto");
 const files={state:"state.json",workProjects:"work-projects.json",workBoard:"work-board/projects-and-topics.json",projectAI:"project-ai/projects-and-topics.json",codeProjects:"codex-projects.json",chatProjects:"chat-projects.json",chatgpt:"chatgpt.json",codex:"codex.json"};
-const MAX=32*1024*1024;
+const MAX=256*1024*1024;
 const bad=(message,httpStatus=400)=>Object.assign(Error(message),{httpStatus});
 const emptyState=()=>({dataVersion:2,projects:[],activeProjectId:null,notifications:[],usage:{today:{rounds:0,results:0,tokens:0,streak:0},delta:{rounds:0,results:0,tokens:0,streak:0},week:[],activities:[]},savedAt:new Date().toISOString()});
 function object(value,label){if(!value||typeof value!=="object"||Array.isArray(value))throw bad(label+"结构无效");}
@@ -46,7 +46,7 @@ function clean(value,depth=0){
  return value;
 }
 class SettingsStore{
- constructor({dir=process.env.EGGIST_DATA_DIR||path.join(os.homedir(),".eggist"),busy=()=>false}={}){this.dir=dir;this.busy=busy;this.previews=new Map();}
+ constructor({dir=process.env.EGGIST_DATA_DIR||path.join(os.homedir(),".eggist"),busy=()=>false}={}){this.dir=dir;this.media=new (require("./content-media.cjs").MediaStore)(dir);this.busy=busy;this.previews=new Map();}
  readStore(key){const file=path.join(this.dir,files[key]);try{return JSON.parse(fs.readFileSync(file,"utf8"));}catch(e){if(e.code==="ENOENT")return null;throw bad("本机存档无法读取，已保留原文件",500);}}
  atomic(file,data){fs.mkdirSync(path.dirname(file),{recursive:true});const temp=file+"."+randomUUID()+".tmp";try{fs.writeFileSync(temp,JSON.stringify(data),"utf8");fs.renameSync(temp,file);}finally{if(fs.existsSync(temp))fs.unlinkSync(temp);}}
  writeStore(key,data){if(!Object.hasOwn(files,key))throw bad("未知存档");this.atomic(path.join(this.dir,files[key]),data);}
@@ -64,7 +64,7 @@ class SettingsStore{
    this.atomic(file,next);return next;
   }return old;
  }
- snapshot(state){const stores=Object.fromEntries(Object.keys(files).map(k=>[k,this.readStore(k)]));if(state)stores.state=validateState(clean(state));return stores;}
+ snapshot(state){const stores=Object.fromEntries(Object.keys(files).map(k=>[k,this.readStore(k)]));if(state)stores.state=validateState(clean(state));stores.media=this.media.export();return stores;}
  revision(){return createHash("sha256").update(JSON.stringify(this.snapshot())).digest("hex");}
  counts(stores){
   const state=stores.state;return {projects:state?.projects?.length||0,usage:state?.usage?.activities?.length||0,notifications:state?.notifications?.length||0,workProjects:stores.workProjects?.projects?.length||0};
@@ -73,12 +73,12 @@ class SettingsStore{
  export(state){return {app:"Eggist",version:"0.9.4",schemaVersion:1,exportedAt:new Date().toISOString(),stores:this.snapshot(state)};}
  normalize(input){
   const value=clean(input);if(!value||value.app!=="Eggist")throw bad("这不是 Eggist 的存档文件（缺少 app 标记）。当前数据没有任何改动。");
-  if(Buffer.byteLength(JSON.stringify(value))>MAX)throw bad("存档超过 32 MB");
+  if(Buffer.byteLength(JSON.stringify(value))>MAX)throw bad("存档超过 256 MiB");
   let stores;
   if(value.schemaVersion===1&&value.stores&&typeof value.stores==="object")stores=value.stores;
   else if(value.dataVersion===2&&Array.isArray(value.projects))stores={state:{...value,savedAt:value.exportedAt||new Date().toISOString()}};
   else throw bad("不支持此存档版本");
-  const out=Object.fromEntries(Object.keys(files).map(k=>[k,stores[k]??null]));validateState(out.state);out.state={...emptyState(),...out.state};
+  const out=Object.fromEntries(Object.keys(files).map(k=>[k,stores[k]??null]));out.media=this.media.validate(stores.media||[]);validateState(out.state);out.state={...emptyState(),...out.state};
   for(const key of ["workProjects","workBoard","projectAI"])if(out[key]!==null&&(!out[key]||typeof out[key]!=="object"||out[key].version!==1||!Array.isArray(out[key].projects)))throw bad("WORK 或 AI 存档结构无效");
   for(const key of ["workBoard","projectAI"])if(out[key]!==null&&(!out[key].threads||typeof out[key].threads!=="object"||Array.isArray(out[key].threads)))throw bad("工作会话索引无效");
   for(const key of ["codex","chatgpt"])if(out[key]!==null&&(typeof out[key]!=="object"||Array.isArray(out[key])))throw bad("会话存档结构无效");
@@ -97,8 +97,8 @@ class SettingsStore{
   const old=this.snapshot(),folder=path.join(this.dir,"backups");fs.mkdirSync(folder,{recursive:true});
   const backup=path.join(folder,new Date().toISOString().replace(/[:.]/g,"-")+"-"+reason+"-"+randomUUID()+".json");
   this.atomic(backup,{app:"Eggist",schemaVersion:1,exportedAt:new Date().toISOString(),stores:old});
-  try{for(const key of Object.keys(files)){let data=stores[key]??(["workProjects","codeProjects","chatProjects"].includes(key)?{version:1,projects:[]}:["workBoard","projectAI"].includes(key)?{version:1,projects:[],threads:{}}:{});if(["codex","chatgpt"].includes(key))data={...data,storageEpoch:stores.state.storageEpoch};this.writeStore(key,data);}}
-  catch(e){for(const key of Object.keys(files))this.writeStore(key,old[key]??(["workProjects","codeProjects","chatProjects"].includes(key)?{version:1,projects:[]}:["workBoard","projectAI"].includes(key)?{version:1,projects:[],threads:{}}:{}));throw bad("替换失败，已还原原存档："+e.message,500);}
+  try{this.media.import(stores.media||[]);for(const key of Object.keys(files)){let data=stores[key]??(["workProjects","codeProjects","chatProjects"].includes(key)?{version:1,projects:[]}:["workBoard","projectAI"].includes(key)?{version:1,projects:[],threads:{}}:{});if(["codex","chatgpt"].includes(key))data={...data,storageEpoch:stores.state.storageEpoch};this.writeStore(key,data);}}
+  catch(e){this.media.write(Object.fromEntries((old.media||[]).map(r=>{const copy={...r};delete copy.data;return [r.id,copy];})));for(const key of Object.keys(files))this.writeStore(key,old[key]??(["workProjects","codeProjects","chatProjects"].includes(key)?{version:1,projects:[]}:["workBoard","projectAI"].includes(key)?{version:1,projects:[],threads:{}}:{}));throw bad("替换失败，已还原原存档："+e.message,500);}
   return {ok:true,state:stores.state,backupCreated:true};
  }
  confirm(token){const p=this.previews.get(token);if(!p||p.expires<Date.now())throw bad("预览已过期，请重新选择文件");if(p.revision!==this.revision())throw bad("本机数据已变化，请重新预览",409);const result=this.replace(p.stores,"before-import");this.previews.delete(token);return result;}
@@ -110,7 +110,7 @@ function create({sendJson,readBody,...options}){
   if(!pathname.startsWith("/settings/"))return false;
   if(!require("./codexHarness/index.cjs").isLocalRequest(req)){sendJson(res,403,{message:"请从本机 Eggist 页面访问设置"});return true;}
   try{
-   if(Number(req.headers["content-length"]||0)>MAX+4096)throw bad("请求超过 32 MB",413);
+   if(Number(req.headers["content-length"]||0)>MAX+4096)throw bad("请求超过 256 MiB",413);
    const body=["POST","PUT"].includes(req.method)?await readBody(req):null;let result;
    if(pathname==="/settings/preferences"&&req.method==="GET")result=store.preferences();
    else if(pathname==="/settings/preferences"&&req.method==="PUT")result=store.preferences(body);

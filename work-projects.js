@@ -110,7 +110,7 @@ window.WorkProjectsUI = (() => {
     show('本地会话存档','<p>正在读取…</p>',button('close','关闭'));
     const {project:p}=await api('/archive?id='+encodeURIComponent(id));if(modal!==token)return;
     const threads=Object.values(p.threads||{}).sort((a,b)=>b.updatedAt-a.updatedAt);
-    show(escape(p.name)+' · 本地会话存档',threads.map(t=>'<details><summary>'+escape(t.title)+(t.archived?' · 已归档':'')+'</summary><small>'+escape(t.cwd)+'</small>'+(t.messages||[]).map(m=>'<section class="wp-message"><b>'+(m.role==='user'?'你':'Codex')+'</b><pre>'+escape(m.text||m.parts?.map(p=>p.text||p.output||p.command||JSON.stringify(p)).join('\n')||'')+'</pre></section>').join('')+'</details>').join('')||'<p>还没有同步的会话正文。</p>',button('close','关闭'));
+    show(escape(p.name)+' · 本地会话存档',threads.map(t=>'<details><summary>'+escape(t.title)+(t.archived?' · 已归档':'')+'</summary><small>'+escape(t.cwd)+'</small>'+(t.messages||[]).map(m=>'<section class="wp-message"><b>'+(m.role==='user'?'你':'Codex')+'</b>'+ (m.role==='user'?'<pre>'+escape(m.text||'')+'</pre>'+ContentUI.attachments(m.attachments):(m.parts||[]).map(part=>ContentUI.part(part,typeof mdToHtml==='function'?mdToHtml:escape)).join(''))+'</section>').join('')+'</details>').join('')||'<p>还没有同步的会话正文。</p>',button('close','关闭'));
   }
   async function action(el){
     const [a,...rest]=el.dataset.wp.split(':'),id=rest.join(':');
@@ -136,7 +136,14 @@ window.WorkProjectsUI = (() => {
     if(a==='import'){opener=el;await importDialog();return;}
     if(a==='preview'||a==='repreview'){
       if(a==='repreview'){modal.extraRoots=Object.fromEntries([...root().querySelectorAll('[data-extra]')].map(el=>[el.dataset.extra,el.value.split(/\r?\n/).map(x=>x.trim()).filter(Boolean)]));}
-      busy=true;try{await previewDialog();}finally{busy=false;}return;
+      busy=true;
+      try{await previewDialog();}
+      finally{
+        busy=false;
+        const closeButton=root().querySelector('.wp-dialog > header [data-wp="close"]');
+        if(closeButton)closeButton.disabled=false;
+      }
+      return;
     }
     if(a==='select-threads'){
       const inputs=[...root().querySelectorAll('[data-project-key="'+id+'"] input[data-thread]:not(:disabled)')];

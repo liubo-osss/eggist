@@ -9,6 +9,7 @@ tunnel*.log
 
 # 依赖与缓存
 node_modules/
+dist/
 .cache/
 
 # 系统

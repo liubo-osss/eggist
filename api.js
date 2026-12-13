@@ -105,6 +105,7 @@ const Api = (() => {
   }
 
   async function requestReply(messages, opts, onDelta) {
+    if(typeof ContentUI!=='undefined')for(const m of messages)if(Array.isArray(m.content))for(const b of m.content)if(b.type==='image_url'&&/^\/media\//.test(b.image_url?.url||''))b.image_url.url=await ContentUI.modelUrl({resourceId:true,url:b.image_url.url});
     const response = await fetch(PROXY_URL + "/chat/stream", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -238,7 +239,7 @@ const Api = (() => {
       const ok = await checkProxy();
       signal?.throwIfAborted();
       if (ok) return realChat({ prompt, images, model, history, signal, onDelta });
-      if (requireService) throw new Error("Deepseek 模型服务未连接，输入已保留，可重试");
+      if (requireService || (typeof window !== 'undefined' && window.eggistSetup)) throw new Error("DeepSeek 模型服务未连接，请在设置中配置 AI 连接，输入已保留");
       await wait(700 + Math.random() * 400);
       signal?.throwIfAborted();
       const reply = mockReply(prompt, model ? model.short : "DeepSeek");

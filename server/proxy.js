@@ -31,12 +31,20 @@ loadEnv();
 
 const PORT = parseInt(process.env.PORT || "3001", 10);
 const HOST = process.env.EGGIST_HOST || "127.0.0.1";
-const SUMMARY_MODEL = process.env.DEEPSEEK_SUMMARY_MODEL || "deepseek-flash";
-const API_KEY = process.env.DEEPSEEK_API_KEY || "";
-const BASE_URL = process.env.DEEPSEEK_BASE_URL || "https://api.deepseek.com/v1";
+let SUMMARY_MODEL = process.env.DEEPSEEK_SUMMARY_MODEL || "deepseek-flash";
+let API_KEY = process.env.DEEPSEEK_API_KEY || "";
+let BASE_URL = process.env.DEEPSEEK_BASE_URL || "https://api.deepseek.com/v1";
 const DEFAULT_MODEL = process.env.DEEPSEEK_MODEL ||
   (/^https:\/\/api\.deepseek\.com(?:[/:]|$)/i.test(BASE_URL) ? "deepseek-flash" : "deepseek-chat");
 let preferredModel = DEFAULT_MODEL;
+require('./desktop-control.cjs').startControl({pipe:process.env.EGGIST_CONTROL_PIPE,token:process.env.EGGIST_CONTROL_TOKEN,apply:key=>{API_KEY=key;BASE_URL='https://api.deepseek.com/v1';preferredModel='deepseek-flash';SUMMARY_MODEL='deepseek-flash';}});
+delete process.env.EGGIST_CONTROL_PIPE;delete process.env.EGGIST_CONTROL_TOKEN;
+// Only the parent that created this service can use its private IPC channel.
+if (process.send) process.on('message',message=>{
+  if(message?.type!=='eggist-configure' || typeof message.id!=='string' || typeof message.key!=='string' || !message.key || /[\r\n]/.test(message.key))return;
+  API_KEY=message.key;BASE_URL='https://api.deepseek.com/v1';preferredModel='deepseek-flash';
+  process.send?.({type:'eggist-configured',id:message.id});
+});
 const SERPAPI_KEY = process.env.SERPAPI_KEY || "";
 
 /* ---------- 工具 ---------- */
@@ -67,11 +75,13 @@ const PUBLIC_FILES = new Map([
   ["/project-ai.css", "text/css; charset=utf-8"],
   ["/settings.css", "text/css; charset=utf-8"],
   ["/settings.js", "application/javascript; charset=utf-8"],
+  ["/first-run.js", "application/javascript; charset=utf-8"],
+  ["/first-run.css", "text/css; charset=utf-8"],
   ["/work-board.css", "text/css; charset=utf-8"],
   ["/work-projects.css", "text/css; charset=utf-8"],
   ["/work-projects.js", "application/javascript; charset=utf-8"],
   ["/project-model-picker.css", "text/css; charset=utf-8"],
-  ...["/app.js", "/state.js", "/api.js", "/mock.js", "/codex.js", "/codex-renderer.js", "/project-ai.js", "/project-model-picker.js"].map(file => [file, "application/javascript; charset=utf-8"])
+  ...["/content-ui.js", "/app.js", "/state.js", "/api.js", "/mock.js", "/codex.js", "/codex-renderer.js", "/project-ai.js", "/project-model-picker.js"].map(file => [file, "application/javascript; charset=utf-8"])
 ]);
 for (const name of ["eggist-logo.png", "eggist-logo@1.5x.png", "eggist-logo@2x.png", "eggist-logo@3x.png", "eggist-logo@4x.png"]) {
   PUBLIC_FILES.set("/assets/brand/" + name, "image/png");
@@ -111,8 +121,8 @@ function serveStatic(res, pathname) {
 
 function readBody(req) {
   return new Promise((resolve, reject) => {
-    const chunks = [];
-    req.on("data", (c) => chunks.push(c));
+    const chunks = [];let size=0;
+    req.on("data", (c) => {size+=c.length;if(size>256*1024*1024){reject(Error("请求超过 256 MiB"));req.destroy();return;}chunks.push(c);});
     req.on("end", () => {
       try {
         const text = Buffer.concat(chunks).toString("utf8");
@@ -279,6 +289,17 @@ const server = http.createServer(async (req, res) => {
 
   const url = new URL(req.url, "http://localhost");
   const pathname = url.pathname;
+  if(pathname.startsWith("/media/")){
+    if(!createCodexRoutes.isLocalRequest(req)&&!(req.headers.origin==="null"&&["127.0.0.1","::1","::ffff:127.0.0.1"].includes(req.socket.remoteAddress)&&/^(127\.0\.0\.1|localhost)(:\d+)?$/.test(req.headers.host||""))){sendJson(res,403,{message:"请从本机访问图片"});return;}
+    try{
+      const media=new (require("./content-media.cjs").MediaStore)();
+      if(pathname==="/media/upload"&&req.method==="POST"){const body=await readBody(req);sendJson(res,200,media.put(body.data,body.name,String(body.owner||"local")));return;}
+      const id=pathname.slice(7),record=/^[a-f0-9]{64}$/.test(id)?media.read()[id]:null;
+      if(!record||record.token!==url.searchParams.get("token")){sendJson(res,404,{message:"图片不存在或访问凭据无效"});return;}
+      res.writeHead(200,{"Content-Type":record.mime,"X-Content-Type-Options":"nosniff","Cache-Control":"private, max-age=86400",...corsHeaders(req.headers.origin)});
+      fs.createReadStream(path.join(media.dir,id)).pipe(res);return;
+    }catch(e){sendJson(res,400,{message:e.message});return;}
+  }
   if(pathname.startsWith("/settings/")){await settings.handle(req,res,pathname);return;}
   if(pathname.startsWith("/work-board/")) {await workBoard.handle(req,res,pathname);return;}
   if(pathname==="/work-projects"||pathname.startsWith("/work-projects/")) {await workProjects.handle(req,res,pathname);return;}
@@ -323,7 +344,7 @@ const server = http.createServer(async (req, res) => {
       const data = models.data.filter(m => typeof m?.id === "string" && m.id &&
         (!m.input_modalities || m.input_modalities.includes("text")) &&
         (!m.output_modalities || m.output_modalities.includes("text")))
-        .map(m => ({ id: m.id, name: m.name || m.id }));
+        .map(m => ({ id: m.id, name: m.name || m.id,...(Array.isArray(m.input_modalities)&&{inputModalities:m.input_modalities}) }));
       preferredModel = data.find(m => m.id === DEFAULT_MODEL)?.id || data[0]?.id || DEFAULT_MODEL;
       sendJson(res, 200, { model: preferredModel, data });
     } catch (error) {
