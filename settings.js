@@ -127,7 +127,7 @@
   const nearFull=localBytes>4*1024*1024;
   const localRight='<div class="es-storage-state">'+(!nearFull?'<span class="es-badge '+(storage?.exists?"is-green":"")+'">'+ico("check")+esc(tr(storage?.exists?"saved":"browser"))+'</span>':'')+'<span>'+esc(bytes(nearFull?localBytes:storage?.exists?storage.bytes:new Blob([JSON.stringify(payload())]).size))+(nearFull?" / ~5 MB":"")+'</span></div>';
   return '<div class="es-groups"><section><p class="es-label">'+esc(tr("general"))+'</p><div class="es-card">'+field(tr("language"),"",dropdown("language",value.language==="system"?tr("system"):value.language==="en"?"English":"简体中文"))+'</div></section>'+
-   '<section><p class="es-label">AI</p><div class="es-card">'+field(tr("model"),mStatus,dropdown("model",modelName,checking||!models.length))+field(tr("agent"),aStatus,dropdown("agent",health?.connected?(value.defaultAgent==="codex"?"Codex":"ChatGPT"):tr("unselected"),checking||!health?.connected))+'</div><p class="es-note">'+esc(tr("effect"))+'</p></section>'+
+   '<section><p class="es-label">AI</p><div class="es-card">'+(root.eggistSetup?field(language()==='en'?'AI connections':'AI 连接','',button(language()==='en'?'Configure':'配置','connections')):'')+field(tr("model"),mStatus,dropdown("model",modelName,checking||!models.length))+field(tr("agent"),aStatus,dropdown("agent",health?.connected?(value.defaultAgent==="codex"?"Codex":"ChatGPT"):tr("unselected"),checking||!health?.connected))+'</div><p class="es-note">'+esc(tr("effect"))+'</p></section>'+
    '<section><p class="es-label">'+esc(tr("data"))+'</p><div class="es-card">'+field(tr("local"),nearFull?subtitle(tr("nearFull")):"",localRight)+(nearFull?'<div class="es-meter"><span style="width:'+Math.min(100,localBytes/(5*1024*1024)*100)+'%"></span></div>':'')+
    field(tr("export"),subtitle(tr("exportHint")),button(tr("exportButton"),"export","","download"))+field(tr("import"),subtitle(tr("importHint")),button(tr("choose"),"choose","","file-import"))+
    field(tr("clear"),subtitle(tr("clearHint")),button(tr("clearButton"),"clear","is-danger","trash"))+'</div></section></div>';
@@ -181,6 +181,7 @@
   }catch(e){notice=tr("exportError")+" · "+e.message;}finally{busy=false;render();}
  }
  async function action(name){
+  if(name==='connections'){dialog.close();root.EggistFirstRun.open();return;}
   if(name==="close"){if(busy)return;dialog.close();return;}
   if(name==="back"){if(busy)return;screen="main";menu=null;notice="";render();return;}
   if(name==="choose"){dialog.querySelector(".es-file-input").click();return;}

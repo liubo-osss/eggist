@@ -20,6 +20,8 @@ class AppServerClient extends EventEmitter {
 
   async connect() {
     if (this.ready) return this.ready;
+    // A client can outlive Codex installation during the setup wizard.
+    if (!this.runtime.found) this.runtime=resolveRuntime({refresh:true});
     const child=this.spawn(this.runtime);
     this.child=child;
     let buffer="";

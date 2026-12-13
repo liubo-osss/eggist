@@ -2,7 +2,7 @@
 const fs=require('node:fs');
 const path=require('node:path');
 const root=path.resolve(__dirname,'..');
-const out=path.join(root,'dist','Eggist');
+const out=process.env.EGGIST_BUILD_DIR?path.resolve(process.env.EGGIST_BUILD_DIR):path.join(root,'dist','Eggist');
 if(fs.existsSync(out))throw Error('dist/Eggist 已存在，请先保留或移走旧版本。');
 fs.mkdirSync(out,{recursive:true});
 fs.cpSync(path.join(root,'node_modules','electron','dist'),out,{recursive:true});

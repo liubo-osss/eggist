@@ -4473,6 +4473,7 @@ async function boot() {
   $("#board-pane .board-controls").addEventListener('scroll',scheduleSelectionToolbar,{passive:true});
   renderAll();
   refreshAvailableModels();
+  window.EggistFirstRun?.autoOpen();
   WorkBoard.restore();
   for (const p of S.projects) for (const card of p.board.cards) if (card.aiBinding?.threadId || card.aiBinding?.runId) businessAI.sync(card,p).catch(()=>{});
   setInterval(() => {

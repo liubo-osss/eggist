@@ -31,12 +31,20 @@ loadEnv();
 
 const PORT = parseInt(process.env.PORT || "3001", 10);
 const HOST = process.env.EGGIST_HOST || "127.0.0.1";
-const SUMMARY_MODEL = process.env.DEEPSEEK_SUMMARY_MODEL || "deepseek-flash";
-const API_KEY = process.env.DEEPSEEK_API_KEY || "";
-const BASE_URL = process.env.DEEPSEEK_BASE_URL || "https://api.deepseek.com/v1";
+let SUMMARY_MODEL = process.env.DEEPSEEK_SUMMARY_MODEL || "deepseek-flash";
+let API_KEY = process.env.DEEPSEEK_API_KEY || "";
+let BASE_URL = process.env.DEEPSEEK_BASE_URL || "https://api.deepseek.com/v1";
 const DEFAULT_MODEL = process.env.DEEPSEEK_MODEL ||
   (/^https:\/\/api\.deepseek\.com(?:[/:]|$)/i.test(BASE_URL) ? "deepseek-flash" : "deepseek-chat");
 let preferredModel = DEFAULT_MODEL;
+require('./desktop-control.cjs').startControl({pipe:process.env.EGGIST_CONTROL_PIPE,token:process.env.EGGIST_CONTROL_TOKEN,apply:key=>{API_KEY=key;BASE_URL='https://api.deepseek.com/v1';preferredModel='deepseek-flash';SUMMARY_MODEL='deepseek-flash';}});
+delete process.env.EGGIST_CONTROL_PIPE;delete process.env.EGGIST_CONTROL_TOKEN;
+// Only the parent that created this service can use its private IPC channel.
+if (process.send) process.on('message',message=>{
+  if(message?.type!=='eggist-configure' || typeof message.id!=='string' || typeof message.key!=='string' || !message.key || /[\r\n]/.test(message.key))return;
+  API_KEY=message.key;BASE_URL='https://api.deepseek.com/v1';preferredModel='deepseek-flash';
+  process.send?.({type:'eggist-configured',id:message.id});
+});
 const SERPAPI_KEY = process.env.SERPAPI_KEY || "";
 
 /* ---------- 工具 ---------- */
@@ -67,6 +75,8 @@ const PUBLIC_FILES = new Map([
   ["/project-ai.css", "text/css; charset=utf-8"],
   ["/settings.css", "text/css; charset=utf-8"],
   ["/settings.js", "application/javascript; charset=utf-8"],
+  ["/first-run.js", "application/javascript; charset=utf-8"],
+  ["/first-run.css", "text/css; charset=utf-8"],
   ["/work-board.css", "text/css; charset=utf-8"],
   ["/work-projects.css", "text/css; charset=utf-8"],
   ["/work-projects.js", "application/javascript; charset=utf-8"],
