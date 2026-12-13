@@ -32,8 +32,8 @@ class AppServerClient extends EventEmitter {
     child.stdout.on("data",chunk=>{
       if (this.child!==child) return;
       buffer+=chunk;
-      if (buffer.length>16*1024*1024) {
-        const error=Error("单次 Codex 响应超过 16 MiB，请缩小读取分页");error.code="FRAME_TOO_LARGE";
+      if (Buffer.byteLength(buffer)>48*1024*1024) {
+        const error=Error("单次 Codex 响应超过 48 MiB，请缩小读取分页");error.code="FRAME_TOO_LARGE";
         return this.disconnect(child,error);
       }
       let end;

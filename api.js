@@ -105,6 +105,7 @@ const Api = (() => {
   }
 
   async function requestReply(messages, opts, onDelta) {
+    if(typeof ContentUI!=='undefined')for(const m of messages)if(Array.isArray(m.content))for(const b of m.content)if(b.type==='image_url'&&/^\/media\//.test(b.image_url?.url||''))b.image_url.url=await ContentUI.modelUrl({resourceId:true,url:b.image_url.url});
     const response = await fetch(PROXY_URL + "/chat/stream", {
       method: "POST",
       headers: { "Content-Type": "application/json" },

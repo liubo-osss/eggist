@@ -132,11 +132,11 @@
    if(w.restored){await api("attach",{projectId:d.project.id,threadId:w.threadId});w.restored=false;}
    const modelId=w.model||d.models.defaultModel;if(!d.models.data.some(m=>m.id===modelId))throw Error("请选择可用模型");
    const runId=uid();c.work={...w,projectId:d.project.id,runId,currentPrompt:prompt,status:"starting",items:{},approvals:[],result:"",error:"",draft:w.draft};
-   delete c.work.viewedTurnId;delete c.work.turnId;if(!w.threadId)c.title=prompt.slice(0,60)||c.title;save();paint();
+   delete c.work.viewedTurnId;delete c.work.turnId;if(!w.threadId&&!c.titleManual)c.title=prompt.slice(0,60)||c.title;save();paint();
    const files=w.attachments||[];
    const seed=!w.threadId&&c.boardContext?"白板参考材料：\n"+c.boardContext+"\n\n":"";
    const input=seed+prompt+files.filter(a=>a.text).map(a=>"\n\n附件「"+a.name+"」\n"+a.text).join("");
-   const r=await fetch(base+"/work-board/turn",{method:"POST",headers:{"Content-Type":"application/json"},signal:controller.signal,body:JSON.stringify({projectId:d.project.id,threadId:w.threadId||undefined,runId,prompt:input||"请查看图片",model:modelId,sandbox:w.sandbox||d.health?.defaults?.sandbox||"read-only",images:files.filter(a=>a.dataUrl).map(a=>a.dataUrl)})});
+   const r=await fetch(base+"/work-board/turn",{method:"POST",headers:{"Content-Type":"application/json"},signal:controller.signal,body:JSON.stringify({projectId:d.project.id,threadId:w.threadId||undefined,runId,prompt:input||"请查看图片",model:modelId,sandbox:w.sandbox||d.health?.defaults?.sandbox||"read-only",images:await Promise.all(files.filter(a=>a.dataUrl||a.resourceId).map(a=>ContentUI.modelUrl(a)))})});
    if(!r.ok){const message=await r.json().catch(()=>({}));delete c.work.runId;throw Error(message.message||"工作尚未启动");}
    let terminal=false,accepted=false;
    await ProjectAI.readEvents(r,e=>{
@@ -170,6 +170,7 @@
   if(c.workVersion)sync(c,p).catch(error);save();
  }
  function detailPart(part){
+  if(typeof ContentUI!=="undefined")return ContentUI.part(part,mdToHtml);
   if(part.kind==="message")return '<div class="wb-detail-markdown">'+mdToHtml(part.text||"")+'</div>';
   if(part.kind==="reasoning")return part.text?'<details data-work-part="'+esc(part.id)+'"><summary>思考摘要</summary><div>'+esc(part.text)+'</div></details>':"";
   const name=({command:"执行命令",file:"文件变更",mcp:"工具调用",search:"网页搜索",plan:"工作计划"})[part.kind]||"工作步骤";
@@ -177,7 +178,7 @@
   const output=part.output||part.result||(part.changes?JSON.stringify(part.changes,null,2):"");
   return '<details data-work-part="'+esc(part.id)+'"><summary>'+esc(name)+(title?' · '+esc(String(title).slice(0,100)):'')+'</summary>'+(output?'<pre>'+esc(typeof output==="string"?output:JSON.stringify(output,null,2))+'</pre>':'')+'</details>';
  }
- const currentPart=item=>({...item,kind:({agent_message:"message",agentMessage:"message",reasoning:"reasoning",commandExecution:"command",command_execution:"command",fileChange:"file",file_change:"file",mcpToolCall:"mcp",mcp_tool_call:"mcp",webSearch:"search",web_search:"search",todo_list:"plan",plan:"plan"})[item.type]||item.type,output:item.aggregated_output||item.output});
+ const currentPart=item=>({...item,kind:item.kind||({agent_message:"message",agentMessage:"message",reasoning:"reasoning",commandExecution:"command",command_execution:"command",fileChange:"file",file_change:"file",mcpToolCall:"mcp",mcp_tool_call:"mcp",webSearch:"search",web_search:"search",todo_list:"plan",plan:"plan"})[item.type]||item.type,output:item.aggregated_output||item.output});
  function renderDetail(c=detailCard()){
   const scroll=$("#chat-scroll");if(!scroll||!c)return false;
   const key=current().id+":"+c.id,changed=scroll.dataset.workDetail!==key;
@@ -186,7 +187,7 @@
   const input=document.activeElement,editing=scroll.contains(input)&&input.matches("input,textarea,select");
   if(editing&&!changed)return true;
   const w=c.work||{},history=w.history||c.messages||[],animation=c.workVersion?WorkBoardState.animationFor(w):null;
-  const historyHTML=history.map(m=>'<section class="wb-detail-message '+(m.role==="user"?'is-user':'is-agent')+'" data-work-message="'+esc(m.id||m.turnId||"")+'"><div class="wb-detail-author">'+(m.role==="user"?"你":"WORK")+'</div>'+(m.role==="user"?'<div class="wb-detail-user">'+esc(m.text||"")+'</div>':(m.parts||[]).map(detailPart).join("")+(!m.parts?.length?'<div class="wb-detail-markdown">'+mdToHtml(m.text||"")+'</div>':""))+(m.phase?'<small>'+esc(m.phase)+'</small>':'')+'</section>').join("");
+  const historyHTML=history.map(m=>'<section class="wb-detail-message '+(m.role==="user"?'is-user':'is-agent')+'" data-work-message="'+esc(m.id||m.turnId||"")+'"><div class="wb-detail-author">'+(m.role==="user"?"你":"WORK")+'</div>'+(m.role==="user"?'<div class="wb-detail-user">'+esc(m.text||"")+ContentUI.attachments(m.attachments)+'</div>':(m.parts||[]).map(detailPart).join("")+(!m.parts?.length?'<div class="wb-detail-markdown">'+mdToHtml(m.text||"")+'</div>':""))+(m.phase?'<small>'+esc(m.phase)+'</small>':'')+'</section>').join("");
   const lastTurn=history.at(-1)?.turnId;
   const hasCurrent=Object.keys(w.items||{}).length&&(lastTurn!==w.turnId||w.runId);
   const liveHTML=hasCurrent?'<section class="wb-detail-message is-agent" data-work-live><div class="wb-detail-author">WORK · 当前工作</div>'+Object.values(w.items||{}).map(currentPart).map(detailPart).join("")+'</section>':"";

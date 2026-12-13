@@ -17,6 +17,8 @@ const validId=value=>typeof value==="string" && /^[A-Za-z0-9_-]{6,128}$/.test(va
 const permissions=new Set(["read-only","workspace-write"]);
 
 function createCodexRoutes({sendJson,readBody,client=new AppServerClient(),projects=new ProjectStore(),prefix="/codex/",business,excludeThread}) {
+  const mediaStore=new (require("../content-media.cjs").MediaStore)(business?require("node:path").dirname(projects.dir):projects.dir);
+  const mediaOptions=(threadId,cwd)=>({media:ref=>mediaStore.resolve(ref,{owner:prefix+threadId,roots:cwd?[cwd]:[],trusted:true})});
   const runs=new Map(),byThread=new Map(),receipts=new Set(),approvals=new Map();
   let modelsRequest,modelsCache,requirementsCache,accountCache;
   const configs=new Map(),timingChecks=new Map(),lastTimingChecks=new Map();
@@ -70,7 +72,7 @@ function createCodexRoutes({sendJson,readBody,client=new AppServerClient(),proje
         for(const model of result.data) {
           const id=model.model || model.id;
           if(!model.hidden && typeof id==="string"){
-            const visible={id,name:model.displayName || id,isDefault:!!model.isDefault};
+            const visible={id,name:model.displayName || id,isDefault:!!model.isDefault,...(Array.isArray(model.inputModalities||model.input_modalities)&&{inputModalities:model.inputModalities||model.input_modalities})};
             if(business){
               visible.defaultReasoningEffort=typeof model.defaultReasoningEffort==="string"?model.defaultReasoningEffort:null;
               visible.supportedReasoningEfforts=Array.isArray(model.supportedReasoningEfforts)?
@@ -235,7 +237,7 @@ function createCodexRoutes({sendJson,readBody,client=new AppServerClient(),proje
       run.text.set(key,text);publish(run,{type:"item.updated",item:{id:params.itemId,type:kind,text}});
     } else if(method==="item/started" || method==="item/completed") {
       const raw=params.item || {};
-      const item=eventItem(raw) || (business?.validate ? {id:raw.id,type:raw.type,status:raw.status} : null);
+      const item=eventItem(raw,mediaOptions(run.threadId,projects.get(run.projectId)?.cwd)) || (business?.validate ? {id:raw.id,type:raw.type,status:raw.status} : null);
       if(item&&business?.validate)item.type=raw.type;
       if(item) {
         if(method==="item/completed")run.completedItems.add(item.id);
@@ -333,6 +335,7 @@ function createCodexRoutes({sendJson,readBody,client=new AppServerClient(),proje
     if(!validId(body.runId) || typeof body.prompt!=="string" || !body.prompt.trim() || body.prompt.length>60000)throw bad("请填写有效的消息与发送编号");
     const images = body.images || [];
     if (!Array.isArray(images) || images.length > 20 || images.some(url => typeof url !== 'string' || url.length > 14 * 1024 * 1024 || !/^data:image\/(png|jpeg|webp|gif);base64,[A-Za-z0-9+/=]+$/.test(url))) throw bad('图片附件无效');
+    if(images.reduce((n,s)=>n+s.length,0)>32*1024*1024)throw bad('图片合计过大，请分批发送');
     if(receipts.has(body.runId) || runs.has(body.runId))throw bad("这条发送请求已处理，请先核对聊天记录",409);
     const project=projects.get(body.projectId);
     await business?.validate?.(project,body.threadId);
@@ -468,7 +471,7 @@ function createCodexRoutes({sendJson,readBody,client=new AppServerClient(),proje
         reconcile(byThread.get(thread.id),turns);
         business?.reconcile(project.id,thread.id,turns);
         const active=byThread.get(thread.id);
-        sendJson(res,200,{thread:{...threadSummary(thread),messages:messagesFor(turns),turns:turns.map(turn=>({id:turn.id,status:turn.status})),...(active&&{activeRun:{runId:active.id,turnId:active.turnId,status:active.status}})},nextCursor:result.nextCursor||null});
+        sendJson(res,200,{thread:{...threadSummary(thread),messages:messagesFor(turns,mediaOptions(thread.id,project.cwd)),turns:turns.map(turn=>({id:turn.id,status:turn.status})),...(active&&{activeRun:{runId:active.id,turnId:active.turnId,status:active.status}})},nextCursor:result.nextCursor||null});
       }else if((method==="PATCH"&&pathname==="/codex/thread") || (business&&method==="POST"&&pathname==="/codex/rename")){
         await verifiedThread(body.projectId,body.threadId);
         if(typeof body.title!=="string"||!body.title.trim()||body.title.length>200)throw bad("请填写有效标题");

@@ -27,7 +27,7 @@
     return Array.from(label+(text ? " · "+text : "")).slice(0,12).join("")+"…";
   }
   function eventPart(item) {
-    const kinds={agent_message:"message",reasoning:"reasoning",command_execution:"command",file_change:"file",mcp_tool_call:"mcp",web_search:"search"};
+    const kinds={image:'image',activity:'activity',plan:'plan',todo_list:'todo',agent_message:"message",reasoning:"reasoning",command_execution:"command",file_change:"file",mcp_tool_call:"mcp",web_search:"search"};
     return {...item,kind:kinds[item.type] || "message",output:item.aggregated_output || item.output || "",args:item.arguments};
   }
   async function readEvents(response, receive) {
@@ -82,7 +82,10 @@
         const previous=old.find(m=>!used.has(m)&&m.backendId===message.id) || old.find(m=>!used.has(m)&&m.role===role&&m.turnId&&m.turnId===message.turnId) ||
           old.find(m=>!used.has(m)&&m.role===role&&m.text===text);
         if(previous)used.add(previous);
-        return {...previous,...message,id:previous?.id || message.id,backendId:message.id,role,text:role === "user" && previous ? previous.text : text,projectAI:true,pending:false,model:previous?.model || message.model || ""};
+        const merged={...previous,...message,id:previous?.id || message.id,backendId:message.id,role,text:role === "user" && previous ? previous.text : text,projectAI:true,pending:false,model:previous?.model || message.model || ""};
+        if(previous?.summaryManual){merged.summary=previous.summary;merged.summaryManual=true;}
+        if(previous?.attachments?.length&&!message.attachments?.some(a=>a.resourceId||a.dataUrl))merged.attachments=previous.attachments;
+        return merged;
       });
       card.meta ||= {};card.meta.rounds=card.messages.filter(m=>m.role==="user").length;
       card.desc=card.messages.findLast(m=>m.role==="ai")?.text?.slice(0,90) || card.desc;
@@ -119,7 +122,7 @@
         }
         if(!live(p,card)||card.aiBinding!==binding)return;
         card.aiTiming={...timing,observedAt:Date.now()};card.aiStatus=timing.status || (history.thread?.activeRun?"running":"idle");card.aiApprovals=approvals.data || [];
-        if(history.thread?.title && history.thread.title!=="新聊天")card.title=history.thread.title;
+        if(!card.titleManual && history.thread?.title && history.thread.title!=="新聊天")card.title=history.thread.title;
         if(!jobs.has(card)) {
           mergeHistory(card,history.thread?.messages);
           const latest=history.thread?.messages?.findLast(message=>message.parts?.length)?.parts.at(-1);
@@ -149,13 +152,18 @@
         if(!live(p,card))return;
         const binding=card.aiBinding ||= {kind,provider:"chatgpt",eggistProjectId:p.id,projectId:data.project.id};
         if(binding.projectId!==data.project.id)throw Error("话题项目绑定不一致，请重新打开话题");
-        const runId=uid(),user={id:uid(),role:"user",text:prompt,attachments:structuredClone(attachments),projectAI:true};
+        const imageFiles=[...(selection.inheritedImages||[]),...attachments.filter(a=>a.type==='image')];
+        if(imageFiles.length>20)throw Error('图片数量最多 20 张');
+        if(imageFiles.length&&model.inputModalities&&!model.inputModalities.includes('image'))throw Error('当前模型不支持图片，请切换模型');
+        const imageInputs=await Promise.all(imageFiles.map(a=>typeof ContentUI!=='undefined'?ContentUI.modelUrl(a):a.dataUrl));
+        const savedAttachments=typeof ContentUI!=='undefined'?await ContentUI.persist(attachments,p.id+':'+card.id):attachments;
+        const runId=uid(),user={id:uid(),role:"user",text:prompt,attachments:structuredClone(savedAttachments),projectAI:true};
         ai={id:uid(),role:"ai",text:"",parts:[],replyTo:user.id,pending:true,projectAI:true,model:model.id};
         const input=[prompt,...attachments.filter(a=>a.type!=="image").map(a=>"附件「"+a.name+"」\n"+a.text)].filter(Boolean).join("\n\n");
         const seed=!binding.threadId&&card.boardContext?"白板参考材料：\n"+card.boardContext+"\n\n用户本轮请求：\n":"";
         binding.runId=runId;card.model=model.id;card.aiEffort=effort;card.aiStatus="starting";card.messages ||= [];card.messages.push(user,ai);
         card.aiItem=null;changed(p,card);
-        const response=await openStream("turn",{projectId:binding.projectId,runId,threadId:binding.threadId || undefined,prompt:seed+input || "请查看图片",images:[...(selection.inheritedImages || []),...attachments.filter(a=>a.type==="image")].map(a=>a.dataUrl),
+        const response=await openStream("turn",{projectId:binding.projectId,runId,threadId:binding.threadId || undefined,prompt:seed+input || "请查看图片",images:imageInputs,
           model:model.id,...(effort&&{effort}),sandbox:kind==="chat"?"read-only":selection.sandbox || data.health?.defaults?.sandbox || "read-only"},job.controller.signal);
         await readEvents(response,event=>{
           if(!live(p,card))return;
@@ -207,8 +215,9 @@
     }
     async function rename(card,p,title) {
       if(!title.trim())return;
+      card.title=title.trim();card.titleManual=true;changed(p,card);
       const b=card.aiBinding;if(b?.threadId)await request("rename",{method:"POST",body:{projectId:b.projectId,threadId:b.threadId,title:title.trim()}});
-      if(live(p,card)){card.title=title.trim();changed(p,card);}
+      if(live(p,card))changed(p,card);
     }
     return {context,send,sync,stop,approve,rename,isBusy:card=>jobs.has(card)||!!card?.aiBinding?.runId,
       clear(){for(const job of jobs.values())job.controller.abort();jobs.clear();contexts.clear();}};
@@ -224,6 +233,8 @@
   }
   function partsHTML(parts,markdown) {
     return (parts||[]).map(part=>{
+      if(typeof ContentUI!=='undefined')return ContentUI.part(part,markdown);
+      if(['todo','todo_list','plan'].includes(part.kind))return '<section>'+esc(part.text||'')+(part.items||[]).map(i=>'<div>'+esc(i.text||i.step||'')+'</div>').join('')+'</section>';
       if(part.kind==="message")return '<div class="pa-prose">'+markdown(part.text||"")+'</div>';
       if(part.kind==="reasoning")return part.text?'<details class="pa-process" data-part-id="'+esc(part.id)+'"><summary>思考摘要</summary><div>'+markdown(part.text)+'</div></details>':"";
       const label={command:"执行命令",file:"文件变更",mcp:"工具调用",search:"搜索"}[part.kind] || "工作过程";

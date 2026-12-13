@@ -32,6 +32,7 @@
   const blockStart = line => /^\s*(#{1,6}\s|>\s?|`{3,}|~{3,}|([-*_])\2{2,}\s*$)/.test(line) || !!listItem(line);
 
   function markdown(value) {
+    if(typeof mdToHtml==="function")return mdToHtml(value);
     const lines = String(value || "").replace(/\r\n?/g, "\n").split("\n");
     let html = "", index = 0;
     while (index < lines.length) {
@@ -113,6 +114,7 @@
   }
 
   function part(part) {
+    if(typeof ContentUI!=="undefined"&&["image","activity","plan","search","mcp","tool","resource"].includes(part.kind))return ContentUI.part(part,typeof mdToHtml==="function"?mdToHtml:markdown);
     const id = escape(part.id || "");
     if (part.kind === "message") return '<div class="cx-prose" data-codex-reply="' + id + '">' + markdown(part.text) + "</div>";
     if (part.kind === "reasoning") return '<details class="cx-process" data-part-key="' + id + '"><summary>' + icon("i-sparkles") +
@@ -147,7 +149,7 @@
   function message(message) {
     const id = escape(message.id || "");
     if (message.role === "user") return '<article class="cx-message cx-user codex-turn user" data-message-id="' + id +
-      '"><div class="cx-user-text">' + escape(message.text) + "</div></article>";
+      '"><div class="cx-user-text">' + escape(message.text) + (typeof ContentUI!=="undefined"?ContentUI.attachments(message.attachments):"") + "</div></article>";
     const parts = (message.parts || []).map(part).join("");
     return '<article class="cx-message cx-assistant codex-turn assistant" data-message-id="' + id + '">' +
       (parts || (message.pending ? '<div class="cx-waiting"><span class="cx-pulse"></span>正在处理…</div>' : "")) +

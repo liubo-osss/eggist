@@ -11,7 +11,7 @@ const os = require("os");
 const path = require("path");
 
 const STORES = new Set(["state", "codex", "chatgpt"]);
-const MAX_BYTES = 32 * 1024 * 1024;
+const MAX_BYTES = 256 * 1024 * 1024;
 
 module.exports = function createLocalStore({ sendJson, readBody }) {
   const dir = process.env.EGGIST_DATA_DIR
@@ -67,7 +67,7 @@ module.exports = function createLocalStore({ sendJson, readBody }) {
     if (req.method === "PUT") {
       const declared = Number(req.headers["content-length"] || 0);
       if (declared > MAX_BYTES) {
-        sendJson(res, 413, { code: 413, message: "数据超过 32MB，已拒绝写入" });
+        sendJson(res, 413, { code: 413, message: "数据超过 256MiB，已拒绝写入" });
         return true;
       }
       let body;
@@ -85,7 +85,7 @@ module.exports = function createLocalStore({ sendJson, readBody }) {
       try {
         const text = JSON.stringify(payload);
         if (Buffer.byteLength(text, "utf8") > MAX_BYTES) {
-          sendJson(res, 413, { code: 413, message: "数据超过 32MB，已拒绝写入" });
+          sendJson(res, 413, { code: 413, message: "数据超过 256MiB，已拒绝写入" });
           return true;
         }
         {const current=read("state");if(current?.storageEpoch&&payload.storageEpoch!==current.storageEpoch){sendJson(res,409,{message:"存档已被导入或清空，请刷新页面后继续"});return true;}}

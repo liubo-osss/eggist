@@ -114,13 +114,15 @@ class WorkProjects {
     const threads={...project.threads};let failure="";
     for(const t of candidate.threads){
       const old=threads[t.id];
-      if(old?.updatedAt===t.updatedAt && old.archived===t.archived && old.status?.type!=="active" && t.status?.type!=="active" && old.turns)continue;
+      if(old?.updatedAt===t.updatedAt && old.archived===t.archived && old.status?.type!=="active" && t.status?.type!=="active" && old.turns && (old.projectionVersion===2||(!old.turns.length&&old.messages?.length)))continue;
       try{
         const {thread}=await this.client.call("thread/read",{threadId:t.id,includeTurns:false});
         if((thread.projectId&&thread.projectId!==project.sourceId)||thread.id!==t.id || normalized(thread.cwd)!==normalized(t.cwd) || thread.ephemeral)throw bad("会话目录不匹配");
-        const turns=await this.turns(t.id);
+        const originalTurns=await this.turns(t.id);
+        const mediaOptions={media:ref=>new (require("./content-media.cjs").MediaStore)(path.dirname(this.file)).resolve(ref,{owner:"work:"+t.id,roots:candidate.roots||[],trusted:true})};
+        const turns=require("./codexHarness/history.cjs").compactTurns(originalTurns,mediaOptions);
         threads[t.id]={id:t.id,title:thread.name || t.name || t.preview || "未命名会话",cwd:t.cwd,
-          updatedAt:t.updatedAt,status:t.status,archived:t.archived,turns,messages:messagesFor(turns)};
+          updatedAt:t.updatedAt,status:t.status,archived:t.archived,turns,projectionVersion:2,messages:messagesFor(turns,mediaOptions)};
       }catch(e){failure="会话「"+(t.name||t.preview||t.id).slice(0,60)+"」未更新："+e.message;}
     }
     if(await this.account()!==account)throw bad("同步期间账号已切换，未写入本次结果",409);
@@ -273,7 +275,7 @@ module.exports=function({sendJson,readBody,picker=require("./folder-picker.cjs")
         const id=new URL(req.url,"http://localhost").searchParams.get("id");
         const p=manager.read().projects.find(p=>p.id===id);
         if(!p)throw bad("找不到项目",404);
-        result={project:p};
+        result={project:{...p,threads:Object.fromEntries(Object.entries(p.threads||{}).map(([id,t])=>[id,{...t,messages:t.turns?.length?messagesFor(t.turns,{media:ref=>{const cached=(t.messages||[]).flatMap(m=>[...(m.attachments||[]),...(m.parts||[]).filter(p=>p.image).map(p=>p.image)]).find(a=>a.resourceId&&ref.path&&a.sourcePath===ref.path);return cached||new (require("./content-media.cjs").MediaStore)(path.dirname(manager.file)).resolve(ref,{owner:"work:"+id});}}):t.messages}]))}};
       }else if(req.method==="POST"&&pathname==="/work-projects/preview")result=await manager.preview(body.keys,body.extraRoots);
       else if(req.method==="POST"&&pathname==="/work-projects/import")result={projects:await manager.import(body.keys,body)};
       else if(req.method==="POST"&&pathname==="/work-projects/refresh")result={projects:await manager.refresh()};

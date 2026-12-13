@@ -201,8 +201,9 @@ function mdToHtml(md) {
   const template = document.createElement('template');
   template.innerHTML = marked.parse(String(md || ''), {gfm:true,breaks:false,async:false});
   const allowed = new Set(['P','BR','STRONG','EM','DEL','CODE','PRE','BLOCKQUOTE','UL','OL','LI',
-    'H1','H2','H3','H4','H5','H6','HR','A','TABLE','THEAD','TBODY','TR','TH','TD']);
+    'H1','H2','H3','H4','H5','H6','HR','A','IMG','TABLE','THEAD','TBODY','TR','TH','TD']);
   for (const el of [...template.content.querySelectorAll('*')]) {
+    if(el.tagName==='IMG'){const wrap=document.createElement('span');wrap.innerHTML=ContentUI.imageHTML({url:el.getAttribute('src'),name:el.getAttribute('alt')||'回复图片'});el.replaceWith(...wrap.childNodes);continue;}
     if (!allowed.has(el.tagName)) {
       if (['SCRIPT','STYLE','IFRAME','OBJECT','SVG','MATH'].includes(el.tagName)) el.remove();
       else el.replaceWith(...el.childNodes);
@@ -653,7 +654,7 @@ function renderAll({ keepChat = false } = {}) {
   if(S.view==="workspace")queueMicrotask(()=>WorkBoard.resumePicker());
   pruneTasks();
   for (const card of Store.project()?.board.cards || []) {
-    if (card.branchFrom && card.title?.startsWith('白板参考材料：')) {
+    if (!card.titleManual && card.branchFrom && card.title?.startsWith('白板参考材料：')) {
       card.title = (Store.card(card.branchFrom.cardId)?.title || '对话') + '分支';
       syncChatEntry(card);
       Store.scheduleSave();
@@ -731,14 +732,14 @@ function saveReaction(projectId, cardId, messageId, reaction) {
   if (Store.project() === p) renderBoard();
 }
 function scheduleReplySummary(p, card, message) {
-  if (!message.text?.trim() || message.pending || message.error || message.demo) return Promise.resolve();
+  if (message.summaryManual || !message.text?.trim() || message.pending || message.error || message.demo) return Promise.resolve();
   const version = message.replyVersion;
   const text = message.text;
   const key = p.id + ":" + card.id + ":" + message.id;
   summaryJobs.get(key)?.abort();
   const controller = new AbortController();
   summaryJobs.set(key, controller);
-  const current = () => !controller.signal.aborted && S.projects.includes(p) && p.board.cards.includes(card) &&
+  const current = () => !message.summaryManual && !controller.signal.aborted && S.projects.includes(p) && p.board.cards.includes(card) &&
     card.messages.includes(message) && message.replyVersion === version && message.text === text && !message.pending && !message.error;
   const paint = () => {
     if (Store.project() !== p) return;
@@ -1701,7 +1702,7 @@ function renderDock(selection) {
         '"></textarea>' +
     "</div>" +
     '<div class="dock-bottom">' +
-      '<button class="dock-attach" data-action="attach" title="添加文本附件" aria-label="添加文本附件">' + icon("i-plus") + "</button>" +
+      '<button class="dock-attach" data-action="attach" title="添加图片或文件" aria-label="添加图片或文件">' + icon("i-plus") + "</button>" +
       '<button class="node-chip" data-action="node-mode" data-input-mode="' + S.inputMode +
         '"' + (businessSelection().kind === "work" ? ' hidden' : '') +
         ' aria-expanded="false" aria-controls="popover-root">' +
@@ -1781,15 +1782,11 @@ function branchDisplayMessages(card, visited = new Set()) {
 }
 
 function attachmentImage(file) {
-  return file.type === 'image' && /^data:image\/(png|jpeg|webp|gif);base64,[A-Za-z0-9+/=]+$/.test(file.dataUrl || '')
+  return typeof ContentUI!=='undefined' && file.type==='image' ? ContentUI.imageHTML(file) : file.type === 'image' && /^data:image\/(png|jpeg|webp|gif);base64,[A-Za-z0-9+/=]+$/.test(file.dataUrl || '')
     ? '<img class="attachment-image" src="' + file.dataUrl + '" alt="' + esc(file.name) + '" />' : '';
 }
 
-function messageFilesHTML(message) {
-  return message.attachments?.length
-    ? '<div class="message-files">' + message.attachments.map(file => '<span>' + (attachmentImage(file) || icon("i-file") + esc(file.name)) + "</span>").join("") + "</div>"
-    : "";
-}
+function messageFilesHTML(message) { return message.attachments?.length ? '<div class="message-files">'+ContentUI.attachments(message.attachments)+'</div>' : ''; }
 
 /* ---------------- 对话视图 ---------------- */
 function chatAtBottom(scroll) {
@@ -1903,7 +1900,7 @@ function messageHTML(m) {
         '<div class="msg-meta"><b>' + esc(m.demo ? "演示回复" : model.name || model.short) + '</b><span class="msg-model">' +
         '' + "</span><span>" + esc(m.time || "") + "</span></div>" +
         (m.projectAI ? '' : thinking) +
-        '<div class="msg-text">' + (m.projectAI && m.parts?.length ? ProjectAI.partsHTML(m.parts,mdToHtml) : streaming && !m.text ? (m.queued ? "等待前一条消息完成…" : "正在生成…") : mdToHtml(m.text)) + "</div>" +
+        '<div class="msg-text">' + (m.parts?.length ? ProjectAI.partsHTML(m.parts,mdToHtml) : streaming && !m.text ? (m.queued ? "等待前一条消息完成…" : "正在生成…") : mdToHtml(m.text)) + "</div>" +
         (sources.length ? '<div class="source-row">' + sources.join("") + "</div>" : "") +
         failure +
         (m.sticker ? '<div class="sticker">' + esc(m.sticker) + "</div>" : "") +
@@ -2664,6 +2661,8 @@ function sendMessage(override) {
   if (selectedAI.provider === "deepseek" && !ProjectModelPicker.isSelectionAvailable(selectedAI,businessCatalog()?.models,S.availableModels)) {
     toast("所选 Deepseek 模型当前不可用，请重新选择模型","i-x");return;
   }
+  const chosenModel=selectedAI.provider==="deepseek"?S.availableModels.find(m=>m.id===selectedAI.modelId):businessCatalog()?.models?.data?.find(m=>m.id===selectedAI.modelId);
+  if(attachments.some(a=>a.type==="image")&&chosenModel?.inputModalities&&!chosenModel.inputModalities.includes("image")){toast("当前模型不支持图片，请切换模型，附件已保留");return;}
   const title = (text || attachments[0]?.name || "新的对话").slice(0, 20);
   let target = useDraft ? composerCard() : null;
   if (target && ((target.type === "work" ? "work" : "chat") !== selectedAI.kind ||
@@ -2751,7 +2750,7 @@ function chatHistory(p, card, before) {
   }
   const history = sections.flat()
     .filter(m => !m.pending && !m.error && ["user", "ai", "assistant"].includes(m.role))
-    .map(m => ({ role: m.role === "user" ? "user" : "assistant", content: (m.attachments || []).some(a => a.type === "image") ? [{type:"text",text:messageContent(m) || "图片"},...(m.attachments || []).filter(a=>a.type === "image").map(a=>({type:"image_url",image_url:{url:a.dataUrl}}))] : messageContent(m) }))
+    .map(m => ({ role: m.role === "user" ? "user" : "assistant", content: (m.attachments || []).some(a => a.type === "image") ? [{type:"text",text:messageContent(m) || "图片"},...(m.attachments || []).filter(a=>a.type === "image").map(a=>({type:"image_url",image_url:{url:a.dataUrl||a.url}}))] : messageContent(m) }))
     .filter(m => m.content);
   if (card.boardContext) history.unshift({role:"user", content:"用户选中的白板参考材料：\n" + card.boardContext});
   return history;
@@ -2784,17 +2783,18 @@ async function runTurn(card, text, retry, attachments = [], consumeDraft = false
     model: model.id, time: nowTime(), replyVersion: uid("reply")
   });
   delete ai.error;
-  delete ai.summary;
-  delete ai.summaryStatus;
+  if(!ai.summaryManual)delete ai.summary;
+  if(!ai.summaryManual)delete ai.summaryStatus;
   delete ai.summarySourceVersion;
 
   const job = { p, card, ai, user, controller, model, retry: !!retry };
+  ContentUI.persist(user.attachments,p.id+':'+card.id).then(list=>{if(p.board.cards.includes(card)){user.attachments=list;Store.scheduleSave();}}).catch(()=>{});
   const done = new Promise(resolve => { job.resolve = resolve; });
   const queue = chatQueues.get(card) || [];
   queue.push(job); chatQueues.set(card, queue);
   card.thinking = true;
   if (S.mode !== "chat") S.selectedMessageId = ai.id;
-  if (!card.title || card.title === "新的对话") card.title = (text || user.attachments?.[0]?.name || "新的对话").slice(0, 20);
+  if (!card.titleManual && (!card.title || card.title === "新的对话")) card.title = (text || user.attachments?.[0]?.name || "新的对话").slice(0, 20);
   syncChatEntry(card, p);
   const saved = Store.save();
   if (consumeDraft && saved) Store.saveDraft();
@@ -2811,7 +2811,7 @@ async function executeChat(job) {
   let frame = 0;
   try {
     const result = await Api.askAI({
-      prompt: messageContent(user), images:(user.attachments || []).filter(a => a.type === "image").map(a => a.dataUrl), model, history, signal: controller.signal, requireService:true,
+      prompt: messageContent(user), images:await Promise.all((user.attachments || []).filter(a => a.type === "image").map(a => ContentUI.modelUrl(a))), model, history, signal: controller.signal, requireService:true,
       onDelta: (fullText, reasoning) => {
         if (chatTurns.get(card) !== job || !liveChatJob(job)) return;
         ai.text = fullText;
@@ -3350,7 +3350,7 @@ function openCardMenu(id, anchor) {
   }
   if (WhiteboardObjects.isObject(c)) {
     showPopover(anchor,
-      '<div class="popover-label">白板对象</div>' +
+      '<div class="popover-label">白板对象</div>' + popItem('rename-card',id,'i-edit','重命名标题','手动标题不会被自动覆盖') +
       (c.type !== "image" ? popItem("edit-whiteboard", id, "i-type", "编辑文字", "在白板上直接编辑") : '') +
       (c.messages?.length ? popItem("open-card", id, "i-message", "查看历史对话", "保留旧对象附带的对话记录") : '') +
       popItem("duplicate-card", id, "i-copy", "复制", "保留内容和样式") +
@@ -3359,7 +3359,7 @@ function openCardMenu(id, anchor) {
     return;
   }
   showPopover(anchor,
-    '<div class="popover-label">卡片</div>' +
+    '<div class="popover-label">卡片</div>' + popItem('rename-card',id,'i-edit','重命名标题','手动标题不会被自动覆盖') +
     (c.branchFrom ? popItem("collapse-branch", id, "i-layers", "收起分支", "放回分支列表") : "") +
     popItem("open-card", id, "i-maximize", "打开卡片", isConversationCard(c) ? "在双栏查看对话" : "查看卡片详情") +
     popItem("continue-card", id, "i-message", "继续对话", "在对话视图中继续追问") +
@@ -3403,7 +3403,7 @@ async function refreshAvailableModels() {
     seen.add(entry.id);
     const known = Store.DB.models.find(m => m.id === entry.id);
     const name = typeof entry.name === "string" ? entry.name : entry.id;
-    return [{ color: "#4848f3", provider: "AI", ...known, id: entry.id, short: name, name, note: "上游可用" }];
+    return [{ color: "#4848f3", provider: "AI", ...known, ...entry, id: entry.id, short: name, name, note: entry.inputModalities?entry.inputModalities.includes("image")?"支持图片输入":"仅文本输入":"图片输入能力未确认" }];
   });
   if (S.availableModels.length && !S.availableModels.some(m => m.id === S.modelId)) {
     S.modelId = S.availableModels.find(m => m.id === result.model)?.id || S.availableModels[0].id;
@@ -3606,6 +3606,7 @@ async function onFilesPicked(e) {
 async function addChatAttachments(files) {
   if (!files.length || S.readingAttachments) return;
   const additions = [];
+  const attachmentProject=S.activeProjectId,attachmentCard=S.inputCardId;
   S.readingAttachments = true;
   updateSendAvailability();
   try {
@@ -3623,6 +3624,7 @@ async function addChatAttachments(files) {
         if (text.trim()) additions.push({name:file.name,size:file.size,text});
       } else toast('支持 PNG、JPEG、WebP、GIF 和文本文件', 'i-x');
     }
+    if(attachmentProject!==S.activeProjectId||attachmentCard!==S.inputCardId){toast('话题已切换，请在目标话题重新添加附件');return;}
     if (additions.length) {
       Store.pushHistory();
       S.attachments.push(...additions);
