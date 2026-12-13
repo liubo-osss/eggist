@@ -147,6 +147,9 @@ function updateBusinessPermission() {
     kind.setAttribute('aria-label',work?'当前 Work，切换到 Chat':'当前 Chat，切换到 Work');kind.title=work?'切换到 Chat':'切换到 Work';}
 }
 function createWorkCard(opts = {}) {
+  WorkBoard.openWorkPicker({point:opts.point,sourceIds:opts.from?[opts.from.id]:[]});return null;
+}
+function legacyCreateWorkCard(opts = {}) {
   const source = opts.from;
   const card = createChatCard({point:opts.point, title:opts.title || "新的 Work"});
   if (!card) return null;
@@ -158,6 +161,9 @@ function createWorkCard(opts = {}) {
   return card;
 }
 function newWorkFromSelection() {
+  const sources=boardContextCards();closeModal();closePopover();WorkBoard.openWorkPicker({sourceIds:sources.map(c=>c.id)});return;
+}
+function legacyNewWorkFromSelection() {
   const cards = boardContextCards();
   Store.pushHistory();
   const card = createWorkCard({from:cards[0],title:cards[0] ? "关于「"+cards[0].title+"」的 Work" : "新的 Work"});
@@ -340,8 +346,9 @@ function setMode(mode, endingMessageId) {
       ? position : readChatPosition();
   }
   const target = composerCard();
+  if(WorkBoard.detailCard())WorkBoard.selectionChanged();
   if (mode === "board" && S.mode !== "board" && target && !S.selectedCardIds.length && !S.selectedMessageRefs?.length) setCardSelection([target.id]);
-  if (mode !== "board" && S.mode === "board" && target) S.activeChatCardId = target.id;
+  if (mode !== "board" && S.mode === "board" && target && !Store.card(S.activeChatCardId)?.workVersion) S.activeChatCardId = target.id;
   S.view = "workspace";
   S.mode = mode;
   chatEndingPosition = endingMessageId ? {
@@ -536,7 +543,7 @@ function renderSidebar() {
   // 顶部导航
   $$(".side-nav .nav-item").forEach((el) => {
     const nav = el.dataset.nav;
-    el.classList.toggle("active", nav === "home" ? S.view === "home" : nav === "codex" ? S.view === "codex" : S.view === "workspace");
+    el.classList.toggle("active", S.view === nav);
   });
 
   const active = Store.project();
@@ -549,6 +556,7 @@ function renderSidebar() {
       '<button class="project-thread' + (S.activeChatCardId === h.cardId ? " active" : "") +
       '" data-action="select-chat" data-id="' + esc(h.id) + '" title="' + esc(h.title) + '">' +
       icon(Store.card(h.cardId)?.type === "work" ? "i-bolt" : "i-message") + '<span>' + esc(h.title) + "</span></button>").join("") : "";
+    const workRows=isActive&&open?WorkBoard.sidebarHTML(p):"";
     return (
       '<div class="project-item ' + (isActive ? "active " : "") + (open ? "open" : "") + '" data-project="' + p.id + '">' +
         '<button type="button" class="project-row" data-project-row="' + p.id + '" aria-expanded="' + open + '">' +
@@ -559,7 +567,7 @@ function renderSidebar() {
           '<button class="project-child ' + (isActive && S.view === "workspace" && S.mode === "board" ? "active" : "") + '" data-section="board">' + icon("i-grid") + "<span>白板</span></button>" +
           '<div class="project-chat-row"><button class="project-child ' + (isActive && S.view === "workspace" && S.mode === "chat" ? "active" : "") + '" data-section="chat" aria-expanded="' + chatsOpen + '" aria-controls="project-threads-' + esc(p.id) + '">' + icon("i-message") + "<span>对话</span></button>" +
           '<button class="icon-btn tiny" data-action="new-chat" data-id="' + esc(p.id) + '" title="新建对话" aria-label="新建对话">' + icon("i-plus") + "</button></div>" +
-          '<div class="project-threads" id="project-threads-' + esc(p.id) + '"' + (chatsOpen ? "" : " hidden") + '>' + threadRows + "</div>" +
+          '<div class="project-threads" id="project-threads-' + esc(p.id) + '"' + (chatsOpen ? "" : " hidden") + '>' + threadRows + workRows + "</div>" +
         "</div>" +
       "</div>"
     );
@@ -612,6 +620,8 @@ function renderTopbar() {
     crumb.innerHTML = '<span class="brand-cn">Eggist</span><span class="crumb-sep">/</span><span class="crumb-sub">首页</span>';
   } else if (S.view === "codex") {
     crumb.innerHTML = '<b>ChatGPT</b><span class="crumb-sep">/</span><span class="crumb-sub">' + (window.CodexUI?.mode() || "Codex") + '</span>';
+  } else if (S.view === "work-projects") {
+    crumb.textContent = "工作台 / WORK 项目";
   } else {
     crumb.innerHTML =
       '<b>' + esc(p ? p.name : "项目") + "</b>" +
@@ -638,6 +648,9 @@ function renderWorkspace(keepChat) {
 }
 
 function renderAll({ keepChat = false } = {}) {
+  document.body.classList.toggle("wb-active",S.view==="workspace"&&S.mode!=="chat"&&!!Store.selectedCards().find(c=>c.workVersion));
+  if(document.getElementById("wb-composer"))document.getElementById("wb-composer").hidden=!document.body.classList.contains("wb-active");
+  if(S.view==="workspace")queueMicrotask(()=>WorkBoard.resumePicker());
   pruneTasks();
   for (const card of Store.project()?.board.cards || []) {
     if (card.branchFrom && card.title?.startsWith('白板参考材料：')) {
@@ -658,11 +671,15 @@ function renderAll({ keepChat = false } = {}) {
   $("#view-results").classList.toggle("active", S.view === "results");
   $("#view-history").classList.toggle("active", S.view === "history");
   $("#view-codex").classList.toggle("active", S.view === "codex");
+  $("#view-work-projects").classList.toggle("active", S.view === "work-projects");
+  if(S.view === "work-projects") window.WorkProjectsUI?.open();
   $("#view-workspace").classList.toggle("active", S.view === "workspace");
   renderWorkspace(keepChat);
   if (S.view === "codex") window.CodexUI?.render();
   renderDock(selection);
+  WorkBoard.afterPaint();
   renderRightPanel();
+  AppPreferences.translateApp();
   restoreChatPosition(chatEndingPosition);
   if (S.view === "home") renderHome();
   if (S.view === "history") renderHistory();
@@ -779,6 +796,7 @@ function cardIcon(c) {
 }
 
 function cardHTML(c, idx) {
+  if (c.type==="work-project" || c.type==="work") return WorkBoard.html(c);
   if (WhiteboardObjects.isObject(c)) return WhiteboardObjects.html(c);
   if (c.type === "work") return ProjectAI.workCardHTML(c, S.selectedCardIds.includes(c.id), icon);
   if (c.type === "result" || c.type === "folder") return "";
@@ -989,13 +1007,15 @@ function selectComposerCard(card, {openFinal = true, restoreDraft = true} = {}) 
 }
 
 function selectBoardComposerCard() {
+  if(S.selectedCardIds.some(id=>{const c=Store.card(id);return c?.type==="work"||c?.type==="work-project";}))return;
   if (S.mode !== "board") return;
   const refs = S.selectedMessageRefs || [];
   const selected = S.selectedCardIds.length === 1 && !refs.length ? Store.card(S.selectedCardIds[0]) :
     !S.selectedCardIds.length && refs.length === 1 ? Store.card(refs[0].cardId) : null;
   if (WhiteboardObjects.isObject(selected)) {selectComposerCard(null);return;}
   const saved=refs.length===1 && !!boardMessageEl(refs[0].cardId,refs[0].messageId)?.closest('.board-saved');
-  selectComposerCard(selected,{openFinal:!saved,restoreDraft:!saved});
+  const node= saved && isBoardNodeCard(selected,refs[0].messageId);
+  selectComposerCard(selected,{openFinal:!saved||node,restoreDraft:!saved||node});
 }
 
 function selectedBoardComposer() {
@@ -1092,6 +1112,10 @@ function hiddenBoardMessages(card) {
 function boardBranches(card) {
   return Store.project().board.cards.filter(c => c.branchFrom?.cardId === card.id)
     .sort((a, b) => a.branchOrder - b.branchOrder);
+}
+
+function isBoardNodeCard(card,messageId) {
+  return !!card && !!messageId && boardBranches(card).some(branch=>branch.branchFrom.messageId===messageId);
 }
 
 function branchName(order) {
@@ -1213,6 +1237,8 @@ function renderBoard() {
   if (!p) return;
   ensureVisibleFinalTurn(p);
   const layer = $("#cards-layer");
+  WorkBoard.beforePaint();
+  const balls=new Map([...layer.querySelectorAll(".wb-work agent-ball")].map(el=>[el.closest("[data-card-id]").dataset.cardId,el]));
   const cards = (p.board.cards || []).filter(c=>!["result","folder"].includes(c.type));
   renderBoardTool();
   layer.innerHTML = cards.map((c, i) => {
@@ -1222,6 +1248,8 @@ function renderBoard() {
     return root + '<section class="board-thread" data-thread-id="' + esc(c.id) +
       '" style="width:217px">' + boardThreadContents(c, folded) + "</section>";
   }).join("");
+  for(const [id,ball] of balls){const slot=layer.querySelector('[data-card-id="'+id+'"] agent-ball');if(slot){ball.state=slot.state;slot.replaceWith(ball);}}
+  WorkBoard.afterPaint();
   // Measure replies and Final Turn only after the current view scale is applied.
   ensureBoardView(true);
   applyBoardTransform();
@@ -1576,6 +1604,7 @@ function positionSelectionToolbar() {
   }
 }
 function updateCardSelection() {
+  WorkBoard.selectionChanged();
   updateFoldedBranches();
   paintSelection();
   renderDock();
@@ -1809,6 +1838,8 @@ function renderChat() {
   const p = Store.project();
   let card = S.activeChatCardId ? Store.card(S.activeChatCardId) : null;
   if (S.activeChatCardId && !card) S.activeChatCardId = null;
+  if(card?.type==="work"){WorkBoard.renderDetail(card);return;}
+  delete scroll.dataset.workDetail;
   const threadKey = card ? p.id + ":" + card.id : "";
   if (scroll.dataset.thread === threadKey && scroll.contains(document.activeElement) && document.activeElement.matches('input,select,textarea') && document.activeElement.closest('.pa-approval')) return;
   const openParts = new Set([...scroll.querySelectorAll('details[data-part-id][open]')].map(el=>el.dataset.partId));
@@ -2065,7 +2096,8 @@ function openNewProjectModal() {
   setTimeout(() => { const el = $("#np-name"); if (el) el.focus(); }, 40);
 }
 
-function openSettingsModal() {
+function openSettingsModal() {AppSettings.open();}
+function legacySettingsModal() {
   let size = "—";
   try {
     const raw = localStorage.getItem(Store.KEY) || "";
@@ -2296,6 +2328,7 @@ function syncChatEntry(card, p = Store.project()) {
 }
 
 function createChatCard(opts = {}) {
+  if(!opts.from&&!opts.useSelection&&AppPreferences.get().defaultChatModel){S.modelId=AppPreferences.get().defaultChatModel;rememberBusinessSelection(AppPreferences.defaultChatSelection(businessSelection()));}
   const p = Store.project();
   if (!p) return null;
   const w = 217;
@@ -2523,6 +2556,8 @@ function isConversationCard(card) {
 
 function openBoardCard(cardId, messageId = null) {
   const card = Store.card(cardId);
+  if(card?.type==="work"){WorkBoard.openDetails(card.id);return;}
+  if(card?.type==="work-project"){WorkBoard.select(card);return;}
   if (!card) return;
   if (card.type === "work") {
     setCardSelection([cardId]);S.selectedMessageId=null;S.activeChatCardId=cardId;selectComposerCard(card);setMode("split");
@@ -2552,7 +2587,8 @@ function openBoardCard(cardId, messageId = null) {
   else {setCardSelection([cardId]);S.selectedMessageId=null;}
   S.activeChatCardId = cardId;
   const saved=messageId && !!boardMessageEl(cardId,messageId)?.closest('.board-saved');
-  selectComposerCard(card,{openFinal:!saved,restoreDraft:!saved});
+  const node=saved && isBoardNodeCard(card,messageId);
+  selectComposerCard(card,{openFinal:!saved||node,restoreDraft:!saved||node});
   setMode("split", ending?.id);
   correctBoardView();
 }
@@ -2624,6 +2660,7 @@ function sendMessage(override) {
   }
   if (!Store.project()) return;
   const project = Store.project(), selectedAI = {...businessSelection()};
+  if(selectedAI.kind==="work"){const c=Store.selectedCards().find(c=>c.workVersion);if(c){c.work.draft=text;WorkBoard.send(c);}else WorkBoard.openWorkPicker({});return;}
   if (selectedAI.provider === "deepseek" && !ProjectModelPicker.isSelectionAvailable(selectedAI,businessCatalog()?.models,S.availableModels)) {
     toast("所选 Deepseek 模型当前不可用，请重新选择模型","i-x");return;
   }
@@ -2639,7 +2676,7 @@ function sendMessage(override) {
   }
   if (!target) {
     Store.pushHistory();
-    target = selectedAI.kind === "work" ? createWorkCard({title}) : createChatCard({ title });
+    target = selectedAI.kind === "work" ? createWorkCard({title}) : createChatCard({ title,useSelection:true });
   }
   if (!target) return;
 
@@ -2919,6 +2956,7 @@ function onCanvasPointerDown(e) {
     startPan(e);
     return;
   }
+  if(e.target.closest("[data-wb],.wb-result,.wb-approval,input,textarea,select"))return;
   if (portEl && cardEl) {
     e.preventDefault();
     startLinkDrag(cardEl.dataset.cardId, e);
@@ -3022,6 +3060,7 @@ function startCardDrag(e) {
     const dx = (latestX - startX) / scale, dy = (latestY - startY) / scale;
     for (const it of items) {
       it.c.x = it.x + dx; it.c.y = it.y + dy;
+      if (it.c.workVersion) it.c.workManual=true;
       if (it.c.branchFrom) it.c.branchManual = true;
       if (it.el) { it.el.style.left=it.c.x+'px'; it.el.style.top=it.c.y+'px'; }
       if (it.thread) {
@@ -3304,6 +3343,7 @@ function popItem(action, id, ico, title, sub, cls) {
 function openCardMenu(id, anchor) {
   const c = Store.card(id);
   if (!c) return;
+  if(c.type==="work"||c.type==="work-project"){WorkBoard.select(c);return;}
   if (c.type === "work") {
     showPopover(anchor,'<div class="popover-label">Work</div>'+popItem("open-card",id,"i-maximize","查看工作话题","定位最新工作情况")+
       popItem("rename-business-topic",id,"i-edit","重命名话题","同步更新白板与左栏")+popItem("delete-card",id,"i-trash","移除卡片","保留后端话题记录"),248);return;
@@ -3630,7 +3670,7 @@ function onClick(e) {
     closePopover();
     S.sidebarOpen = false;
     const nav = navEl.dataset.nav;
-    setView(nav === "home" ? "home" : nav === "codex" ? "codex" : "workspace");
+    setView(nav);
     return;
   }
   const modeEl = e.target.closest(".mode-btn[data-mode]");
@@ -4223,6 +4263,7 @@ function onInput(e) {
 }
 
 function onKeyDown(e) {
+  if(document.querySelector(".egg-settings[open]"))return;
   if (e.target.closest?.('.project-model-picker')) return;
   if (e.defaultPrevented) return;
   const tag = (e.target.tagName || "").toLowerCase();
@@ -4404,7 +4445,9 @@ function bindEvents() {
   };
 }
 
+window.addEventListener("eggist-preferences",()=>{if(!composerCard()&&AppPreferences.get().defaultChatModel)rememberBusinessSelection(AppPreferences.defaultChatSelection(businessSelection()));});
 async function boot() {
+  await AppPreferences.hydrate();
   // 优先读取用户本地文件（~/.eggist/state.json），失败时回退 localStorage。
   try { await Store.hydrateFromDisk(); } catch (error) { console.warn("[Eggist] 本地文件读取失败", error); }
   window.addEventListener("eggist-reset", () => {
@@ -4428,6 +4471,7 @@ async function boot() {
   $("#board-pane .board-controls").addEventListener('scroll',scheduleSelectionToolbar,{passive:true});
   renderAll();
   refreshAvailableModels();
+  WorkBoard.restore();
   for (const p of S.projects) for (const card of p.board.cards) if (card.aiBinding?.threadId || card.aiBinding?.runId) businessAI.sync(card,p).catch(()=>{});
   setInterval(() => {
     updateBusinessTimes();

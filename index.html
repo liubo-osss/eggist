@@ -9,6 +9,9 @@
 <link rel="stylesheet" href="./styles.css?v=20261211-drag-toolbar" />
 <link rel="stylesheet" href="./codex.css?v=20261208appserver" />
 <link rel="stylesheet" href="./project-ai.css?v=20261210" />
+<link rel="stylesheet" href="./settings.css?v=20261213-settings" />
+<link rel="stylesheet" href="./work-board.css?v=20261213-work-followup" />
+<link rel="stylesheet" href="./work-projects.css?v=20261212-owned-folders2" />
 <link rel="stylesheet" href="./project-model-picker.css?v=20261210" />
 </head>
 <body data-view="workspace" data-mode="chat">
@@ -66,6 +69,10 @@ SOFTWARE.
   <symbol id="i-home" viewBox="0 0 24 24"><path d="M5 12l-2 0l9 -9l9 9l-2 0"/><path d="M5 12v7a2 2 0 0 0 2 2h10a2 2 0 0 0 2 -2v-7"/><path d="M9 21v-6a2 2 0 0 1 2 -2h2a2 2 0 0 1 2 2v6"/></symbol>
   <symbol id="i-chevron-down" viewBox="0 0 24 24"><path d="M6 9l6 6l6 -6"/></symbol>
   <symbol id="i-chevron-right" viewBox="0 0 24 24"><path d="M9 6l6 6l-6 6"/></symbol>
+  <symbol id="i-file-import" viewBox="0 0 24 24">
+  <path d="M14 3v4a1 1 0 0 0 1 1h4" />
+  <path d="M5 13v-8a2 2 0 0 1 2 -2h7l5 5v11a2 2 0 0 1 -2 2h-5.5m-9.5 -2h7m-3 -3l3 3l-3 3" />
+</symbol>
   <symbol id="i-x" viewBox="0 0 24 24"><path d="M18 6l-12 12"/><path d="M6 6l12 12"/></symbol>
   <symbol id="i-bell" viewBox="0 0 24 24"><path d="M10 5a2 2 0 1 1 4 0a7 7 0 0 1 4 6v3a4 4 0 0 0 2 3h-16a4 4 0 0 0 2 -3v-3a7 7 0 0 1 4 -6"/><path d="M9 17v1a3 3 0 0 0 6 0v-1"/></symbol>
   <symbol id="i-bolt" viewBox="0 0 24 24"><path d="M13 3l0 7l6 0l-8 11l0 -7l-6 0l8 -11"/></symbol>
@@ -149,6 +156,9 @@ SOFTWARE.
     <nav class="side-nav">
       <button class="nav-item" data-nav="home">
         <svg><use href="#i-home-solid"/></svg><span>首页</span>
+      </button>
+      <button class="nav-item" data-nav="work-projects">
+        <svg><use href="#i-bolt"/></svg><span>WORK</span>
       </button>
       <button class="nav-item" data-nav="workspace">
         <svg><use href="#i-project-solid"/></svg><span>项目</span>
@@ -295,6 +305,7 @@ SOFTWARE.
 
     <!-- Codex 工作区 -->
     <section class="view view-codex" id="view-codex"></section>
+    <section class="view" id="view-work-projects" aria-label="WORK 项目管理"></section>
     <aside class="right-panel" id="right-panel" aria-hidden="true" inert>
       <div class="right-head" id="right-head"></div>
       <div class="right-body" id="right-body"></div>
@@ -854,12 +865,17 @@ const WhiteboardObjects = (() => {
 
 </script>
 <script src="./assets/emoji/fluent/catalog.js?v=20261201b"></script>
-<script src="./state.js?v=20261211-topic-finalturn"></script>
+<script src="./state.js?v=20261213-settings"></script>
 <script src="./project-ai.js?v=20261210"></script>
 <script src="./project-model-picker.js?v=20261211-iteration4"></script>
 <script src="./assets/vendor/marked.min.js"></script>
-<script src="./app.js?v=20261211-topic-finalturn"></script>
+<script src="./work-projects.js?v=20261212-owned-folders2"></script>
+<script src="./assets/agent-ball.js?v=20261212"></script>
+<script src="./work-board-state.js?v=20261213-work-followup"></script>
+<script src="./work-board.js?v=20261213-settings"></script>
+<script src="./settings.js?v=20261213-settings"></script>
+<script src="./app.js?v=20261213-settings"></script>
 <script src="./codex-renderer.js?v=20261208appserver"></script>
-<script src="./codex.js?v=20261208appserver"></script>
+<script src="./codex.js?v=20261213-settings"></script>
 </body>
 </html>

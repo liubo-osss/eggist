@@ -65,6 +65,11 @@ const PUBLIC_FILES = new Map([
   ["/styles.css", "text/css; charset=utf-8"],
   ["/codex.css", "text/css; charset=utf-8"],
   ["/project-ai.css", "text/css; charset=utf-8"],
+  ["/settings.css", "text/css; charset=utf-8"],
+  ["/settings.js", "application/javascript; charset=utf-8"],
+  ["/work-board.css", "text/css; charset=utf-8"],
+  ["/work-projects.css", "text/css; charset=utf-8"],
+  ["/work-projects.js", "application/javascript; charset=utf-8"],
   ["/project-model-picker.css", "text/css; charset=utf-8"],
   ...["/app.js", "/state.js", "/api.js", "/mock.js", "/codex.js", "/codex-renderer.js", "/project-ai.js", "/project-model-picker.js"].map(file => [file, "application/javascript; charset=utf-8"])
 ]);
@@ -72,6 +77,7 @@ for (const name of ["eggist-logo.png", "eggist-logo@1.5x.png", "eggist-logo@2x.p
   PUBLIC_FILES.set("/assets/brand/" + name, "image/png");
 }
 for (const name of ['openai.svg', 'deepseek.svg']) PUBLIC_FILES.set('/assets/models/' + name, 'image/svg+xml');
+for(const name of ["work-board.js","work-board-state.js","assets/agent-ball.js"])PUBLIC_FILES.set("/"+name,"application/javascript; charset=utf-8");
 PUBLIC_FILES.set("/assets/vendor/marked.min.js", "application/javascript; charset=utf-8");
 const emojiRoot = path.join(STATIC_ROOT, "assets/emoji/fluent");
 if (fs.existsSync(path.join(emojiRoot, "manifest.json"))) {
@@ -252,11 +258,14 @@ function callSerpAPI(query, num) {
 /* ---------- Codex 接入路由 ---------- */
 const createCodexRoutes = require("./codexHarness/index.cjs");
 const projectAiRoutes = require("./project-ai.cjs")({ sendJson, readBody });
-const excludeThread = projectAiRoutes.ownsThread;
+const excludeThread = id => projectAiRoutes.ownsThread(id) || workBoard.ownsThread(id);
 const codexRoutes = createCodexRoutes({ sendJson, readBody, corsHeaders, excludeThread });
 const { ChatProjectStore } = require("./codexHarness/chat-project-store.cjs");
 const chatRoutes = createCodexRoutes({ sendJson, readBody, projects: new ChatProjectStore(), prefix: "/codex/chat/", excludeThread });
 const localStore = require("./localStore.cjs")({ sendJson, readBody });
+const workProjects = require("./work-projects.cjs")({sendJson,readBody});
+const workBoard = require("./work-board.cjs")({sendJson,readBody,manager:workProjects.manager});
+const settings = require("./settings.cjs")({sendJson,readBody,busy:()=>[workBoard,projectAiRoutes,codexRoutes,chatRoutes].some(r=>r.isBusy?.())||!!workProjects.manager.pending});
 
 /* ---------- 请求处理 ---------- */
 const server = http.createServer(async (req, res) => {
@@ -270,6 +279,9 @@ const server = http.createServer(async (req, res) => {
 
   const url = new URL(req.url, "http://localhost");
   const pathname = url.pathname;
+  if(pathname.startsWith("/settings/")){await settings.handle(req,res,pathname);return;}
+  if(pathname.startsWith("/work-board/")) {await workBoard.handle(req,res,pathname);return;}
+  if(pathname==="/work-projects"||pathname.startsWith("/work-projects/")) {await workProjects.handle(req,res,pathname);return;}
 
   if (pathname.startsWith("/storage/")) {
     if (["/storage/codex", "/storage/chatgpt"].includes(pathname) && !createCodexRoutes.isLocalRequest(req)) {

@@ -105,7 +105,7 @@ function createCodexRoutes({sendJson,readBody,client=new AppServerClient(),proje
         .map(run=>({runId:run.id,threadId:run.threadId,turnId:run.turnId,status:run.status}))};
   }
   async function context(query) {
-    const project=business.context(query.get("eggistProjectId"),query.get("name"),query.get("kind"));
+    const project=await business.context(query.get("eggistProjectId"),query.get("name"),query.get("kind"),query.get("workProjectId"));
     const [readiness,catalog]=await Promise.all([health(project.id),models().catch(error=>error)]);
     if(catalog instanceof Error){readiness.ok=false;readiness.codex.error ||= catalog.message;}
     return {project,health:readiness,models:catalog instanceof Error?{data:[],defaultModel:null}:catalog};
@@ -176,6 +176,7 @@ function createCodexRoutes({sendJson,readBody,client=new AppServerClient(),proje
         .catch(()=>null)
         .then(result=>{
           if(!Array.isArray(result?.data))return;
+          if(business?.validate && run?.status==="running" && result.data.some(t=>t.id===run.turnId&&t.status==="inProgress"))recordTiming(run,()=>business.checkpoint(run,business.now()));
           if(byThread.get(threadId)===run)reconcile(run,result.data);
           business.reconcile(projectId,threadId,result.data);
         }).finally(()=>timingChecks.delete(threadId));
@@ -233,7 +234,9 @@ function createCodexRoutes({sendJson,readBody,client=new AppServerClient(),proje
       }
       run.text.set(key,text);publish(run,{type:"item.updated",item:{id:params.itemId,type:kind,text}});
     } else if(method==="item/started" || method==="item/completed") {
-      const item=eventItem(params.item || {});
+      const raw=params.item || {};
+      const item=eventItem(raw) || (business?.validate ? {id:raw.id,type:raw.type,status:raw.status} : null);
+      if(item&&business?.validate)item.type=raw.type;
       if(item) {
         if(method==="item/completed")run.completedItems.add(item.id);
         if(params.item.type==="commandExecution")run.commandText.set(item.id,item.aggregated_output || "");
@@ -323,6 +326,7 @@ function createCodexRoutes({sendJson,readBody,client=new AppServerClient(),proje
     const result=await client.call("thread/read",{threadId,includeTurns:false});
     if(result.thread?.id!==threadId || normalized(result.thread.cwd)!==normalized(project.cwd) || (business && result.thread.ephemeral))
       throw bad("这条聊天不属于当前项目",409);
+    await business?.validateThread?.(project,result.thread);
     return {project,thread:result.thread};
   }
   async function startTurn(req,res,body) {
@@ -331,6 +335,7 @@ function createCodexRoutes({sendJson,readBody,client=new AppServerClient(),proje
     if (!Array.isArray(images) || images.length > 20 || images.some(url => typeof url !== 'string' || url.length > 14 * 1024 * 1024 || !/^data:image\/(png|jpeg|webp|gif);base64,[A-Za-z0-9+/=]+$/.test(url))) throw bad('图片附件无效');
     if(receipts.has(body.runId) || runs.has(body.runId))throw bad("这条发送请求已处理，请先核对聊天记录",409);
     const project=projects.get(body.projectId);
+    await business?.validate?.(project,body.threadId);
     if(business?.threadForRun(project.id,body.runId))throw bad("这条发送请求已处理，请先核对聊天记录",409);
     if(business && body.threadId)business.requireThread(project.id,body.threadId);
     if(body.threadId && byThread.has(body.threadId))throw bad("这条聊天正在生成，请等待完成或补充指令",409);
@@ -357,10 +362,12 @@ function createCodexRoutes({sendJson,readBody,client=new AppServerClient(),proje
         if(!["idle","notLoaded"].includes(owned.thread.status?.type))throw bad("这条聊天正在被其他客户端使用，草稿已保留",409);
         result=await client.call("thread/resume",{threadId:run.threadId,excludeTurns:true,model:selected,sandbox,approvalPolicy});
       } else {
-        result=await client.call("thread/start",{cwd:project.cwd,model:selected,sandbox,approvalPolicy,ephemeral:false});run.threadId=result.thread?.id;
+        result=await client.call("thread/start",{cwd:project.cwd,model:selected,sandbox,approvalPolicy,ephemeral:false,...(project.sourceId?{projectId:project.sourceId}:{})});run.threadId=result.thread?.id;
       }
       if(!validId(run.threadId) || result.thread?.id!==run.threadId || normalized(result.cwd || result.thread.cwd)!==normalized(project.cwd) || result.thread.ephemeral===true)throw Error("无法确认持久会话与工作目录，消息尚未提交");
+      if(project.sourceId && result.thread?.projectId!==project.sourceId)throw bad("新会话项目归属无法确认，消息尚未提交",409);
       if(business && !body.threadId)business.bindThread(project.id,run.threadId);
+      if(business?.noteWork)business.noteWork(project,run.threadId,body.prompt);
       if(run.finished || res.destroyed)throw Error("连接已结束，消息尚未提交");
       if(business)business.begin(run);
       byThread.set(run.threadId,run);
@@ -456,7 +463,7 @@ function createCodexRoutes({sendJson,readBody,client=new AppServerClient(),proje
           (!owned||owned.has(thread.id))&&!excludeThread?.(thread.id)).map(threadSummary),nextCursor:result.nextCursor||null});
       }else if(method==="GET"&&pathname==="/codex/thread"){
         const {project,thread}=await verifiedThread(query.get("projectId"),query.get("threadId")),cursor=query.get("cursor");
-        const result=await client.call("thread/turns/list",{threadId:thread.id,limit:50,itemsView:"full",sortDirection:"desc",...(cursor&&{cursor})});
+        const result=await client.call("thread/turns/list",{threadId:thread.id,limit:business?.validate?1:50,itemsView:"full",sortDirection:"desc",...(cursor&&{cursor})});
         const turns=(result.data||[]).reverse();
         reconcile(byThread.get(thread.id),turns);
         business?.reconcile(project.id,thread.id,turns);
@@ -503,7 +510,7 @@ function createCodexRoutes({sendJson,readBody,client=new AppServerClient(),proje
     }catch(error){if(!res.headersSent)sendJson(res,error.httpStatus||502,{message:error.message||"Codex 请求失败"});else if(!res.destroyed&&!res.writableEnded)res.end();}
     return true;
   }
-  return {handle,health,close:()=>client.close(),client};
+  return {handle,health,isBusy:()=>runs.size>0,close:()=>client.close(),client};
 }
 module.exports=createCodexRoutes;
 module.exports.isLocalRequest=localRequest;

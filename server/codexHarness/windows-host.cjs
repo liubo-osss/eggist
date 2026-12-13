@@ -2,6 +2,7 @@
 
 const fs = require("node:fs");
 const net = require("node:net");
+const path = require("node:path");
 const {EventEmitter} = require("node:events");
 const {PassThrough, Writable} = require("node:stream");
 const {randomUUID} = require("node:crypto");
@@ -127,11 +128,11 @@ function launchPackaged(runtime, cwd, env) {
     connection.on("close", () => { if (!closed) finish(1, Error("Codex 宿主连接已结束")); });
   });
   server.listen(pipe, () => {
-    const inner = "& " + quote(process.execPath) + " " + quote(__filename) + " --helper " + quote(pipe) + " " + quote(nonce);
-    const args = "-NoLogo -NoProfile -NonInteractive -WindowStyle Hidden -Command " + inner;
+    const args = '//B //Nologo '+[path.join(__dirname,"hidden-host.vbs"),process.execPath,__filename,pipe,nonce]
+      .map(value=>'"'+value+'"').join(" ");
     const command = "Invoke-CommandInDesktopPackage -PackageFamilyName OpenAI.Codex_2p2nqsd0c76g0 " +
-      "-AppId App -Command powershell.exe -Args " + quote(args) + " -PreventBreakaway";
-    launcher = spawn("powershell.exe", ["-NoLogo","-NoProfile","-NonInteractive","-Command",command], {
+      "-AppId App -Command wscript.exe -Args " + quote(args) + " -PreventBreakaway";
+    launcher = spawn("powershell.exe", ["-NoLogo","-NoProfile","-NonInteractive","-WindowStyle","Hidden","-Command",command], {
       windowsHide:true,stdio:["ignore","ignore","pipe"]
     });
     launcher.stderr.resume();

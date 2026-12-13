@@ -32,7 +32,10 @@ class AppServerClient extends EventEmitter {
     child.stdout.on("data",chunk=>{
       if (this.child!==child) return;
       buffer+=chunk;
-      if (buffer.length>16*1024*1024) return this.disconnect(child);
+      if (buffer.length>16*1024*1024) {
+        const error=Error("单次 Codex 响应超过 16 MiB，请缩小读取分页");error.code="FRAME_TOO_LARGE";
+        return this.disconnect(child,error);
+      }
       let end;
       while ((end=buffer.indexOf("\n"))>=0) {
         const line=buffer.slice(0,end);buffer=buffer.slice(end+1);
@@ -84,10 +87,10 @@ class AppServerClient extends EventEmitter {
   respond(id,result) {this.write({id,result});}
   reject(id,message="当前客户端不支持这个交互") {this.write({id,error:{code:-32601,message}});}
 
-  disconnect(child) {
+  disconnect(child,error) {
     if (this.child!==child) return;
     this.child=null;this.ready=null;
-    for (const task of this.pending.values()) {clearTimeout(task.timer);task.reject(Error("Codex 连接已结束"));}
+    for (const task of this.pending.values()) {clearTimeout(task.timer);task.reject(error||Error("Codex 连接已结束"));}
     this.pending.clear();
     child.stdin.destroy();
     if (child.exitCode===null) child.kill();
