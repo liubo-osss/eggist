@@ -123,7 +123,9 @@ const Store = (() => {
     }
   }
   function applyData(data) {
-    if (Array.isArray(data.projects) && data.projects.length) state.projects = data.projects;
+    state.workRecent=data.workRecent||{};
+    state.storageEpoch=data.storageEpoch||null;
+    if (Array.isArray(data.projects)) state.projects = data.projects;
     if (data.activeProjectId && state.projects.some((p) => p.id === data.activeProjectId)) {
       state.activeProjectId = data.activeProjectId;
     }
@@ -204,10 +206,12 @@ const Store = (() => {
   function makePayload(projects = state.projects) {
     return {
       dataVersion: 2,
+      storageEpoch:state.storageEpoch,
       projects,
       activeProjectId: state.activeProjectId,
       modelId: state.modelId,
       aiSelection: state.aiSelection,
+      workRecent:state.workRecent,
       sidebarCollapsed: state.sidebarCollapsed,
       usage: state.usage,
       notifications: state.notifications,
@@ -251,7 +255,7 @@ const Store = (() => {
           method: "PUT",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ data: payload })
-        }).catch(() => {});
+        }).then(response=>{if(response.ok&&typeof window!=="undefined")window.dispatchEvent(new Event("eggist-disk-saved"));}).catch(() => {});
       } catch (error) { /* 代理未启动时退回 localStorage */ }
     }, 500);
   }
@@ -264,7 +268,7 @@ const Store = (() => {
     } catch (error) {
       return false;
     }
-    if (!disk || !Array.isArray(disk.projects) || !disk.projects.length) {
+    if (!disk || !Array.isArray(disk.projects)) {
       // 本地文件还没有存档：把当前 localStorage 数据写过去。
       pushToDisk(makePayload());
       return false;
@@ -274,7 +278,7 @@ const Store = (() => {
       localSavedAt = Date.parse(JSON.parse(localStorage.getItem(KEY) || "{}").savedAt || 0) || 0;
     } catch (error) { localSavedAt = 0; }
     const diskSavedAt = Date.parse(disk.savedAt || 0) || 0;
-    if (localSavedAt && diskSavedAt && diskSavedAt < localSavedAt) {
+    if (localSavedAt && diskSavedAt && diskSavedAt < localSavedAt && (!disk.storageEpoch || disk.storageEpoch===state.storageEpoch)) {
       pushToDisk(makePayload());
       return false;
     }
@@ -311,6 +315,28 @@ const Store = (() => {
     } catch (e) {
       console.warn("[Eggist] 草稿保存失败", e);
     }
+  }
+  async function flush() {
+    clearTimeout(saveTimer);clearTimeout(diskTimer);
+    const payload=makePayload();try{localStorage.setItem(KEY,JSON.stringify(payload));}catch{}
+    const response=await fetch(storageUrl("state"),{method:"PUT",headers:{"Content-Type":"application/json"},body:JSON.stringify({data:payload})});
+    if(!response.ok)throw Error("无法保存当前存档，尚未替换任何数据");
+    return payload;
+  }
+  function prepareSnapshot(payload){
+    const copy=JSON.parse(JSON.stringify(payload));
+    if(!Array.isArray(copy.projects))throw Error("项目数据格式无效");
+    for(const p of copy.projects){migrateProject(p);ensureMessageIds(p);for(const c of p.board.cards)WhiteboardObjects.normalize(c);}
+    return copy;
+  }
+  function replaceSnapshot(payload) {
+    clearTimeout(saveTimer);clearTimeout(diskTimer);
+    const clone=prepareSnapshot(payload);
+    try{localStorage.setItem(KEY,JSON.stringify(clone));localStorage.removeItem(DRAFT_KEY);}catch{}
+    migrationBlocked=false;originalData=null;applyData(clone);
+    state.selectedCardIds=[];state.selectedMessageRefs=[];state.activeChatCardId=null;
+    state.inputMode="new";state.inputCardId=null;state.draft="";state.attachments=[];state.generating=false;
+    normalizeProjects();clearHistory();
   }
   function reset() {
     if (typeof window !== "undefined" && typeof window.dispatchEvent === "function" && typeof Event === "function") window.dispatchEvent(new Event("eggist-reset"));
@@ -358,6 +384,7 @@ const Store = (() => {
           return snapshot;
         }
         const oldMessages = new Map((snapshot.messages || []).map(m => [m.id, m]));
+        if(current.workVersion){snapshot.work=current.work;snapshot.workVersion=current.workVersion;snapshot.title=current.title;}
         if (current.aiBinding) {
           for (const key of ["aiBinding", "aiTiming", "aiStatus", "aiItem", "aiEffort", "aiApprovals", "aiSyncError", "model", "title", "desc", "type"]) {
             if (Object.hasOwn(current, key)) snapshot[key] = current[key];
@@ -480,7 +507,7 @@ const Store = (() => {
     migrationBlocked: () => migrationBlocked,
     originalData: () => originalData || localStorage.getItem(BACKUP_KEY),
     snapshotProjects, recoverInterruptedReplies, save, scheduleSave, saveDraft, reset,
-    hydrateFromDisk,
+    hydrateFromDisk,flush,replaceSnapshot,prepareSnapshot,
     pushHistory, undo, redo, clearHistory, commitBoard
   };
 })();

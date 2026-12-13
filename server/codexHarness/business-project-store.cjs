@@ -74,7 +74,7 @@ class BusinessProjectStore extends ProjectStore {
     if (typeof threadId !== "string" || !threadId) return false;
     if (fs.existsSync(this.ownerFile(threadId))) return true;
     // Older business snapshots can contain threads created before the ownership index.
-    if (!this.lastKnownOwners) {
+    {
       try { this.lastKnownOwners = new Set(Object.keys(this.read().threads)); }
       catch { this.lastKnownOwners = new Set(); }
     }

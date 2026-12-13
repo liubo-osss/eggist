@@ -47,7 +47,7 @@ function desktopCandidates() {
     }
   } catch {}
   if (candidates.some(fileExists)) return candidates;
-  const result=spawnSync("powershell.exe",["-NoLogo","-NoProfile","-NonInteractive","-Command",
+  const result=spawnSync("powershell.exe",["-NoLogo","-NoProfile","-NonInteractive","-WindowStyle","Hidden","-Command",
     "Get-AppxPackage -Name OpenAI.Codex | Sort-Object Version -Descending | Select-Object -First 1 -ExpandProperty InstallLocation"
   ],{encoding:"utf8",windowsHide:true,timeout:10000});
   const location=String(result.stdout || "").trim();

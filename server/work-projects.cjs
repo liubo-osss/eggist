@@ -1,0 +1,290 @@
+"use strict";
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
+const {createHash,randomUUID} = require("node:crypto");
+const {AppServerClient} = require("./codexHarness/app-server-client.cjs");
+const {normalized} = require("./codexHarness/project-store.cjs");
+const {messagesFor} = require("./codexHarness/history.cjs");
+const localRequest = require("./codexHarness/index.cjs").isLocalRequest;
+const bad = (message,status=400)=>Object.assign(Error(message),{httpStatus:status});
+const hash = value=>createHash("sha256").update(value).digest("hex");
+
+const {ProjectDiscovery,legacyHints}=require("./work-project-discovery.cjs");
+const HOST=hash(os.hostname()+":"+path.resolve(process.env.CODEX_HOME||path.join(os.homedir(),".codex")));
+class WorkProjects {
+  constructor({dir=process.env.EGGIST_DATA_DIR || path.join(os.homedir(),".eggist"),client=new AppServerClient(),discover,hints=legacyHints}={}) {
+    this.file=path.join(dir,"work-projects.json");this.client=client;this.pending=null;this.hints=hints;this.previews=new Map();
+    this.discovery=discover?null:new ProjectDiscovery();
+    this.discover=discover||(()=>this.discovery.list());
+  }
+  hostIdentity(){return HOST;}
+  read() {
+    if(!fs.existsSync(this.file))return {version:1,projects:[]};
+    const data=JSON.parse(fs.readFileSync(this.file,"utf8"));
+    if(data.version!==1 || !Array.isArray(data.projects))throw bad("WORK 项目存档无法读取，已保留原文件",500);
+    return data;
+  }
+  write(data) {
+    fs.mkdirSync(path.dirname(this.file),{recursive:true});
+    const temp=this.file+"."+randomUUID()+".tmp";
+    try{fs.writeFileSync(temp,JSON.stringify(data),"utf8");fs.renameSync(temp,this.file);}
+    finally{if(fs.existsSync(temp))fs.unlinkSync(temp);}
+  }
+  list() {
+    return this.read().projects.map(p=>({...p,threads:undefined,count:Object.keys(p.threads || {}).length}));
+  }
+  async account() {
+    const {account}=await this.client.call("account/read",{});
+    if(!account)throw bad("Codex 尚未登录，请在 Codex 中登录后重试",503);
+    const identity=account.accountId || account.email;
+    if(!identity)throw bad("无法确认当前 Codex 账号，暂不同步会话",503);
+    return hash(identity);
+  }
+  async health() {
+    try{await this.account();return {connected:true,version:this.client.runtime?.version || ""};}
+    catch(e){return {connected:false,message:e.message};}
+  }
+  async threads() {
+    const all=new Map();
+    for(const archived of [false,true]){
+      let cursor;const seen=new Set();
+      do{
+        const r=await this.client.call("thread/list",{limit:100,currentAccountOnly:true,archived,sortKey:"recency_at",useStateDbOnly:true,modelProviders:[],
+          sourceKinds:["cli","vscode","exec","appServer"],...(cursor?{cursor}:{})});
+        for(const t of r.data || [])if(!t.ephemeral && normalized(t.cwd))all.set(t.id,{...t,archived});
+        cursor=r.nextCursor;
+        if(cursor && seen.has(cursor))throw bad("Codex 会话分页异常，请重试",502);
+        seen.add(cursor);
+      }while(cursor);
+    }
+    return [...all.values()];
+  }
+  async candidates() {
+    const account=await this.account(),projects=await this.discover(),threads=await this.threads(),linked=this.read().projects;
+    if(await this.account()!==account)throw bad("账号已切换，请重新读取",409);
+    return {account,warning:"历史会话缺少项目归属时，需要预览确认。",projects:projects.map(p=>({
+      ...p,threads:threads.filter(t=>t.projectId===p.id),key:hash(account+":"+HOST+":"+p.id),
+      linked:linked.some(l=>l.account===account&&l.host===HOST&&l.sourceId===p.id&&l.connected)
+    })),allThreads:threads};
+  }
+  async preview(keys,extraRoots={}) {
+    if(!Array.isArray(keys)||!keys.length)throw bad("请选择项目");
+    const c=await this.candidates(),chosen=c.projects.filter(p=>keys.includes(p.key));
+    if(chosen.length!==new Set(keys).size)throw bad("项目列表已变化，请重新选择");
+    const saved=this.read().projects,hints=this.hints();
+    const projects=chosen.map(p=>{
+      const hint=hints.find(h=>h.id===p.id)||{};
+      const extra=extraRoots[p.key]||[];
+      if(!Array.isArray(extra)||extra.length>30||extra.some(r=>!normalized(r)))throw bad("历史目录必须是本机绝对路径");
+      const roots=[...new Set([...p.roots,...(hint.roots||[]),...saved.filter(l=>l.account===c.account&&l.host===HOST&&l.sourceId===p.id).flatMap(l=>l.historicalRoots||[]),...extra])];
+      const threads=c.allThreads.filter(t=>t.projectId===p.id||(!t.projectId&&
+        (roots.some(r=>normalized(r)===normalized(t.cwd))||(hint.threadIds||[]).includes(t.id))));
+      const merges=saved.filter(l=>l.account===c.account&&(!l.host||l.host===HOST)&&(l.sourceId!==p.id||!l.host)&&
+        (l.roots||[l.cwd]).some(r=>roots.some(x=>normalized(x)===normalized(r))));
+      return {...p,historicalRoots:roots,threads:threads.map(t=>({...t,confirmed:t.projectId===p.id,locallyConfirmed:saved.some(l=>l.account===c.account&&l.host===HOST&&l.sourceId===p.id&&(l.confirmedThreadIds||[]).includes(t.id)),stored:saved.some(l=>l.account===c.account&&(!l.host||l.host===HOST)&&l.threads?.[t.id])})),
+        merges:merges.map(l=>({id:l.id,name:l.name,cwd:l.cwd,count:Object.keys(l.threads||{}).length,unknownHost:!l.host}))};
+    });
+    const token=randomUUID(),snapshot={account:c.account,projects,expires:Date.now()+15*60000};
+    for(const [k,v] of this.previews)if(v.expires<Date.now())this.previews.delete(k);
+    if(this.previews.size>30)this.previews.delete(this.previews.keys().next().value);
+    this.previews.set(token,snapshot);
+    return {token,projects:projects.map(p=>({...p,threads:p.threads.map(t=>({id:t.id,title:t.name||t.preview||"未命名会话",cwd:t.cwd,archived:t.archived,confirmed:t.confirmed,locallyConfirmed:t.locallyConfirmed,stored:t.stored}))}))};
+  }
+  async turns(threadId) {
+    let cursor;const chunks=[],seen=new Set();
+    do{
+      let r;
+      for(let attempt=0;attempt<3;attempt++){
+        try{
+          r=await this.client.call("thread/turns/list",{threadId,limit:1,itemsView:"full",sortDirection:"asc",...(cursor?{cursor}:{})},60000);
+          break;
+        }catch(e){
+          if(attempt===2||!(e.code==="TIMEOUT"||/连接已结束/.test(e.message)))throw e;
+        }
+      }
+      chunks.push(...r.data || []);cursor=r.nextCursor;
+      if(cursor && seen.has(cursor))throw bad("Codex 正文分页异常",502);
+      seen.add(cursor);
+    }while(cursor);
+    return chunks;
+  }
+  async syncOne(project,candidate,account) {
+    if(project.account!==account)throw bad("Codex 账号已切换，保留原账号的本地存档");
+    const threads={...project.threads};let failure="";
+    for(const t of candidate.threads){
+      const old=threads[t.id];
+      if(old?.updatedAt===t.updatedAt && old.archived===t.archived && old.status?.type!=="active" && t.status?.type!=="active" && old.turns)continue;
+      try{
+        const {thread}=await this.client.call("thread/read",{threadId:t.id,includeTurns:false});
+        if((thread.projectId&&thread.projectId!==project.sourceId)||thread.id!==t.id || normalized(thread.cwd)!==normalized(t.cwd) || thread.ephemeral)throw bad("会话目录不匹配");
+        const turns=await this.turns(t.id);
+        threads[t.id]={id:t.id,title:thread.name || t.name || t.preview || "未命名会话",cwd:t.cwd,
+          updatedAt:t.updatedAt,status:t.status,archived:t.archived,turns,messages:messagesFor(turns)};
+      }catch(e){failure="会话「"+(t.name||t.preview||t.id).slice(0,60)+"」未更新："+e.message;}
+    }
+    if(await this.account()!==account)throw bad("同步期间账号已切换，未写入本次结果",409);
+    const current=this.read(),target=current.projects.find(p=>p.id===project.id && p.generation===project.generation);
+    if(!target)return;
+    target.pendingCount=candidate.pendingCount||0;target.threads=threads;target.name=candidate.name;target.roots=candidate.roots;target.cwd=candidate.roots[0]||"";target.error=failure||candidate.conflict||"";target.checkedAt=new Date().toISOString();
+    if(!failure)target.syncedAt=target.checkedAt;
+    this.write(current);
+  }
+  async refresh() {
+    if(this.pending)return this.pending;
+    this.pending=(async()=>{
+      const c=await this.candidates();
+      for(const p of this.read().projects.filter(p=>p.connected)){
+        const candidate=p.host===HOST&&c.projects.find(x=>x.id===p.sourceId);
+        if(candidate){
+          const confirmed=new Set(p.confirmedThreadIds||[]);
+          candidate.pendingCount=c.allThreads.filter(t=>!t.projectId&&!confirmed.has(t.id)&&(p.historicalRoots||candidate.roots).some(r=>normalized(r)===normalized(t.cwd))).length;
+          const conflicts=c.allThreads.filter(t=>confirmed.has(t.id)&&t.projectId&&t.projectId!==p.sourceId);
+          candidate.threads=c.allThreads.filter(t=>t.projectId===p.sourceId||(!t.projectId&&confirmed.has(t.id)));
+          if(conflicts.length)candidate.conflict="部分会话的官方归属已变化，已暂停这些会话的同步";
+        }
+        try{
+          if(!candidate)throw bad(p.account!==c.account?"账号已切换，保留原账号存档":"项目尚未核对当前主机或当前不可见，请重新导入关联");
+          await this.syncOne(p,candidate,c.account);
+        }catch(e){
+          const data=this.read(),current=data.projects.find(x=>x.id===p.id&&x.generation===p.generation);
+          if(current){current.error=e.message;this.write(data);}
+        }
+      }
+      return this.list();
+    })().finally(()=>{this.pending=null;});
+    return this.pending;
+  }
+  async import(keys,selection) {
+    if(this.pending)await this.pending.catch(()=>{});
+    const preview=selection&&this.previews.get(selection.token);
+    if(!preview||preview.expires<Date.now())throw bad("请先预览会话，预览有效期为 15 分钟");
+    const c=await this.candidates();
+    if(c.account!==preview.account)throw bad("账号已切换，请重新预览",409);
+    if(!Array.isArray(keys)||!keys.length||new Set(keys).size!==keys.length)throw bad("请选择项目");
+    const choices=keys.map(key=>{
+      const old=preview.projects.find(p=>p.key===key),now=c.projects.find(p=>p.key===key);
+      if(!old||!now||JSON.stringify(old.roots)!==JSON.stringify(now.roots)||old.name!==now.name)throw bad("项目已变化，请重新预览",409);
+      const ids=selection.threadIds?.[key]||[],mergeIds=selection.mergeIds?.[key]||[];
+      if(!Array.isArray(ids)||!Array.isArray(mergeIds))throw bad("选择格式无效");
+      const selected=old.threads.filter(t=>ids.includes(t.id)||t.confirmed);
+      if(ids.some(id=>!old.threads.some(t=>t.id===id))||mergeIds.some(id=>!old.merges.some(m=>m.id===id)))throw bad("选择超出预览范围");
+      for(const t of selected){
+        const fresh=c.allThreads.find(x=>x.id===t.id);
+        if(!fresh||(fresh.projectId&&fresh.projectId!==now.id)||normalized(fresh.cwd)!==normalized(t.cwd))throw bad("会话归属或目录已变化，请重新预览",409);
+      }
+      return {now,historicalRoots:old.historicalRoots,ids:selected.map(t=>t.id),mergeIds};
+    });
+    const data=this.read(),revision=JSON.stringify(data),claims=new Map();
+    for(const {now,ids,mergeIds} of choices){
+      for(const id of ids){
+        if(claims.has(id)&&claims.get(id)!==now.id)throw bad("同一条会话被选入多个项目，请调整选择");
+        claims.set(id,now.id);
+        if(data.projects.some(p=>p.connected&&p.account===c.account&&p.host===HOST&&p.sourceId!==now.id&&!mergeIds.includes(p.id)&&(p.confirmedThreadIds||[]).includes(id)))throw bad("会话已关联其他项目，请先解除关联");
+      }
+    }
+    if(fs.existsSync(this.file))fs.copyFileSync(this.file,this.file+"."+Date.now()+"."+randomUUID()+".bak");
+    for(const {now:p,historicalRoots,ids,mergeIds} of choices){
+      let target=data.projects.find(x=>x.account===c.account&&x.host===HOST&&x.sourceId===p.id);
+      if(!target){target={id:randomUUID(),threads:{},confirmedThreadIds:[]};data.projects.push(target);}
+      for(const id of mergeIds){
+        const old=data.projects.find(x=>x.id===id);
+        if(!old||old.account!==c.account||(old.host&&old.host!==HOST))throw bad("旧关联已变化，请重新预览");
+        Object.assign(target.threads,Object.fromEntries(Object.entries(old.threads||{}).filter(([id])=>!target.threads[id])));
+        target.confirmedThreadIds.push(...Object.keys(old.threads||{}));
+        data.projects=data.projects.filter(x=>x.id!==old.id);
+      }
+      target.confirmedThreadIds=[...new Set([...target.confirmedThreadIds,...ids])];
+      Object.assign(target,{historicalRoots,name:p.name,roots:p.roots,cwd:p.roots[0]||"",sourceId:p.id,account:c.account,host:HOST,connected:true,generation:randomUUID()});
+    }
+    if(await this.account()!==c.account)throw bad("账号已切换，未写入结果",409);
+    if(this.previews.get(selection.token)!==preview)throw bad("本地记录已变化，请重新预览",409);
+    if(JSON.stringify(this.read())!==revision)throw bad("存档已更新，请重新预览",409);
+    this.write(data);this.previews.delete(selection.token);
+    await this.refresh();return this.list();
+  }
+  projectFolders(roots,primary) {
+    if(!Array.isArray(roots)||!roots.length||roots.length>30||roots.some(r=>!normalized(r)))throw bad("请选择 1 到 30 个本机文件夹");
+    const unique=[...new Map(roots.map(r=>[normalized(r),path.resolve(r)])).values()];
+    for(const r of unique)if(!fs.statSync(r,{throwIfNoEntry:false})?.isDirectory())throw bad("目录不存在，请重新选择文件夹");
+    const main=primary||unique[0],index=unique.findIndex(r=>normalized(r)===normalized(main));
+    if(index<0)throw bad("主工作目录必须在项目文件夹列表中");
+    return [unique[index],...unique.filter((_,i)=>i!==index)];
+  }
+  create(name,cwd,roots,primary) {
+    if(typeof name!=="string"||!name.trim()||name.length>120)throw bad("请填写项目名称");
+    roots=this.projectFolders(roots||[cwd],primary);
+    const data=this.read();
+    if(data.projects.some(p=>normalized(p.cwd)===normalized(roots[0])))throw bad("这个主工作目录已经在 WORK 项目中");
+    data.projects.push({id:randomUUID(),name:name.trim(),cwd:roots[0],roots,primaryRoot:roots[0],connected:false,generation:randomUUID(),threads:{}});
+    data.lastPickerRoot=roots[0];this.write(data);return this.list();
+  }
+  update(id,name,roots,primary) {
+    const data=this.read(),p=data.projects.find(p=>p.id===id);
+    if(!p)throw bad("找不到项目",404);
+    if(p.account||p.sourceId)throw bad("这是 Codex 导入项目，请在 Codex 修改其名称和目录");
+    if(typeof name!=="string"||!name.trim()||name.length>120)throw bad("请填写项目名称");
+    roots=this.projectFolders(roots,primary);
+    if(data.projects.some(q=>q.id!==id&&normalized(q.cwd)===normalized(roots[0])))throw bad("这个主工作目录已经在 WORK 项目中");
+    Object.assign(p,{name:name.trim(),roots,cwd:roots[0],primaryRoot:roots[0],generation:randomUUID()});
+    data.lastPickerRoot=roots[0];this.write(data);this.previews.clear();return this.list();
+  }
+  disconnect(id) {
+    const data=this.read(),p=data.projects.find(p=>p.id===id);
+    if(!p)throw bad("找不到项目",404);
+    p.connected=false;p.generation=randomUUID();p.error="";this.write(data);return this.list();
+  }
+  remove(id) {
+    const data=this.read();
+    if(!data.projects.some(p=>p.id===id))throw bad("找不到项目",404);
+    data.projects=data.projects.filter(p=>p.id!==id);
+    this.write(data);
+    this.previews.clear();
+    return this.list();
+  }
+}
+
+module.exports=function({sendJson,readBody,picker=require("./folder-picker.cjs"),...options}){
+  const manager=new WorkProjects(options),pickControllers=new Set();
+  const timer=setInterval(()=>{try{if(manager.list().some(p=>p.connected))manager.refresh().catch(()=>{});}catch{}},60000);timer.unref();
+  return {manager,close(){for(const controller of pickControllers)controller.abort();clearInterval(timer);manager.client.close();manager.discovery?.close();},async handle(req,res,pathname){
+    if(!pathname.startsWith("/work-projects"))return false;
+    if(!localRequest(req)){sendJson(res,403,{message:"请从本机 Eggist 页面访问 WORK 项目"});return true;}
+    res.setHeader("Cache-Control","no-store");
+    try{
+      const body=req.method==="POST"?await readBody(req):{};
+      let result;
+      if(req.method==="GET"&&pathname==="/work-projects")result={projects:manager.list()};
+      else if(req.method==="POST"&&pathname==="/work-projects/pick-folders"){
+        if(body.initial&&(!normalized(body.initial)||!fs.statSync(body.initial,{throwIfNoEntry:false})?.isDirectory()))throw bad("初始目录不存在");
+        if(body.ownerToken&&!/^[a-f0-9]{32}$/.test(body.ownerToken))throw bad("窗口标识无效");
+        const last=manager.read().lastPickerRoot;
+        const initial=body.initial||(last&&fs.statSync(last,{throwIfNoEntry:false})?.isDirectory()?last:"");
+        const controller=new AbortController();pickControllers.add(controller);
+        const cancel=()=>{if(!res.writableEnded)controller.abort();};res.once("close",cancel);
+        try{const roots=await picker({initial,ownerToken:body.ownerToken||"",signal:controller.signal});
+          result={cancelled:!roots.length,roots:roots.length?manager.projectFolders(roots):[]};
+        }finally{pickControllers.delete(controller);res.removeListener("close",cancel);}
+      }
+      else if(req.method==="GET"&&pathname==="/work-projects/health")result=await manager.health();
+      else if(req.method==="GET"&&pathname==="/work-projects/candidates"){
+        const c=await manager.candidates();result={warning:c.warning,projects:c.projects.map(p=>({key:p.key,name:p.name,roots:p.roots,count:p.threads.length,linked:p.linked,otherSource:p.metadata?.["codex.chatGptBacking"]==="true"}))};
+      }else if(req.method==="GET"&&pathname==="/work-projects/archive"){
+        const id=new URL(req.url,"http://localhost").searchParams.get("id");
+        const p=manager.read().projects.find(p=>p.id===id);
+        if(!p)throw bad("找不到项目",404);
+        result={project:p};
+      }else if(req.method==="POST"&&pathname==="/work-projects/preview")result=await manager.preview(body.keys,body.extraRoots);
+      else if(req.method==="POST"&&pathname==="/work-projects/import")result={projects:await manager.import(body.keys,body)};
+      else if(req.method==="POST"&&pathname==="/work-projects/refresh")result={projects:await manager.refresh()};
+      else if(req.method==="POST"&&pathname==="/work-projects/create")result={projects:manager.create(body.name,body.cwd,body.roots,body.primaryRoot)};
+      else if(req.method==="POST"&&pathname==="/work-projects/update")result={projects:manager.update(body.id,body.name,body.roots,body.primaryRoot)};
+      else if(req.method==="POST"&&pathname==="/work-projects/disconnect")result={projects:manager.disconnect(body.id)};
+      else if(req.method==="POST"&&pathname==="/work-projects/delete")result={projects:manager.remove(body.id)};
+      else throw bad("未知 WORK 项目操作",404);
+      sendJson(res,200,result);
+    }catch(e){sendJson(res,e.httpStatus||500,{message:e.message});}
+    return true;
+  }};
+};
+module.exports.WorkProjects=WorkProjects;

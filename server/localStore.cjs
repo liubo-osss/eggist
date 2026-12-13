@@ -88,6 +88,7 @@ module.exports = function createLocalStore({ sendJson, readBody }) {
           sendJson(res, 413, { code: 413, message: "数据超过 32MB，已拒绝写入" });
           return true;
         }
+        {const current=read("state");if(current?.storageEpoch&&payload.storageEpoch!==current.storageEpoch){sendJson(res,409,{message:"存档已被导入或清空，请刷新页面后继续"});return true;}}
         write(name, payload);
       } catch (error) {
         sendJson(res, 500, { code: 500, message: "写入失败：" + error.message });

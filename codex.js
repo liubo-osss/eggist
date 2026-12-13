@@ -37,6 +37,7 @@
   }
 
   function loadSnapshot(data) {
+    if(data?.storageEpoch&&typeof Store!=="undefined"&&data.storageEpoch!==Store.state.storageEpoch)return;
     if (!data || typeof data !== "object") return;
     const saved = data.schemaVersion === 2;
     if (saved) {
@@ -78,7 +79,7 @@
   }
 
   function snapshot() {
-    return {schemaVersion:2,savedAt:new Date().toISOString(),projectId:state.projectId,threadId:state.threadId,localId:state.localId,
+    return {schemaVersion:2,storageEpoch:typeof Store!=="undefined"?Store.state.storageEpoch:null,savedAt:new Date().toISOString(),projectId:state.projectId,threadId:state.threadId,localId:state.localId,
       drafts:state.drafts,preferences:state.preferences,legacySessions:state.legacy,
       sessions:state.legacy,legacySnapshot:state.legacySnapshot,
       pendingRuns:[...jobs.values()].filter(job=>!job.canonical && (!job.terminal || job.uncertain)).map(job=>({
@@ -88,6 +89,7 @@
   }
 
   function save() {
+    const saveEpoch=selectionEpoch;
     try {
       const stored = JSON.parse(localStorage.getItem(KEY) || "null");
       for (const [key,value] of Object.entries(stored?.drafts || {})) {
@@ -98,7 +100,9 @@
     clearTimeout(saveTimer);
     saveTimer = setTimeout(async()=>{
       try {
+        if(saveEpoch!==selectionEpoch)return;
         const disk = (await api("/storage/codex")).data;
+        if(saveEpoch!==selectionEpoch)return;
         if (disk?.schemaVersion === 2) {
           for (const [key,value] of Object.entries(disk.drafts || {})) {
             if ((value?.at || 0) > (state.drafts[key]?.at || 0)) state.drafts[key] = value;
@@ -744,7 +748,12 @@
         if (!editing) { q("#codex-input").dataset.draftKey = "";renderComposer(); }
       } catch {}
     });
-    window.addEventListener("eggist-reset",()=>{state.message = "";connect();});
+    window.addEventListener("eggist-reset",()=>{
+      clearTimeout(saveTimer);selectionEpoch++;history.clear();state.drafts={};state.preferences={};state.legacy=[];state.legacySnapshot=null;
+      state.threadId="";state.localId="";state.threads=[];state.extraThreads=[];state.message="";
+      localStorage.removeItem(KEY);
+      api("/storage/codex").then(result=>{loadSnapshot(result.data);connect();}).catch(()=>connect());
+    });
   }
   return {root,deactivate(){
     const transcript = q("#codex-transcript");
