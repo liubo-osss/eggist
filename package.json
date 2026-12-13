@@ -1,0 +1,14 @@
+{
+  "name": "eggist-desktop",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Eggist lightweight Windows client",
+  "main": "desktop/main.cjs",
+  "scripts": {
+    "start": "electron .",
+    "build:desktop": "node desktop/build.cjs"
+  },
+  "devDependencies": {
+    "electron": "45.7.0"
+  }
+}
