@@ -302,7 +302,8 @@ const Store = (() => {
     }
   }
   function saveDraft(bind = true) {
-    const card=bind && project()?.board.cards.find(c=>c.id===state.inputCardId);
+    state.composerDraftRevision=(state.composerDraftRevision||0)+1;
+    const card=bind && state.aiSelection?.kind!=="work" && project()?.board.cards.find(c=>c.id===state.inputCardId);
     if (card) {
       card.composerDraft={text:state.draft,attachments:JSON.parse(JSON.stringify(state.attachments)),version:(card.composerDraft?.version||0)+1};
       scheduleSave();
@@ -385,7 +386,6 @@ const Store = (() => {
           return snapshot;
         }
         const oldMessages = new Map((snapshot.messages || []).map(m => [m.id, m]));
-        if(current.titleManual){snapshot.title=current.title;snapshot.titleManual=true;}
         if(current.workVersion){snapshot.work=current.work;snapshot.workVersion=current.workVersion;snapshot.title=current.title;}
         if (current.aiBinding) {
           for (const key of ["aiBinding", "aiTiming", "aiStatus", "aiItem", "aiEffort", "aiApprovals", "aiSyncError", "model", "title", "desc", "type"]) {
@@ -396,7 +396,11 @@ const Store = (() => {
         for (const message of messages) {
           const old = oldMessages.get(message.id);
           if (!old) continue;
-          if(message.summaryManual){old.summary=message.summary;old.summaryManual=true;}
+          if(message.summaryManual||old.summaryManual){
+            for(const key of ["summary","summaryManual","summaryStatus","summaryOrigin","summaryModel","summarySourceVersion"]){
+              if(Object.hasOwn(old,key))message[key]=old[key];else delete message[key];
+            }
+          }
           for (const key of ["boardX", "boardY", "boardPosition", "reaction"]) {
             if (Object.hasOwn(old, key)) message[key] = old[key];
             else delete message[key];

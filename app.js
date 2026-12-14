@@ -49,6 +49,7 @@ function uid(prefix) {
 
 /* Project business integration owns its controls and storage; CodexUI is a frozen test surface. */
 const businessCatalogs = new Map();
+const composerMotions = new WeakMap();
 let projectPicker, businessPaintFrame;
 const businessPaintQueue = new Map();
 const businessAI = window.ProjectAI?.create({
@@ -57,6 +58,7 @@ const businessAI = window.ProjectAI?.create({
     const final = card.finalTurn || (p.board.finalTurn?.cardId===card.id ? p.board.finalTurn : null);
     const pending = card.messages?.findLast(m => m.pending);
     if (final?.cardId === card.id && final.awaitingReply && pending && pending.id !== final.afterMessageId) setBoardFinalReply(p, card, pending);
+    for (const m of card.messages||[]) if(m.projectAI&&m.titleAutoEligible&&!m.pending) scheduleReplySummary(p,card,m);
     syncChatEntry(card, p);
     Store.scheduleSave();
     businessPaintQueue.set(p.id + ":" + card.id, {p, card});
@@ -91,15 +93,28 @@ function businessSelection() {
 }
 function rememberBusinessSelection(selection) {
   S.aiSelection = {...selection};
-  const p = Store.project(); if (p) p.aiSelection = {...selection};
+  const p = Store.project(); if (p) {p.aiSelection = {...selection};(p.composerSelections ||= {})[selection.kind]={...selection};}
+  if(selection.kind==="work")WorkBoard.configureComposer({modelId:selection.modelId,effort:selection.effort});
   if (selection.provider === "deepseek") S.modelId = selection.modelId;
   Store.save();
 }
 function businessCatalog(p = Store.project(), kind = businessSelection().kind) {
+  if(kind==="work")return WorkBoard.composerCatalog(p);
   return businessCatalogs.get(p?.id + ":" + kind);
 }
 function refreshBusinessModels(p = Store.project(), kind = businessSelection().kind, force = false) {
   if (!p || !businessAI) return;
+  if(kind==="work"){
+    const id=WorkBoard.composerConfig(p).workProjectId;
+    return WorkBoard.refreshComposerContext(p,force).then(data=>{
+      if(!data||Store.project()!==p||businessSelection().kind!=="work"||WorkBoard.composerConfig(p).workProjectId!==id)return;
+      const current=businessSelection(),valid=data.models.data.some(m=>m.id===current.modelId);
+      rememberBusinessSelection(ProjectModelPicker.normalizeSelection(valid?current:{...current,modelId:"",effort:null},data.models,S.availableModels));
+    }).catch(()=>{}).finally(()=>{
+      if(Store.project()!==p||businessSelection().kind!=="work"||WorkBoard.composerConfig(p).workProjectId!==id)return;
+      projectPicker?.update({selection:businessSelection(),models:businessCatalog()?.models||{data:[]},deepseekModels:S.availableModels});updateBusinessPermission();updateSendAvailability();
+    });
+  }
   const key = p.id + ":" + kind, old = businessCatalogs.get(key);
   if (old?.pending || (!force && old && Date.now() - old.at < 30000)) return old?.pending;
   const entry = {at:Date.now(), models:old?.models || {data:[]}};
@@ -128,23 +143,73 @@ function updateBusinessTimes() {
     const card = Store.card(el.dataset.topicTime); if (card) el.textContent = ProjectAI.formatTime(card.aiTiming);
   }
 }
+function finishComposerMotion(dock) {
+  const motion=composerMotions.get(dock);if(!motion)return;
+  composerMotions.delete(dock);motion.height.cancel();motion.ghost?.remove();
+  dock.style.overflow=motion.overflow;
+  dock.removeEventListener('pointerdown',motion.interrupt,true);
+  dock.removeEventListener('focusin',motion.interrupt,true);
+}
+function captureComposerMotion() {
+  const dock=document.querySelector('#view-workspace .unified-composer:has(#dock-input)');
+  if(!dock||typeof dock.animate!=='function'||matchMedia('(prefers-reduced-motion: reduce)').matches||!dock.getBoundingClientRect().height)return null;
+  const footer=dock.querySelector('.dock-work-footer');
+  return {dock,height:dock.getBoundingClientRect().height,footer:footer&&!footer.hidden?footer.cloneNode(true):null};
+}
+function playComposerMotion(before) {
+  if(!before)return;
+  const dock=before.dock;if(!dock.isConnected)return;
+  const height=dock.getBoundingClientRect().height;
+  if(Math.abs(height-before.height)<1)return;
+  const overflow=dock.style.overflow;dock.style.overflow='hidden';
+  const transition=dock.animate([{height:before.height+'px'},{height:height+'px'}],{duration:260,easing:'cubic-bezier(.22,1,.36,1)'});
+  const motion={height:transition,overflow,ghost:null,interrupt:event=>{if(!event.target.closest('.dock-kind'))finishComposerMotion(dock);}};
+  composerMotions.set(dock,motion);
+  const footer=dock.querySelector('.dock-work-footer');
+  if(footer&&!footer.hidden)footer.animate([{opacity:0,transform:'translateY(4px)'},{opacity:1,transform:'translateY(0)'}],{duration:190,delay:45,easing:'ease-out',fill:'backwards'});
+  else if(before.footer){
+    const ghost=before.footer;ghost.setAttribute('aria-hidden','true');ghost.inert=true;
+    ghost.querySelectorAll('[id]').forEach(el=>el.removeAttribute('id'));
+    Object.assign(ghost.style,{position:'absolute',left:'0',right:'0',bottom:'0',margin:'0',pointerEvents:'none'});
+    ghost.dataset.composerExit='';dock.append(ghost);motion.ghost=ghost;
+    ghost.animate([{opacity:1,transform:'translateY(0)'},{opacity:0,transform:'translateY(3px)'}],{duration:120,easing:'ease-out',fill:'forwards'});
+  }
+  dock.querySelector('.dock-kind')?.animate([{opacity:.4},{opacity:1}],{duration:180,easing:'ease-out'});
+  const chip=dock.querySelector('.node-chip');if(chip&&!chip.hidden)chip.animate([{opacity:0},{opacity:1}],{duration:160,delay:35,fill:'backwards'});
+  dock.addEventListener('pointerdown',motion.interrupt,true);dock.addEventListener('focusin',motion.interrupt,true);
+  transition.onfinish=()=>{if(composerMotions.get(dock)===motion)finishComposerMotion(dock);};
+}
+function switchBusinessKind(kind) {
+  const p=Store.project(),current=businessSelection();if(!p)return;
+  const before=current.kind!==kind?captureComposerMotion():null;
+  const focusMode=!!document.activeElement?.closest('.dock-kind');
+  if(current.kind!==kind)(p.composerSelections ||= {})[current.kind]={...current};
+  const cfg=WorkBoard.composerConfig(p),models=businessCatalog(p,kind)?.models||{data:[]};
+  const selection=kind==="work"?{kind,provider:"chatgpt",modelId:cfg.modelId||"",effort:cfg.effort||null}:
+    p.composerSelections?.chat||{kind:"chat",provider:"deepseek",modelId:S.modelId,effort:null};
+  rememberBusinessSelection(ProjectModelPicker.normalizeSelection(selection,models,S.availableModels));
+  renderDock();playComposerMotion(before);
+  if(focusMode)document.querySelector('#view-workspace .unified-composer .dock-kind')?.focus({preventScroll:true});
+  refreshBusinessModels(p,kind);
+}
 function updateBusinessPermission() {
   const select=$("#project-ai-permission");if(!select)return;
-  const work=businessSelection().kind==="work";
-  select.hidden=!work;
-  const wrap=select.closest('.work-permission-wrap');
-  if(wrap)wrap.hidden=!work;
-  const mode=$("#dock .node-chip, #empty-composer .node-chip");
-  if(mode)mode.hidden=work;
-  const project=$("#dock .dock-project, #empty-composer .dock-project");
-  if(project)project.hidden=!work;
-  const modes=businessCatalog()?.health?.allowedSandboxModes || ["read-only"];
-  select.innerHTML=modes.map(mode=>'<option value="'+esc(mode)+'">'+(mode==="workspace-write"?'项目内修改':'只读')+'</option>').join('');
-  select.value=Store.project()?.aiSandbox || businessCatalog()?.health?.defaults?.sandbox || modes[0];
-  if(wrap)wrap.dataset.permission=select.value;
-  const kind=$("#dock .dock-kind, #empty-composer .dock-kind");
+  const work=businessSelection().kind==="work",dock=select.closest('.unified-composer'),cfg=WorkBoard.composerConfig(),catalog=businessCatalog();
+  if(dock)dock.dataset.businessKind=work?'work':'chat';
+  const mode=dock?.querySelector('.node-chip');if(mode)mode.hidden=work;
+  const footer=dock?.querySelector('.dock-work-footer');if(footer)footer.hidden=!work;
+  const modes=catalog?.health?.allowedSandboxModes || ["read-only"];
+  const html=modes.map(mode=>'<option value="'+esc(mode)+'">'+(mode==="workspace-write"?'项目内修改':'只读')+'</option>').join('');
+  if(select.innerHTML!==html)select.innerHTML=html;
+  select.value=modes.includes(cfg.sandbox)?cfg.sandbox:(catalog?.health?.defaults?.sandbox||modes[0]);
+  if(work&&catalog?.health&&cfg.sandbox!==select.value)WorkBoard.configureComposer({sandbox:select.value});
+  const project=dock?.querySelector('.dock-project');
+  if(project){project.querySelector('span').textContent=cfg.name||catalog?.project?.name||"选择项目";project.title=cfg.cwd||catalog?.project?.cwd||"选择已导入的工作项目";}
+  const input=dock?.querySelector('.dock-input');if(input)input.placeholder=work?"描述这项工作…":composerCard()?"继续追问，或换一个模型验证…":"今天我们要调研些什么？";
+  const kind=dock?.querySelector('.dock-kind');
   if(kind){kind.dataset.kind=work?'work':'chat';kind.innerHTML=icon(work?'i-bolt':'i-message')+'<span>'+(work?'WORK':'CHAT')+'</span>';
     kind.setAttribute('aria-label',work?'当前 Work，切换到 Chat':'当前 Chat，切换到 Work');kind.title=work?'切换到 Chat':'切换到 Work';}
+  const error=dock?.querySelector('.pa-model-error');if(error){error.textContent=catalog?.error||'';error.hidden=!catalog?.error;}
 }
 function createWorkCard(opts = {}) {
   WorkBoard.openWorkPicker({point:opts.point,sourceIds:opts.from?[opts.from.id]:[]});return null;
@@ -197,7 +262,7 @@ async function sendBusinessTurn(card,p,text,attachments,selection,useDraft) {
 }
 
 /* 轻量 Markdown → HTML */
-function mdToHtml(md) {
+function mdToHtml(md,workLookup) {
   const template = document.createElement('template');
   template.innerHTML = marked.parse(String(md || ''), {gfm:true,breaks:false,async:false});
   const allowed = new Set(['P','BR','STRONG','EM','DEL','CODE','PRE','BLOCKQUOTE','UL','OL','LI',
@@ -221,6 +286,7 @@ function mdToHtml(md) {
     }
     if (start && /^\d+$/.test(start)) el.setAttribute('start',start);
   }
+  if(workLookup)window.WorkReader?.linkSources?.(template.content,workLookup);
   return template.innerHTML;
 }
 
@@ -293,6 +359,10 @@ function closePopover(restoreFocus = false) {
   root.innerHTML = "";
   popoverAnchor = null;
   document.removeEventListener("pointerdown", onPopoverOutside, true);
+  if (anchor?.dataset.action === "reaction-message") {
+    anchor.setAttribute("aria-expanded", "false");
+    if (restoreFocus) anchor.focus({preventScroll:true});
+  }
   if (anchor?.dataset.action === "node-mode") {
     anchor.setAttribute("aria-expanded", "false");
     if (restoreFocus) anchor.focus({ preventScroll: true });
@@ -314,6 +384,7 @@ function viewLabel() {
 }
 
 function setView(view) {
+  if (S.view === "workspace" && view !== "workspace") rememberBoardVisit();
   S.view = view;
   if (view !== "workspace") S.rightPanel = null;
   renderAll();
@@ -506,8 +577,17 @@ function openSection(section) {
   setMode(section === "chat" ? "chat" : "board");
 }
 const projectSessions = new Map();
+function rememberBoardVisit() {
+  const p = S.projects.find(project => project.id === S.activeProjectId);
+  if (!p) return;
+  p.lastBoardVisit = Date.now();
+  const chat = Store.card(S.activeChatCardId);
+  if (chat && isConversationCard(chat)) p.lastBoardChatId = chat.id;
+  Store.scheduleSave();
+}
 function openProject(id, opts = {}) {
   finishWorkspaceMotion();
+  if (S.view === "workspace" && id !== S.activeProjectId) rememberBoardVisit();
   openProjects[id] = true;
   openChatLists[id] = true;
   if (id !== S.activeProjectId) {
@@ -529,8 +609,81 @@ function openProject(id, opts = {}) {
   }
   S.view = "workspace";
   if (!opts.keepMode) S.mode = opts.mode || "board";
+  if (opts.workProject) {
+    delete S.workPickerPending;
+    S.rightPanel = null;
+    S.sidebarOpen = false;
+    S.selectedMessageId = null;
+    setCardSelection([]);
+    const p = Store.project();
+    const chat = [S.activeChatCardId,p.lastBoardChatId,S.inputCardId,...(p.chats||[]).map(h => h.cardId)]
+      .map(id => Store.card(id)).find(c => c && isConversationCard(c));
+    S.activeChatCardId = chat?.id || null;
+    if (chat && S.inputCardId !== chat.id) selectComposerCard(chat,{openFinal:false});
+    if (!chat && composerCard()?.workVersion) { setComposerTarget("new"); restoreTopicDraft(null); }
+  }
   renderAll();
+  if (opts.workProject) focusWorkProject(opts.workProject);
   if (S.mode === "board") requestAnimationFrame(ensureBoardView);
+}
+
+// Work projects use the same board cards as the picker, without starting a Work.
+function workProjectPoint(canvas, view) {
+  const area = canvas.getBoundingClientRect();
+  const occupied = $$("#cards-layer .card, #cards-layer .board-thread").filter(visibleBoardElement)
+    .map(el => el.getBoundingClientRect());
+  const scale = view.scale > 0 ? view.scale : 1;
+  const left = area.left + (area.width - 196 * scale) / 2;
+  const top = area.top + (area.height - 360 * scale) / 2;
+  // Scan outward from the viewport center, reserving room for the expanded card.
+  for (let ring = 0; ring <= 12; ring++) {
+    for (let dx = -ring; dx <= ring; dx++) {
+      for (let i = 0; i <= 2*ring; i++) {
+        const dy = i % 2 ? -(i+1)/2 : i/2;
+        if (Math.max(Math.abs(dx), Math.abs(dy)) !== ring) continue;
+        const x = left + dx * 252 * scale, y = top + dy * 420 * scale;
+        if (occupied.every(r => x + 220*scale < r.left || x - 24*scale > r.right ||
+            y + 384*scale < r.top || y - 24*scale > r.bottom)) {
+          return {x:(x - area.left - view.x)/scale, y:(y - area.top - view.y)/scale};
+        }
+      }
+    }
+  }
+  const right = occupied.reduce((x,r) => Math.max(x,r.right),area.right);
+  return {x:(right - area.left - view.x)/scale + 48, y:(top - area.top - view.y)/scale};
+}
+function focusWorkProject(record) {
+  const p = Store.project(), canvas = $("#board-canvas"), world = $("#board-world");
+  boardFocusAnimation?.cancel();
+  const findCard = () => p.board.cards.find(c => c.type === "work-project" && c.workProjectId === record.id);
+  if (!findCard()) {
+    const point = workProjectPoint(canvas,p.board.view);
+    if (!Store.commitBoard(draft => WorkBoard.model.projectCard(draft,record,point),p.id)) {
+      toast("未能保存白板关联，请检查本地存储", "i-x");
+      setView("work-projects");
+      return;
+    }
+  }
+  const card = findCard();
+  setCardSelection([card.id]);
+  WorkBoard.selectionChanged();
+  renderBoard();
+  const from = world.style.transform;
+  const height = Math.max(350,getCardEl(card.id)?.offsetHeight || 0);
+  const scale = Math.max(.25,Math.min(1,(canvas.clientWidth-48)/card.w,(canvas.clientHeight-136)/height));
+  p.board.view = {
+    scale,
+    x:canvas.clientWidth/2 - (card.x + card.w/2)*scale,
+    y:(canvas.clientHeight-40)/2 - (card.y + height/2)*scale
+  };
+  applyBoardTransform();
+  if (!matchMedia("(prefers-reduced-motion: reduce)").matches) {
+    boardFocusAnimation = world.animate([{transform:from},{transform:world.style.transform}],
+      {duration:340,easing:"cubic-bezier(.22,1,.36,1)"});
+  }
+  WorkBoard.refreshSummary(record.id);
+  rememberBoardVisit();
+  Store.save();
 }
 
 /* ---------------- 侧边栏 ---------------- */
@@ -650,7 +803,6 @@ function renderWorkspace(keepChat) {
 
 function renderAll({ keepChat = false } = {}) {
   document.body.classList.toggle("wb-active",S.view==="workspace"&&S.mode!=="chat"&&!!Store.selectedCards().find(c=>c.workVersion));
-  if(document.getElementById("wb-composer"))document.getElementById("wb-composer").hidden=!document.body.classList.contains("wb-active");
   if(S.view==="workspace")queueMicrotask(()=>WorkBoard.resumePicker());
   pruneTasks();
   for (const card of Store.project()?.board.cards || []) {
@@ -695,11 +847,69 @@ function emojiImage(id, cls = "") {
   const e = emojiEntry(id);
   return e ? '<img class="fluent-emoji ' + cls + '" src="./assets/emoji/fluent/' + esc(e.file) + '?v=' + esc(FluentEmoji.style.toLowerCase() + '-' + FluentEmoji.commit.slice(0,8)) + '" alt="' + esc(e.name) + '" loading="lazy" decoding="async" draggable="false">' : '';
 }
+const DEFAULT_BOOKMARK = "__bookmark";
+function bookmarkGlyph(reaction) {
+  return icon("i-pinned", "bookmark-pin") + icon("i-circle-dot", "bookmark-dot") +
+    '<span class="bookmark-emoji">' + emojiImage(reaction) + '</span>';
+}
 function reactionControl(message) {
   if (message.pending) return "";
-  return '<button class="message-reaction' + (message.reaction ? ' has-reaction' : '') + '" data-action="reaction-message" aria-label="' +
-    (message.reaction ? "更换或清除表情" : "添加表情") + '" title="' + (message.reaction ? "更换或清除表情" : "添加表情") + '">' +
-    (emojiImage(message.reaction) || '<span class="reaction-plus">' + icon("i-plus") + '</span>') + '</button>';
+  const saved = message.reaction ? (message.reaction === DEFAULT_BOOKMARK ? "default" : "emoji") : "";
+  const label = saved ? "已收藏 · 点击更换表情或取消收藏" : "收藏回复 · 双击选择表情";
+  return '<button class="message-reaction' + (saved ? ' has-reaction' : '') + '" data-action="reaction-message" data-bookmark="' + saved +
+    '" aria-pressed="' + !!saved + '" aria-haspopup="dialog" aria-expanded="false" aria-label="' + label + '" title="' + label + '">' +
+    bookmarkGlyph(message.reaction) + '</button>';
+}
+function clickMessageBookmark(el, event) {
+  const cardId = el.closest("[data-thread-id]")?.dataset.threadId;
+  const messageId = el.closest("[data-message-id]")?.dataset.messageId;
+  const message = Store.card(cardId)?.messages?.find(m => m.id === messageId);
+  if (!message || message.pending) return;
+  // A double-click is a save followed by a click on the newly saved marker.
+  if (message.reaction || event?.key === "ArrowDown") {
+    openReactionPicker(el, cardId, messageId);
+    if (!event?.detail) $("#popover-root .emoji-option")?.focus({preventScroll:true});
+    return;
+  }
+  saveReaction(S.activeProjectId, cardId, messageId, DEFAULT_BOOKMARK);
+}
+
+function animateBookmark(button, previous, pinTransform) {
+  if (!button || matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+  const dot = $(".bookmark-dot", button);
+  const face = $(".bookmark-emoji", button);
+  if (!previous && button.dataset.bookmark === "default") {
+    // A save moves the reply into .board-saved. Continue from the old pin's pose.
+    $(".bookmark-pin", button).animate([
+      {transform:pinTransform, opacity:1, easing:"ease-out"},
+      {transform:"translate(6px,-7px) rotate(45deg) scale(1.2)", opacity:1, offset:.36, easing:"ease-in"},
+      {transform:"translate(-1px,1px) rotate(45deg) scale(.93)", opacity:1, offset:.81, easing:"ease-out"},
+      {transform:"rotate(45deg) scale(.25)", opacity:0}
+    ], 220);
+    dot.animate([
+      {transform:"scale(.15)", opacity:0},
+      {transform:"scale(1.22)", opacity:1, offset:.55},
+      {transform:"scale(.94)", offset:.8},
+      {transform:"scale(1)"}
+    ], {delay:168, duration:212, fill:"backwards", easing:"ease-out"});
+    button.classList.add("bookmark-impact");
+    return;
+  }
+  const incoming = button.dataset.bookmark === "emoji" ? face : dot;
+  const outgoing = previous === DEFAULT_BOOKMARK ? dot : previous ? face.cloneNode(false) : null;
+  if (outgoing) {
+    if (outgoing !== dot) {
+      outgoing.innerHTML = emojiImage(previous);
+      button.append(outgoing);
+    }
+    const shrink = outgoing.animate([{transform:"scale(1)",opacity:1},{transform:"scale(.4)",opacity:0}], 95);
+    if (outgoing !== dot) shrink.onfinish = () => outgoing.remove();
+  }
+  incoming.animate([
+    {transform:"scale(.38) rotate(-12deg)",opacity:0},
+    {transform:"scale(1.12) rotate(4deg)",opacity:1,offset:.66},
+    {transform:"scale(1)"}
+  ], {delay:outgoing ? 65 : 0, duration:220, fill:"backwards", easing:"ease-out"});
 }
 function openReactionPicker(anchor, cardId, messageId = "") {
   const projectId = S.activeProjectId;
@@ -713,63 +923,85 @@ function openReactionPicker(anchor, cardId, messageId = "") {
       esc(e.name) + '" title="' + esc(e.name) + '" aria-pressed="' + (target.reaction === id) + '">' + emojiImage(id) + '</button>';
   };
   const positionAnchor = anchor.closest("#popover-root") ? getCardEl(cardId) : anchor;
-  showPopover(positionAnchor, '<div class="emoji-picker"><div class="emoji-common">' + FluentEmoji.common.map(item).join("") +
+  const defaultOption = messageId ? '<button class="emoji-option bookmark-default" data-action="choose-reaction"' + attrs +
+    ' data-reaction="' + DEFAULT_BOOKMARK + '" aria-label="默认收藏" title="默认收藏" aria-pressed="' + (target.reaction === DEFAULT_BOOKMARK) + '">' + icon("i-circle-dot") + '</button>' : '';
+  showPopover(positionAnchor, '<div class="emoji-picker' + (messageId ? ' bookmark-picker' : '') + '" role="dialog" aria-label="' +
+    (messageId ? '选择收藏样式' : '选择表情') + '"><div class="emoji-common">' + defaultOption + FluentEmoji.common.map(item).join("") +
     '<button class="emoji-option emoji-more" data-action="more-reactions" aria-label="更多表情" aria-expanded="false">' + icon("i-plus") + '</button></div>' +
     '<div class="emoji-expanded" role="group" aria-label="更多微软表情" hidden>' + FluentEmoji.emoji.filter(e => !FluentEmoji.common.includes(e.id)).map(e => item(e.id)).join("") + '</div>' +
-    (target.reaction ? '<button class="emoji-clear" data-action="choose-reaction"' + attrs + '>清除表情</button>' : '') + '</div>', 324);
+    (target.reaction ? '<button class="emoji-clear" data-action="choose-reaction"' + attrs + '>' + (messageId ? '取消收藏' : '清除表情') + '</button>' : '') + '</div>', messageId ? 364 : 324);
+  if (messageId) positionAnchor.setAttribute("aria-expanded", "true");
 }
-function saveReaction(projectId, cardId, messageId, reaction) {
-  if (reaction && !emojiEntry(reaction)) return;
+function saveReaction(projectId, cardId, messageId, reaction, animate = true) {
+  if (reaction && !(messageId && reaction === DEFAULT_BOOKMARK) && !emojiEntry(reaction)) return;
   const p = S.projects.find(p => p.id === projectId);
-  if (!p?.board.cards.some(c => c.id === cardId && (!messageId || c.messages?.some(m => m.id === messageId)))) return;
+  const source = p?.board.cards.find(c => c.id === cardId);
+  const target = messageId ? source?.messages?.find(m => m.id === messageId) : source;
+  if (!target) return;
+  const button = messageId && Store.project() === p && boardMessageEl(cardId, messageId)?.querySelector(".message-reaction");
+  const previous = target.reaction;
+  if (messageId && previous === reaction) { closePopover(true); return; }
+  const restoreFocus = button && (button === document.activeElement || document.activeElement?.closest(".bookmark-picker"));
+  const pinTransform = button && !previous ? getComputedStyle($(".bookmark-pin", button)).transform : "none";
   if (!Store.commitBoard(project => {
     const card = project.board.cards.find(c => c.id === cardId);
     const target = messageId ? card.messages.find(m => m.id === messageId) : card;
-    if (messageId && reaction) rememberBoardMessagePosition(Store.card(cardId), target);
+    if (messageId && reaction && button) rememberBoardMessagePosition(source, target);
     if (reaction) target.reaction = reaction; else delete target.reaction;
-  }, projectId)) return;
+  }, projectId)) {
+    if (Store.project() === p) renderBoard();
+    return;
+  }
   closePopover();
-  if (Store.project() === p) renderBoard();
+  if (Store.project() === p) {
+    renderBoard();
+    if (messageId) {
+      const next = boardMessageEl(cardId, messageId)?.querySelector(".message-reaction");
+      if (reaction && animate) animateBookmark(next, previous, pinTransform);
+      if (restoreFocus) next?.focus({preventScroll:true});
+    }
+  }
+}
+function prepareReplyTitle(card,message) {
+  if(message.role==="user"||message.summaryManual||message.pending||message.error)return;
+  if(TitleRules.placeholder(message.summary)){
+    const local=TitleRules.source(card,message);message.summary=local.title;message.summaryOrigin=local.source;
+  }
 }
 function scheduleReplySummary(p, card, message) {
   if (message.summaryManual || !message.text?.trim() || message.pending || message.error || message.demo) return Promise.resolve();
-  const version = message.replyVersion;
-  const text = message.text;
-  const key = p.id + ":" + card.id + ":" + message.id;
-  summaryJobs.get(key)?.abort();
-  const controller = new AbortController();
-  summaryJobs.set(key, controller);
-  const current = () => !message.summaryManual && !controller.signal.aborted && S.projects.includes(p) && p.board.cards.includes(card) &&
-    card.messages.includes(message) && message.replyVersion === version && message.text === text && !message.pending && !message.error;
-  const paint = () => {
-    if (Store.project() !== p) return;
-    // Updating just the title leaves any other active contenteditable untouched.
-    for (const el of boardThreadEl(card.id)?.querySelectorAll("[data-message-id]") || []) {
-      if (el.dataset.messageId !== message.id) continue;
-      const title = el.querySelector(".board-message-title");
-      if (title) title.textContent = message.summary || (message.summaryStatus === "pending" ? "正在生成总结…" : "总结暂不可用");
-    }
-    placeBoardBranches(p); updateLinks(); updateMinimap(); scheduleSelectionToolbar();
+  const user=TitleRules.promptFor(card,message),prompt=user?.text||"",text=message.text;
+  const version=JSON.stringify([prompt,text]);
+  if(message.summarySourceVersion===version)return Promise.resolve();
+  const key=p.id+":"+card.id+":"+message.id;
+  if(summaryJobs.has(key))return summaryJobs.get(key);
+  prepareReplyTitle(card,message);
+  if(TitleRules.local(prompt).source==="prompt"){message.summary=prompt.trim();message.summaryOrigin="prompt";}
+  const current=()=>{
+    const target=S.projects.find(x=>x.id===p.id)?.board.cards.find(c=>c.id===card.id)?.messages?.find(m=>m.id===message.id);
+    const c=S.projects.find(x=>x.id===p.id)?.board.cards.find(c=>c.id===card.id);
+    return target&&!target.summaryManual&&!target.pending&&!target.error&&target.text===text&&(TitleRules.promptFor(c,target)?.text||"")===prompt?target:null;
   };
-  message.summaryStatus = "pending";
-  Store.save(); paint();
-  const user = card.messages.find(m => m.id === message.replyTo);
-  return Promise.resolve().then(() => Api.summarizeReply({ prompt: user?.text || "", reply: text, signal: controller.signal })).then(result => {
-    if (!current()) return;
-    const summary = typeof result?.summary === "string" ? Array.from(result.summary.trim()).slice(0, 10).join("") : "";
-    if (!summary) throw new Error("总结为空");
-    message.summary = summary;
-    message.summaryStatus = "ready";
-    message.summarySourceVersion = version;
-    if (!Store.save()) message.summaryStatus = "unsaved";
-    paint();
-  }).catch(() => {
-    if (!current()) return;
-    message.summaryStatus = "failed";
-    Store.save(); paint();
-  }).finally(() => {
-    if (summaryJobs.get(key) === controller) summaryJobs.delete(key);
-  });
+  const paint=()=>{
+    if(Store.project()!==p)return;
+    for(const el of boardThreadEl(card.id)?.querySelectorAll("[data-message-id]")||[]){
+      if(el.dataset.messageId!==message.id||ContentUI.isEditing(card.id,message.id))continue;
+      const title=el.querySelector(".board-message-title");if(title)title.textContent=current()?.summary||message.summary;
+    }
+  };
+  message.summarySourceVersion=version;Store.save();paint();
+  if(TitleRules.local(prompt).source==="prompt")return Promise.resolve();
+  const job=fetch((location.protocol==="file:"?"http://localhost:3001":"")+"/title/summary",{
+    method:"POST",headers:{"Content-Type":"application/json"},signal:AbortSignal.timeout(24000),
+    body:JSON.stringify({provider:message.projectAI||card.aiBinding?"chatgpt":"deepseek",prompt,reply:text})
+  }).then(async r=>{if(!r.ok)throw Error("标题生成暂不可用");return r.json()})
+  .then(result=>{
+    const target=current();if(!target)return;const title=TitleRules.clean(result.summary);
+    if(title&&!TitleRules.placeholder(title)){target.summary=title;target.summaryOrigin=result.source;target.summaryModel=result.model;}
+    target.summaryStatus="ready";Store.save();paint();
+  }).catch(()=>{const target=current();if(target){target.summaryStatus="local";Store.save();paint();}})
+  .finally(()=>summaryJobs.delete(key));
+  summaryJobs.set(key,job);return job;
 }
 
 function cancelBoardTool() {
@@ -993,12 +1225,15 @@ function ensureVisibleFinalTurn(p) {
 }
 
 function selectComposerCard(card, {openFinal = true, restoreDraft = true} = {}) {
+  if(card?.workVersion){WorkBoard.select(card);return;}
   if (card?.aiBinding || card?.type === "work") {
     const kind = card.type === "work" ? "work" : "chat";
     const last = businessSelection();
     S.aiSelection = {kind,provider:"chatgpt",modelId:card.aiBinding?.model || card.model || (last.provider === "chatgpt" ? last.modelId : ""),effort:card.aiEffort || (last.provider === "chatgpt" ? last.effort : null)};
   } else if (card?.messages?.length && !card.aiBinding) {
     S.aiSelection = {kind:"chat",provider:"deepseek",modelId:card.model || S.modelId,effort:null};
+  } else if(card?.type==="chat") {
+    S.aiSelection={...(Store.project()?.composerSelections?.chat||{provider:"deepseek",modelId:S.modelId,effort:null}),kind:"chat"};
   }
   const mode = card?.messages?.length ? "continue" : card?.branchFrom ? "branch" : "new";
   setComposerTarget(mode, card?.id);
@@ -1027,6 +1262,7 @@ function selectedBoardComposer() {
 }
 
 function updateBoardDraft(activate = false) {
+  if(businessSelection().kind==="work")return null;
   const p = Store.project();
   const card = selectedBoardComposer();
   if (activate && card && card.type!=='work' && isConversationCard(card)) {
@@ -1089,7 +1325,7 @@ function boardMessageHTML(message) {
     reactionControl(message) +
     (user ? '' : '<div class="board-model"><span class="board-model-icon">' + modelLogo(message.model) + '</span><span class="board-message-model">' +
       esc(message.demo ? "演示回复" : model.name || model.short) + '</span></div>' +
-      '<h3 class="board-message-title">' + esc(message.summary || (message.pending ? "正在回复…" : message.error ? "回复未完成" : message.summaryStatus === "pending" ? "正在生成总结…" : message.summaryStatus === "failed" ? "总结暂不可用" : "对话回复")) + '</h3>') +
+      '<h3 class="board-message-title">' + esc(message.summary || (message.pending ? "正在回复…" : message.error ? "回复未完成" : message.summaryStatus === "pending" ? "正在生成总结…" : message.summaryStatus === "failed" ? "总结暂不可用" : TitleRules.source(Store.project()?.board.cards.find(c=>c.messages?.some(m=>m.id===message.id))||{},message).title)) + '</h3>') +
     (!user && message.pending ? '<span class="board-reason"' + (thinking ? '' : ' hidden') + '>思考中</span>' : '') +
     '<p>' + esc(text || (message.pending ? '正在生成…' : message.error || (user ? '附件提问' : '暂无正文'))) + '</p>' +
     messageFilesHTML(message) +
@@ -1243,6 +1479,7 @@ function renderBoard() {
   const cards = (p.board.cards || []).filter(c=>!["result","folder"].includes(c.type));
   renderBoardTool();
   layer.innerHTML = cards.map((c, i) => {
+    for (const m of c.messages||[]) {const before=m.summary;prepareReplyTitle(c,m);if(before!==m.summary)Store.scheduleSave();}
     const root = cardHTML(c, i);
     if (!isConversationCard(c) || WhiteboardObjects.isObject(c)) return root;
     const folded = foldedBoardBranches(c);
@@ -1659,13 +1896,14 @@ function renderSelectionBar() {
 
 /* ---------------- 底部输入区 ---------------- */
 function renderDock(selection) {
-  S.generating = !!currentChatJob() || !!businessAI?.isBusy(composerCard());
+  S.generating = composerBusy();
   const modeHadFocus = document.activeElement?.closest('.node-chip, .composer-mode-option');
   if (popoverAnchor?.dataset.action === "node-mode") closePopover();
   const dockWrap = $("#dock-wrap");
   const emptySlot = S.view === "workspace" && S.mode !== "board" ? $("#empty-composer") : null;
   const dock = emptySlot || $("#dock");
   if (!dock) return;
+  finishComposerMotion(dock);
   if (dockWrap) {
     dockWrap.style.display = emptySlot ? "none" : "";
   }
@@ -1674,6 +1912,7 @@ function renderDock(selection) {
   if (!selection && hadFocus) selection = [oldInput.selectionStart, oldInput.selectionEnd];
   const inactiveDock = emptySlot ? $("#dock") : $("#empty-composer");
   if (inactiveDock) inactiveDock.replaceChildren();
+  dock.classList.add('unified-composer');dock.dataset.businessKind=businessSelection().kind;
 
   const model = Store.model(S.modelId);
   const selected = Store.selectedCards();
@@ -1707,10 +1946,6 @@ function renderDock(selection) {
         '"' + (businessSelection().kind === "work" ? ' hidden' : '') +
         ' aria-expanded="false" aria-controls="popover-root">' +
         '<span class="mode-dot" aria-hidden="true"></span><span class="nc-text">' + modeLabel + "</span>" + icon("i-chevron-down") + "</button>" +
-      '<span class="work-permission-wrap"' + (businessSelection().kind === "work" ? '' : ' hidden') + '><span class="mode-dot" aria-hidden="true"></span>' +
-      ('<select class="pa-permission" id="project-ai-permission" aria-label="Work 执行权限">' +
-        (businessCatalog()?.health?.allowedSandboxModes || ["read-only"]).map(mode => '<option value="'+esc(mode)+'"'+((Store.project()?.aiSandbox || businessCatalog()?.health?.defaults?.sandbox || "read-only")===mode?' selected':'')+'>'+(mode==="workspace-write"?'项目内修改':'只读')+'</option>').join('')+'</select>') + '</span>' +
-      '<span class="dock-project"' + (businessSelection().kind === "work" ? '' : ' hidden') + '>' + icon('i-folder') + '<span>' + esc(Store.project()?.name || '当前项目') + '</span></span>' +
       '<span class="spacer"></span>' +
       '<span class="project-picker-host" id="project-model-picker"></span>' +
       '<button type="button" class="dock-kind" data-action="switch-business-kind" data-kind="' + esc(businessSelection().kind) + '" aria-label="' + (businessSelection().kind === 'work' ? '当前 Work，切换到 Chat' : '当前 Chat，切换到 Work') + '" title="' + (businessSelection().kind === 'work' ? '切换到 Chat' : '切换到 Work') + '">' + icon(businessSelection().kind === 'work' ? 'i-bolt' : 'i-message') + '<span>' + (businessSelection().kind === 'work' ? 'WORK' : 'CHAT') + '</span></button>' +
@@ -1720,16 +1955,21 @@ function renderDock(selection) {
         icon(S.generating ? "i-stop" : "i-arrow-up") + "</button>" +
       (S.generating ? '<button class="btn sm" data-action="stop-chat" title="只停止当前对话">停止</button>' : '') +
       ((chatQueues.get(nodeCard) || []).length ? '<span class="task-queue-status">' + chatQueues.get(nodeCard).length + ' 条等待中</span>' : '') +
-    "</div>" + (businessCatalog()?.error && businessSelection().provider === "chatgpt" ? '<div class="pa-model-error" role="status">'+esc(businessCatalog().error)+'</div>' : '');
+    "</div>" +
+    '<div class="dock-work-footer"'+(businessSelection().kind==='work'?'':' hidden')+'><label class="work-permission-wrap">'+icon('i-lock')+
+      '<select class="pa-permission" id="project-ai-permission" aria-label="Work 执行权限"></select>'+icon('i-chevron-down')+'</label>'+
+      '<button type="button" class="dock-project" data-action="choose-work-project" aria-label="选择工作项目">'+icon('i-folder')+'<span>选择项目</span>'+icon('i-chevron-down')+'</button></div>'+
+    '<div class="pa-model-error" role="status" hidden></div>';
 
   projectPicker?.destroy();
   if (window.ProjectModelPicker) {
     projectPicker = ProjectModelPicker.mount($("#project-model-picker"), {selection:businessSelection(), models:businessCatalog()?.models || {data:[]},deepseekModels:S.availableModels,
       onChange(next) {rememberBusinessSelection(next);refreshBusinessModels(Store.project(),next.kind);updateBusinessPermission();}});
     const permission = $("#project-ai-permission");
-    permission?.addEventListener("change", () => {Store.project().aiSandbox=permission.value;permission.closest('.work-permission-wrap').dataset.permission=permission.value;Store.save();});
+    permission?.addEventListener("change", () => {WorkBoard.configureComposer({sandbox:permission.value});updateBusinessPermission();});
     refreshBusinessModels();
   }
+  updateBusinessPermission();
 
   const input = $("#dock-input");
   if (input) {
@@ -1745,20 +1985,25 @@ function renderDock(selection) {
   updateSendAvailability();
 }
 
+function composerBusy() {
+  return businessSelection().kind==='work'?WorkBoard.isComposerBusy():!!currentChatJob()||!!businessAI?.isBusy(composerCard());
+}
 function composerCanSend() {
-  return !!currentChatJob() || !!businessAI?.isBusy(composerCard()) || (!S.readingAttachments && !!(S.draft.trim() || S.attachments.length));
+  if(businessSelection().kind==='work')return WorkBoard.isComposerBusy()||(!S.readingAttachments&&!!WorkBoard.composerConfig().workProjectId&&ProjectModelPicker.isSelectionAvailable(businessSelection(),businessCatalog()?.models,[])&&!!(S.draft.trim()||S.attachments.length));
+  return composerBusy() || (!S.readingAttachments && !!(S.draft.trim() || S.attachments.length));
 }
 
 function updateSendAvailability() {
   const send = $('[data-action="send"]');
   if (send) {
-    const busy = !!currentChatJob() || !!businessAI?.isBusy(composerCard());
+    const busy = composerBusy();
     const hasDraft = !!(S.draft.trim() || S.attachments.length);
     const stopping = busy && !hasDraft;
     send.disabled = !!S.readingAttachments || !composerCanSend();
     send.classList.toggle("generating", stopping);
     send.title = stopping ? "停止生成" : busy ? "当前话题仍在执行" : "发送 (Enter)";
     send.innerHTML = icon(stopping ? "i-stop" : "i-arrow-up");
+    send.setAttribute('aria-label',stopping?'停止当前'+(businessSelection().kind==='work'?'工作':'对话'):businessSelection().kind==='work'?'开始工作':'发送');
   }
 }
 
@@ -1878,6 +2123,7 @@ function messageHTML(m) {
   }
   const model = m.projectAI && !m.model ? {name:"ChatGPT",short:"ChatGPT"} : Store.model(m.model || S.modelId);
   const streaming = m.pending;
+  const prose = text => mdToHtml(text,m.workLookup);
   const sources = (m.sources || []).flatMap(source => {
     const link = typeof source === "string" ? source : source?.url || source?.link;
     if (typeof link !== "string" || !/^https?:\/\//i.test(link)) return [];
@@ -1900,7 +2146,7 @@ function messageHTML(m) {
         '<div class="msg-meta"><b>' + esc(m.demo ? "演示回复" : model.name || model.short) + '</b><span class="msg-model">' +
         '' + "</span><span>" + esc(m.time || "") + "</span></div>" +
         (m.projectAI ? '' : thinking) +
-        '<div class="msg-text">' + (m.parts?.length ? ProjectAI.partsHTML(m.parts,mdToHtml) : streaming && !m.text ? (m.queued ? "等待前一条消息完成…" : "正在生成…") : mdToHtml(m.text)) + "</div>" +
+        '<div class="msg-text">' + (m.parts?.length ? ProjectAI.partsHTML(m.parts,prose) : streaming && !m.text ? (m.queued ? "等待前一条消息完成…" : "正在生成…") : prose(m.text)) + "</div>" +
         (sources.length ? '<div class="source-row">' + sources.join("") + "</div>" : "") +
         failure +
         (m.sticker ? '<div class="sticker">' + esc(m.sticker) + "</div>" : "") +
@@ -2657,7 +2903,7 @@ function sendMessage(override) {
   }
   if (!Store.project()) return;
   const project = Store.project(), selectedAI = {...businessSelection()};
-  if(selectedAI.kind==="work"){const c=Store.selectedCards().find(c=>c.workVersion);if(c){c.work.draft=text;WorkBoard.send(c);}else WorkBoard.openWorkPicker({});return;}
+  if(selectedAI.kind==="work"){WorkBoard.sendFromComposer(text,attachments,selectedAI,useDraft).catch(error=>toast(error.message,"i-x"));return;}
   if (selectedAI.provider === "deepseek" && !ProjectModelPicker.isSelectionAvailable(selectedAI,businessCatalog()?.models,S.availableModels)) {
     toast("所选 Deepseek 模型当前不可用，请重新选择模型","i-x");return;
   }
@@ -2810,6 +3056,13 @@ async function executeChat(job) {
   const history = chatHistory(p, card, card.messages.indexOf(user));
   let frame = 0;
   try {
+    const lookup=await window.WorkReader?.context(user.text||"",card.messages.slice(0,card.messages.indexOf(user)),controller.signal);
+    if(controller.signal.aborted || !liveChatJob(job))return finishTurn(job,null,"已停止");
+    delete ai.workLookup;
+    if(lookup){
+      ai.workLookup=lookup.info;
+      history.push({role:"user",content:lookup.evidence});
+    }
     const result = await Api.askAI({
       prompt: messageContent(user), images:await Promise.all((user.attachments || []).filter(a => a.type === "image").map(a => ContentUI.modelUrl(a))), model, history, signal: controller.signal, requireService:true,
       onDelta: (fullText, reasoning) => {
@@ -2901,7 +3154,7 @@ function updateStreamingReply(card, message) {
   const reply = S.activeChatCardId === card.id && scroll.querySelector('[data-message-id="' + message.id + '"] .msg-text');
   if (reply) {
     const follow = chatAtBottom(scroll);
-    reply.innerHTML = message.text ? mdToHtml(message.text) : "正在生成…";
+    reply.innerHTML = message.text ? mdToHtml(message.text,message.workLookup) : "正在生成…";
     const thinking = reply.parentElement.querySelector(".msg-reason");
     if (thinking && message.reasoning) {
       thinking.hidden = false;
@@ -3643,8 +3896,7 @@ function onClick(e) {
     const card=Store.card(businessAction.dataset.projectAiCard),p=Store.project();if(!card)return;
     const action=businessAction.dataset.projectAiAction;
     if (action==="rename") {
-      openModal(modalShell("重命名话题","白板和左栏会同步更新。",'<div class="field"><label>话题名称</label><input id="business-topic-title" maxlength="200" value="'+esc(card.title)+'"></div>',
-        '<button class="btn" data-action="close-modal">取消</button><button class="btn primary" data-action="save-business-title" data-id="'+esc(card.id)+'" data-project="'+esc(p.id)+'">保存</button>'));return;
+      if(S.mode==="chat")setMode("board");ContentUI.edit(card,null,p);return;
     }
     let answer;
     if (action==="answer") {
@@ -3721,7 +3973,7 @@ function onClick(e) {
   if (folderEl) { openSection("results"); return; }
 }
 
-function handleAction(el) {
+function handleAction(el, event) {
   const action = el.dataset.action;
   const id = el.dataset.id;
   const p = Store.project();
@@ -3729,19 +3981,14 @@ function handleAction(el) {
   switch (action) {
     case "switch-business-kind": {
       closePopover();
-      const current=businessSelection(),kind=current.kind==='work'?'chat':'work';
-      const models=businessCatalog(p,kind)?.models || {data:[]};
-      const next=ProjectModelPicker.normalizeSelection({...current,kind},models,S.availableModels);
-      rememberBusinessSelection(next);
-      projectPicker?.update({selection:next,models,deepseekModels:S.availableModels});
-      updateBusinessPermission();
-      refreshBusinessModels(p,kind);
+      switchBusinessKind(businessSelection().kind==='work'?'chat':'work');
       break;
     }
+    case "choose-work-project":
+      closePopover();WorkBoard.openWorkPicker({forComposer:true});break;
     case "rename-business-topic": {
       closePopover();const card=Store.card(id);if(!card)break;
-      openModal(modalShell("重命名话题","白板和左栏会同步更新。",'<div class="field"><label>话题名称</label><input id="business-topic-title" maxlength="200" value="'+esc(card.title)+'"></div>',
-        '<button class="btn" data-action="close-modal">取消</button><button class="btn primary" data-action="save-business-title" data-id="'+esc(card.id)+'" data-project="'+esc(p.id)+'">保存</button>'));break;
+      if(S.mode==="chat")setMode("board");ContentUI.edit(card,null,p);break;
     }
     case "save-business-title": {
       const project=S.projects.find(p=>p.id===el.dataset.project),card=project?.board.cards.find(c=>c.id===id),title=$("#business-topic-title")?.value;
@@ -4036,22 +4283,27 @@ function handleAction(el) {
 
     /* 输入区 */
     case "send":
-      if (businessAI?.isBusy(composerCard()) && !S.draft.trim() && !S.attachments.length) businessAI.stop(composerCard(),p).catch(error=>toast(error.message,"i-x"));
+      if (businessSelection().kind==='work'&&WorkBoard.isComposerBusy()&&!S.draft.trim()&&!S.attachments.length) WorkBoard.stopComposer().catch(error=>toast(error.message,"i-x"));
+      else if (businessAI?.isBusy(composerCard()) && businessSelection().kind!=='work' && !S.draft.trim() && !S.attachments.length) businessAI.stop(composerCard(),p).catch(error=>toast(error.message,"i-x"));
       else if (currentChatJob() && !S.draft.trim() && !S.attachments.length) stopTurn();
       else sendMessage();
       break;
     case "stop-chat":
-      if(businessAI?.isBusy(composerCard()))businessAI.stop(composerCard(),p).catch(error=>toast(error.message,"i-x"));
+      if(businessSelection().kind==='work')WorkBoard.stopComposer().catch(error=>toast(error.message,"i-x"));
+      else if(businessAI?.isBusy(composerCard()))businessAI.stop(composerCard(),p).catch(error=>toast(error.message,"i-x"));
       else stopTurn();
       break;
     case "retry-turn": {
       const threadId = el.closest("[data-thread-id]")?.dataset.threadId || S.activeChatCardId;
       const card = Store.card(threadId);
       const reply = card?.messages?.find(m => m.id === id && m.error);
-      const question = reply && card.messages.find(m => m.id === reply.replyTo);
+      const question = reply && ((reply.turnId && card.messages.find(m => m.role === "user" && m.turnId === reply.turnId)) ||
+        card.messages.find(m => m.role === "user" && m.id === reply.replyTo));
       if (question) {
         if(card.aiBinding)sendBusinessTurn(card,p,question.text,question.attachments||[],{kind:card.aiBinding.kind,provider:"chatgpt",modelId:card.model,effort:card.aiEffort},false);
         else runTurn(card, question.text, reply);
+      } else {
+        toast("未能找到这条回复对应的提问，请重新输入后发送", "i-message");
       }
       break;
     }
@@ -4112,8 +4364,7 @@ function handleAction(el) {
       break;
     }
     case "reaction-message": {
-      const messageEl = el.closest("[data-message-id]");
-      openReactionPicker(el, messageEl?.closest("[data-thread-id]")?.dataset.threadId, messageEl?.dataset.messageId);
+      clickMessageBookmark(el, event);
       break;
     }
     case "reaction-card":
@@ -4268,6 +4519,12 @@ function onKeyDown(e) {
   if(document.querySelector(".egg-settings[open]"))return;
   if (e.target.closest?.('.project-model-picker')) return;
   if (e.defaultPrevented) return;
+  const bookmark = e.target.closest?.('[data-action="reaction-message"]');
+  if (bookmark && e.key === "ArrowDown") {
+    e.preventDefault();
+    clickMessageBookmark(bookmark, e);
+    return;
+  }
   const tag = (e.target.tagName || "").toLowerCase();
   const typing = tag === "input" || tag === "textarea" || e.target.isContentEditable;
   const mod = e.ctrlKey || e.metaKey;
@@ -4278,7 +4535,7 @@ function onKeyDown(e) {
     }
     if ($("#search-overlay").classList.contains("open")) { closeSearch(); return; }
     if ($("#modal-root").classList.contains("open")) { closeModal(); return; }
-    if (popoverAnchor?.dataset.action === "node-mode") { closePopover(true); return; }
+      if (["node-mode", "reaction-message"].includes(popoverAnchor?.dataset.action)) { closePopover(true); return; }
     closePopover();
     if (S.selectedCardIds.length || S.selectedMessageRefs?.length) {
       setCardSelection([]);

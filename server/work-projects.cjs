@@ -257,6 +257,9 @@ module.exports=function({sendJson,readBody,picker=require("./folder-picker.cjs")
       const body=req.method==="POST"?await readBody(req):{};
       let result;
       if(req.method==="GET"&&pathname==="/work-projects")result={projects:manager.list()};
+      else if(req.method==="POST"&&pathname==="/work-projects/chat"){
+        result=await require("./work-reader.cjs").query(manager,body);
+      }
       else if(req.method==="POST"&&pathname==="/work-projects/pick-folders"){
         if(body.initial&&(!normalized(body.initial)||!fs.statSync(body.initial,{throwIfNoEntry:false})?.isDirectory()))throw bad("初始目录不存在");
         if(body.ownerToken&&!/^[a-f0-9]{32}$/.test(body.ownerToken))throw bad("窗口标识无效");

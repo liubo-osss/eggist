@@ -22,8 +22,8 @@
  const esc=s=>String(s??"").replace(/[&<>"']/g,x=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[x]));
  const base=location.protocol==="file:"?"http://localhost:3001":"";
  const api=async(route,body)=>{const r=await fetch(base+"/work-board/"+route,{method:body?"POST":"GET",headers:body?{"Content-Type":"application/json"}:{},body:body?JSON.stringify(body):undefined,signal:AbortSignal.timeout(30000),cache:"no-store"});const d=await r.json();if(!r.ok)throw Object.assign(Error(d.message||"无法连接工作项目"),{httpStatus:r.status});return d;};
- const jobs=new Map(),summaries=new Map(),catalogs=new Map(),syncing=new Set(),intent=new Set();
- let picker=null,pickerPoint=null,pickerSources=[],busyPicker=false,lastUsage={},composer=null,paintPending=false;
+ const jobs=new Map(),summaries=new Map(),catalogs=new Map(),syncing=new Set(),intent=new Set(),composerSubmissions=new Map();
+ let picker=null,pickerPoint=null,pickerSources=[],pickerForComposer=false,pickerOwner=null,busyPicker=false,lastUsage={},paintPending=false;
  const current=()=>Store.project(),selected=()=>Store.state.selectedCardIds.length===1?Store.card(Store.state.selectedCardIds[0]):null;
  const live=(p,c)=>Store.state.projects.includes(p)&&p.board.cards.includes(c);
  const save=()=>{for(const p of Store.state.projects)for(const c of p.board.cards)model.rememberWork(p,c);Store.scheduleSave();};
@@ -31,13 +31,13 @@
  const ico=name=>'<svg aria-hidden="true"><use href="#'+name+'"/></svg>';
  function paint(){
   if(paintPending)return;paintPending=true;
-  requestAnimationFrame(()=>{paintPending=false;if(Store.state.view==="workspace"){if(typeof renderBoard==="function"&&Store.state.mode!=="chat")renderBoard();if(detailCard())renderDetail();afterPaint();if(typeof renderSidebar==="function")renderSidebar();}});
+  requestAnimationFrame(()=>{paintPending=false;if(Store.state.view==="workspace"){if(typeof renderBoard==="function"&&Store.state.mode!=="chat")renderBoard();if(detailCard())renderDetail();afterPaint();if(typeof renderSidebar==="function")renderSidebar();if(typeof updateBusinessPermission==="function")updateBusinessPermission();if(typeof updateSendAvailability==="function")updateSendAvailability();}});
  }
  function error(e){if(typeof toast==="function")toast(e.message||String(e),"i-x");}
  function select(c,focus=false){
-  setCardSelection([c.id]);selectionChanged();if(c.workVersion)intent.add(c.id);
+  setCardSelection([c.id]);selectionChanged();if((c.workVersion||c.type==="work-project")&&typeof businessSelection==="function"&&businessSelection().kind!=="work")activateComposer(c);if(c.workVersion)intent.add(c.id);
   paint();save();
-  if(focus)setTimeout(()=>composer?.querySelector("textarea")?.focus(),40);
+  if(focus)setTimeout(()=>document.querySelector("#dock-input")?.focus(),40);
  }
  async function refreshSummary(id,flash=false){
   try{
@@ -49,17 +49,17 @@
  async function context(c,p=current()){
   const key=p.id+":"+c.workProjectId;
   const d=await api("context?"+new URLSearchParams({eggistProjectId:p.id,name:p.name||"白板",kind:"work",workProjectId:c.workProjectId}));
-  catalogs.set(key,d);return d;
+  catalogs.set(key,{...d,at:Date.now()});return d;
  }
  async function openWorkPicker(opts={}){
   if(busyPicker)return;
-  pickerPoint=opts.point||{x:80,y:100};pickerSources=opts.sourceIds||[];
+  pickerPoint=opts.point||{x:80,y:100};pickerSources=opts.sourceIds||[];pickerForComposer=!!opts.forComposer;pickerOwner=current();
   if(picker?.open){picker.close();picker.remove();}
   picker=document.createElement("dialog");picker.className="wb-picker";picker.setAttribute("aria-label","选择工作项目");
   picker.innerHTML='<div class="wb-picker-head">选择工作项目<button type="button" class="wb-close" aria-label="关闭">'+ico('i-x')+'</button></div><input type="search" aria-label="查找项目" placeholder="查找项目…"><div class="wb-project-choices" role="list"></div><button type="button" class="wb-manage">'+ico("i-folder")+"新建项目 / 管理导入</button>";
   document.body.append(picker);picker.showModal();
   picker.querySelector(".wb-close").onclick=()=>picker.close();
-  picker.querySelector(".wb-manage").onclick=()=>{picker.close();Store.state.workPickerPending={point:pickerPoint,sourceIds:pickerSources,search:picker.querySelector("input").value};document.querySelector('[data-nav="work-projects"]').click();};
+  picker.querySelector(".wb-manage").onclick=()=>{picker.close();Store.state.workPickerPending={point:pickerPoint,sourceIds:pickerSources,forComposer:pickerForComposer,search:picker.querySelector("input").value};document.querySelector('[data-nav="work-projects"]').click();};
   const list=picker.querySelector(".wb-project-choices"),search=picker.querySelector("input");search.value=opts.search||"";
   list.textContent="正在读取已导入的项目…";let records=[];
   const render=()=>{
@@ -80,12 +80,21 @@
   }catch(e){list.textContent=e.message+"。可到 WORK 管理恢复连接。";}
  }
  async function selectWorkProject(record){
+  const owner=picker?.open?pickerOwner:current(),forComposer=!!(picker?.open&&pickerForComposer);
   if(typeof record==="string"){
    const r=await fetch(base+"/work-projects");record=(await r.json()).projects.find(p=>p.id===record);
    if(!record)throw Error("项目已不可用");
   }
   // Resolve the selected identity before any card or thread is created.
-  await api("context?"+new URLSearchParams({eggistProjectId:current().id,name:current().name||"白板",kind:"work",workProjectId:record.id}));
+  const data=await api("context?"+new URLSearchParams({eggistProjectId:owner.id,name:owner.name||"白板",kind:"work",workProjectId:record.id}));
+  if(current()!==owner)throw Error("白板项目已切换，请重新选择工作项目");
+  catalogs.set(owner.id+":"+record.id,{...data,at:Date.now()});
+  if(forComposer){
+   const prior=owner.workComposer||{};
+   owner.workComposer={...prior,cardId:prior.workProjectId===record.id?prior.cardId:null,workProjectId:record.id,name:record.name,cwd:record.cwd};
+   lastUsage[record.id]=Date.now();Store.state.workRecent=lastUsage;picker.close();
+   if(typeof switchBusinessKind==="function")switchBusinessKind("work");save();return null;
+  }
   Store.pushHistory();const c=model.projectCard(current(),record,pickerPoint);
   c.workSourceIds=[...pickerSources];lastUsage[record.id]=Date.now();Store.state.workRecent=lastUsage;
   picker?.close();if(Store.state.mode==="chat")setMode("board");select(c);refreshSummary(record.id);
@@ -103,14 +112,16 @@
   if((!c.work?.threadId&&!c.work?.runId)||syncing.has(c)||jobs.has(c))return;
   syncing.add(c);
   try{
-   const w=c.work,ctx=await context(c,p);w.projectId=ctx.project.id;
+   let w=c.work;const ctx=await context(c,p);w.projectId=ctx.project.id;
    if(!w.threadId&&w.runId){try{const receipt=await api("run?"+new URLSearchParams({projectId:w.projectId,runId:w.runId}));w.threadId=receipt.threadId;if(!w.threadId){w.status="reconciling";save();return;}}catch(e){if(e.httpStatus===404){delete w.runId;w.status="idle";w.error="上次请求未提交，草稿已保留";save();paint();return;}w.status="reconciling";throw e;}}
    if(w.restored){await api("attach",{projectId:w.projectId,threadId:w.threadId});w.restored=false;}
    const q=new URLSearchParams({projectId:w.projectId,threadId:w.threadId});
    const history=await api("thread?"+q);let cursor=history.nextCursor;const seen=new Set(),messages=[...(history.thread?.messages||[])];
    while(cursor){if(seen.has(cursor))throw Error("工作历史分页异常");seen.add(cursor);const next=await api("thread?"+q+"&cursor="+encodeURIComponent(cursor));messages.unshift(...(next.thread?.messages||[]));cursor=next.nextCursor;}
    const [timing,approvals]=await Promise.all([api("timing?"+q),api("approvals?"+q)]);
-   if(!live(p,c)||jobs.has(c))return;
+   if(!live(p,c)||jobs.has(c)||c.work.threadId!==w.threadId)return;
+   // Viewing a completed result may replace the state while these reads await.
+   w=c.work;
    const latest=messages.filter(m=>m.role==="assistant").at(-1),completed=latest&&!latest.phase&&!latest.error;
    w.result=latest?.parts?.filter(x=>x.kind==="message").map(x=>x.text||"").join("\n\n")||w.result;
    w.timing={...timing,receivedAt:Date.now()};
@@ -123,34 +134,39 @@
   }catch(e){if(live(p,c)){c.work.error=e.message;if(["starting","running","approval","stopping"].includes(c.work.status))c.work.status="reconciling";paint();save();}throw e;}
   finally{syncing.delete(c);}
  }
- async function send(c){
-  if(!c?.workVersion||jobs.has(c)||c.work.runId)return;
-  const p=current(),w=c.work,prompt=w.draft.trim();if(!prompt&&!w.attachments?.length)return;
+ async function send(c,onAccepted){
+  if(!c?.workVersion||(jobs.has(c)&&!jobs.get(c).signal.aborted)||c.work.runId)return;
+  const p=current(),w={...c.work,attachments:(c.work.attachments||[]).slice()},prompt=w.draft.trim();if(!prompt&&!w.attachments?.length)return;
   const controller=new AbortController();jobs.set(c,controller);
   try{
-   const d=await context(c);if(!live(p,c))return;
+   const d=await context(c);if(!live(p,c)||controller.signal.aborted)return;
    if(w.restored){await api("attach",{projectId:d.project.id,threadId:w.threadId});w.restored=false;}
-   const modelId=w.model||d.models.defaultModel;if(!d.models.data.some(m=>m.id===modelId))throw Error("请选择可用模型");
+   if(controller.signal.aborted)return;
+   const modelId=w.model||d.models.defaultModel,chosen=d.models.data.find(m=>m.id===modelId);if(!chosen)throw Error("请选择可用模型");
+   if(w.effort&&!ProjectModelPicker.isSelectionAvailable({kind:"work",provider:"chatgpt",modelId,effort:w.effort},d.models,[]))throw Error("所选推理强度当前不可用，请重新选择");
+   if(w.attachments?.some(a=>a.type==="image"||a.dataUrl||a.resourceId)&&chosen.inputModalities&&!chosen.inputModalities.includes("image"))throw Error("当前模型不支持图片，请切换模型，附件已保留");
+   const files=w.attachments||[];
+   const images=await Promise.all(files.filter(a=>a.dataUrl||a.resourceId).map(a=>ContentUI.modelUrl(a)));
+   if(controller.signal.aborted||!live(p,c))return;
    const runId=uid();c.work={...w,projectId:d.project.id,runId,currentPrompt:prompt,status:"starting",items:{},approvals:[],result:"",error:"",draft:w.draft};
    delete c.work.viewedTurnId;delete c.work.turnId;if(!w.threadId&&!c.titleManual)c.title=prompt.slice(0,60)||c.title;save();paint();
-   const files=w.attachments||[];
    const seed=!w.threadId&&c.boardContext?"白板参考材料：\n"+c.boardContext+"\n\n":"";
    const input=seed+prompt+files.filter(a=>a.text).map(a=>"\n\n附件「"+a.name+"」\n"+a.text).join("");
-   const r=await fetch(base+"/work-board/turn",{method:"POST",headers:{"Content-Type":"application/json"},signal:controller.signal,body:JSON.stringify({projectId:d.project.id,threadId:w.threadId||undefined,runId,prompt:input||"请查看图片",model:modelId,sandbox:w.sandbox||d.health?.defaults?.sandbox||"read-only",images:await Promise.all(files.filter(a=>a.dataUrl||a.resourceId).map(a=>ContentUI.modelUrl(a)))})});
+   const r=await fetch(base+"/work-board/turn",{method:"POST",headers:{"Content-Type":"application/json"},signal:controller.signal,body:JSON.stringify({projectId:d.project.id,threadId:w.threadId||undefined,runId,prompt:input||"请查看图片",model:modelId,...(w.effort?{effort:w.effort}:{}),sandbox:w.sandbox||d.health?.defaults?.sandbox||"read-only",images})});
    if(!r.ok){const message=await r.json().catch(()=>({}));delete c.work.runId;throw Error(message.message||"工作尚未启动");}
    let terminal=false,accepted=false;
    await ProjectAI.readEvents(r,e=>{
     if(!live(p,c))return;
     if(e.type==="run.context"){accepted=true;
-     if(!(c.work.history||[]).some(m=>m.id===runId))c.work.history=[...(c.work.history||[]),{id:runId,role:"user",text:prompt,turnId:null}];if(c.work.draft===prompt){c.work.draft="";if(composer?.dataset.card===c.id)composer.querySelector("textarea").value="";}c.work.attachments=(c.work.attachments||[]).filter(a=>!files.includes(a));}
+     if(!(c.work.history||[]).some(m=>m.id===runId))c.work.history=[...(c.work.history||[]),{id:runId,role:"user",text:prompt,attachments:files,turnId:null}];if(c.work.draft===prompt)c.work.draft="";c.work.attachments=(c.work.attachments||[]).filter(a=>!files.includes(a));onAccepted?.();}
     c.work=WorkBoardState.reduceWork(c.work,e);
     if(["turn.completed","turn.failed","turn.interrupted"].includes(e.type)){terminal=true;delete c.work.runId;}
     save();paint();
    });
    if(!terminal){c.work.status="reconciling";c.work.error="连接已结束，正在核对工作状态";}
    if(!accepted)c.work.draft=prompt;
-  }catch(e){if(live(p,c)){c.work.error=e.message;c.work.status=c.work.runId?"reconciling":"failed";save();paint();}error(e);}
-  finally{jobs.delete(c);if(live(p,c)&&c.work.threadId)sync(c,p).catch(()=>{});refreshSummary(c.workProjectId,true);}
+  }catch(e){if(!controller.signal.aborted){if(live(p,c)){c.work.error=e.message;c.work.status=c.work.runId?"reconciling":"failed";save();paint();}error(e);}}
+  finally{if(jobs.get(c)===controller){jobs.delete(c);if(live(p,c)&&c.work.threadId)sync(c,p).catch(()=>{});}refreshSummary(c.workProjectId,true);}
  }
  function sidebarHTML(p){
   return model.workEntries(p).map(c=>'<button type="button" class="project-thread wb-history-row'+(Store.state.activeChatCardId===c.id?' active':'')+'" data-wb="history" data-id="'+esc(c.id)+'" data-wb-project="'+esc(p.id)+'" title="'+esc(c.title)+'">'+ico("i-bolt")+'<span>'+esc(c.title)+'</span><small>WORK</small>'+(c.work.completedTurnId!==c.work.seenTurnId?'<i class="wb-history-unread" aria-label="完成未读"></i>':'')+'</button>').join("");
@@ -160,7 +176,10 @@
   const c=Store.card(Store.state.activeChatCardId);
   return c?.type==="work"?c:null;
  }
- function composerTarget(){return detailCard()?.workVersion?detailCard():selected();}
+ function composerTarget(p=current()){
+  const target=p?.workComposer,c=p?.board.cards.find(c=>c.id===target?.cardId);
+  return c?.workVersion&&c.workProjectId===target.workProjectId?c:null;
+ }
  function openDetails(id,projectId=current()?.id){
   if(projectId!==Store.state.activeProjectId)openProject(projectId,{keepMode:true});
   const p=current();let c=Store.card(id);
@@ -224,9 +243,9 @@
  }
  function afterPaint(){
   selectionChanged();restoreUI();
-  const c=composerTarget(),on=Store.state.view==="workspace"&&!!c?.workVersion&&(Store.state.mode!=="chat"||!!detailCard());
+  const c=detailCard()?.workVersion?detailCard():selected(),on=Store.state.view==="workspace"&&!!c?.workVersion;
   document.body.classList.toggle("wb-detail-active",!!detailCard());
-  document.body.classList.toggle("wb-active",!!on);if(composer)composer.hidden=!on;
+  document.body.classList.toggle("wb-active",!!on);
   const p=current();if(!p)return;
   for(const c of p.board.cards)if(c.workVersion){const n=document.querySelector('[data-card-id="'+c.id+'"]');if(n)n.style.background=c.work.status==="completed"&&c.work.completedTurnId===c.work.seenTurnId&&!Store.state.selectedCardIds.includes(c.id)?"#ffffff80":"";}
   for(const parent of p.board.cards.filter(c=>c.type==="work-project")){
@@ -237,8 +256,7 @@
     if(n&&!child.workManual){child.y=y;n.style.top=y+"px";y+=n.offsetHeight+21;}
    }
   }
-  if(on){showComposer(c);maybeSeen(c);}
-  if(composer){const host=detailCard()?$("#chat-pane"):document.body;if(composer.parentElement!==host)host.append(composer);}
+  if(on)maybeSeen(c);
  }
  function maybeSeen(c){
   const w=c.work;if(!intent.has(c.id)||document.hidden||w.status!=="completed"||(w.completedTurnId===w.seenTurnId||w.viewedTurnId===w.completedTurnId))return;
@@ -247,35 +265,74 @@
   if(!r||!area||r.bottom<area.top||r.top>area.bottom||r.left>area.right||r.right<area.left)return;
   requestAnimationFrame(()=>{if(!intent.has(c.id)||(selected()!==c&&detailCard()!==c)||document.hidden)return;c.work=WorkBoardState.reduceWork(c.work,{type:"viewed",turnId:w.completedTurnId});save();});
  }
- function showComposer(c){
-  if(!composer){
-   composer=document.createElement("section");composer.id="wb-composer";composer.setAttribute("aria-label","WORK 输入");
-   composer.innerHTML='<div class="wb-composer-title">WORK <span class="wb-path"></span></div><textarea aria-label="工作内容" placeholder="描述这项工作…"></textarea><div class="wb-composer-controls"><select aria-label="工作模型"></select><select aria-label="执行权限"><option value="read-only">只读</option><option value="workspace-write">项目内修改</option></select><label class="wb-attach">附件<input type="file" multiple hidden></label><small class="wb-attached"></small><button type="button" class="wb-send">开始工作</button></div>';
-   document.body.append(composer);
-   composer.querySelector("textarea").oninput=e=>{const target=composerTarget();if(!target?.workVersion)return;target.work.draft=e.target.value;save();const text=document.querySelector('[data-card-id="'+target.id+'"] .wb-preview');if(text&&target.work.status==="idle")text.textContent=e.target.value;};
-   composer.querySelector("textarea").onkeydown=e=>{if(e.key==="Enter"&&!e.shiftKey&&!e.isComposing){e.preventDefault();send(composerTarget());}};
-   composer.querySelector(".wb-send").onclick=()=>send(composerTarget());
-   composer.querySelector('[aria-label="工作模型"]').onchange=e=>{composerTarget().work.model=e.target.value;save();};
-   composer.querySelector('[aria-label="执行权限"]').onchange=e=>{composerTarget().work.sandbox=e.target.value;save();};
-   composer.querySelector("input[type=file]").onchange=async e=>{
-    const card=composerTarget();if(!card?.workVersion)return;
-    for(const f of e.target.files){
-     if(f.size>8*1024*1024){error(Error("附件超过 8 MB"));continue;}
-     if(/image\/(png|jpeg|webp|gif)/.test(f.type)){const dataUrl=await new Promise((ok,no)=>{const r=new FileReader();r.onload=()=>ok(r.result);r.onerror=no;r.readAsDataURL(f);});(card.work.attachments||=[]).push({name:f.name,dataUrl});}
-     else (card.work.attachments||=[]).push({name:f.name,text:await f.text()});
-    }e.target.value="";save();showComposer(card);
-   };
+ function composerConfig(p=current()){return p?(p.workComposer||={}):{};}
+ function composerCatalog(p=current()){
+  const cfg=composerConfig(p);return cfg.workProjectId?catalogs.get(p.id+":"+cfg.workProjectId):null;
+ }
+ function configureComposer(options,p=current()){
+  const cfg=composerConfig(p),c=composerTarget(p);
+  if(Object.hasOwn(options,"modelId")){cfg.modelId=options.modelId;if(c)c.work.model=options.modelId;}
+  if(Object.hasOwn(options,"effort")){cfg.effort=options.effort;if(c)c.work.effort=options.effort;}
+  if(Object.hasOwn(options,"sandbox")){cfg.sandbox=options.sandbox;if(c)c.work.sandbox=options.sandbox;}
+  save();return cfg;
+ }
+ function activateComposer(c){
+  const p=current();if(!p||(!c?.workVersion&&c?.type!=="work-project"))return;
+  const prior=composerConfig(p),same=prior.workProjectId===c.workProjectId,parent=p.board.cards.find(x=>x.id===c.parentWorkId);
+  p.workComposer={...(same?prior:{}),cardId:c.workVersion?c.id:null,workProjectId:c.workProjectId,name:parent?.title||(c.type==="work-project"?c.title:prior.name),cwd:same?prior.cwd:null,
+   modelId:c.work?.model||(same?prior.modelId:""),effort:c.work?.effort||(same?prior.effort:null),sandbox:c.work?.sandbox||(same?prior.sandbox:null)};
+  // Import a legacy unsent Work draft once, without replacing an active shared draft.
+  if(c.workVersion&&!c.work.composerMigrated&&!Store.state.draft&&!Store.state.attachments.length){
+   Store.state.draft=c.work.draft||"";Store.state.attachments=(c.work.attachments||[]).map(a=>({...a,size:a.size||0,...(a.dataUrl?{type:"image"}:{})}));c.work.composerMigrated=true;Store.saveDraft(false);
   }
-  composer.hidden=false;
-  const w=c.work,key=current().id+":"+c.workProjectId,d=catalogs.get(key);
-  if(composer.dataset.card!==c.id){composer.querySelector("textarea").value=w.draft||"";composer.dataset.card=c.id;}
-  const selectModel=composer.querySelector('[aria-label="工作模型"]');
-  if(d){selectModel.innerHTML=d.models.data.map(m=>'<option value="'+esc(m.id)+'">'+esc(m.name)+'</option>').join('');selectModel.value=w.model||d.models.defaultModel;composer.querySelector(".wb-path").textContent=d.project.cwd;}
-  else if(!syncing.has(c)){catalogs.set(key,{models:{data:[],defaultModel:""},project:{cwd:"正在连接…"}});context(c).then(()=>{if(composerTarget()===c)showComposer(c);}).catch(e=>{c.work.error=e.message;error(e);});}
-  const permission=composer.querySelector('[aria-label="执行权限"]');permission.value=w.sandbox||d?.health?.defaults?.sandbox||"read-only";
-  if(d?.health?.allowedSandboxModes)for(const opt of permission.options)opt.disabled=!d.health.allowedSandboxModes.includes(opt.value);
-  composer.querySelector(".wb-send").disabled=jobs.has(c)||!!w.runId;
-  composer.querySelector(".wb-attached").textContent=(w.attachments||[]).map(a=>a.name).join("、");
+  if(c.workVersion)c.work.composerMigrated=true;
+  if(typeof switchBusinessKind==="function")switchBusinessKind("work");save();
+ }
+ function refreshComposerContext(p=current(),force=false){
+  const cfg=composerConfig(p),id=cfg.workProjectId;if(!id)return Promise.resolve(null);
+  const key=p.id+":"+id,old=catalogs.get(key);if(old?.pending)return old.pending;
+  if(!force&&old?.at&&Date.now()-old.at<30000)return old.error?Promise.reject(Error(old.error)):Promise.resolve(old);
+  const entry={...old,at:Date.now()};catalogs.set(key,entry);
+  entry.pending=context({workProjectId:id},p).then(data=>{const liveCfg=composerConfig(p);if(liveCfg.workProjectId===id){liveCfg.name=data.project.name||liveCfg.name;liveCfg.cwd=data.project.cwd;}return data;}).catch(e=>{entry.error=e.message;entry.models={data:[]};catalogs.set(key,entry);throw e;}).finally(()=>delete entry.pending);
+  return entry.pending;
+ }
+ function composerSubmissionKey(p=current()){const cfg=composerConfig(p);return p?.id+":"+cfg.workProjectId+":"+(cfg.cardId||"new");}
+ function isComposerBusy(){const c=composerTarget();return composerSubmissions.has(composerSubmissionKey())||!!c&&((jobs.has(c)&&!jobs.get(c).signal.aborted)||!!c.work.runId);}
+ async function stopComposer(){
+  const key=composerSubmissionKey(),pending=composerSubmissions.get(key);if(pending){pending.cancelled=true;composerSubmissions.delete(key);}
+  const c=composerTarget();if(!c?.work.runId){jobs.get(c)?.abort();if(typeof updateSendAvailability==="function")updateSendAvailability();return;}
+  await api("cancel",{projectId:c.work.projectId,threadId:c.work.threadId,runId:c.work.runId});c.work.status="stopping";paint();
+ }
+ async function sendFromComposer(text,attachments,selection,useDraft=true){
+  const p=current();if(isComposerBusy()){error(Error("当前工作仍在执行，请等待或停止后继续"));return;}
+  const key=composerSubmissionKey(p),submission={cancelled:false};composerSubmissions.set(key,submission);
+  try{return await submitFromComposer(text,attachments,selection,useDraft,key,submission);}
+  finally{if(composerSubmissions.get(key)===submission)composerSubmissions.delete(key);if(typeof updateSendAvailability==="function")updateSendAvailability();}
+ }
+ async function submitFromComposer(text,attachments,selection,useDraft,key,submission){
+  const p=current();let cfg=composerConfig(p);if(!cfg.workProjectId){openWorkPicker({forComposer:true});return;}
+  const projectId=cfg.workProjectId,cardId=cfg.cardId||null;
+  const revision=Store.state.composerDraftRevision||0,originalText=Store.state.draft,originalFiles=JSON.stringify(Store.state.attachments);
+  let data;try{data=await refreshComposerContext(p);}catch(e){error(e);return;}
+  if(submission.cancelled)return;
+  if(current()!==p||composerConfig(p).workProjectId!==projectId||(composerConfig(p).cardId||null)!==cardId){error(Error("发送目标已切换，草稿已保留，请在当前话题重新发送"));return;}
+  cfg=composerConfig(p);
+  const chosen={...selection,kind:"work",provider:"chatgpt"};
+  if(!ProjectModelPicker.isSelectionAvailable(chosen,data.models,[])){error(Error("请选择可用的工作模型与推理强度"));return;}
+  let c=composerTarget(p);
+  if(!c){
+   Store.pushHistory();const parent=model.projectCard(p,{id:cfg.workProjectId,name:cfg.name||data.project.name});c=model.newWork(p,parent);cfg.cardId=c.id;setCardSelection([c.id]);
+   // Mark the explicit new target before selection notifications run.
+   previousComposerSelection=p.id+":"+Store.state.selectedCardIds.join(",");
+  }
+  configureComposer({modelId:chosen.modelId,effort:chosen.effort,sandbox:cfg.sandbox||data.health?.defaults?.sandbox||"read-only"},p);
+  c.work.draft=text;c.work.attachments=attachments.slice();save();
+  // From this point the per-card run lock owns the request, so other Work targets remain usable.
+  if(composerSubmissions.get(key)===submission)composerSubmissions.delete(key);
+  await send(c,()=>{
+   if(!useDraft||current()!==p||(Store.state.composerDraftRevision||0)!==revision||Store.state.draft!==originalText||JSON.stringify(Store.state.attachments)!==originalFiles)return;
+   Store.state.draft="";Store.state.attachments=[];Store.saveDraft(false);if(typeof renderDock==="function")renderDock();
+  });
  }
  document.addEventListener("click",e=>{
   const b=e.target.closest("[data-wb]");if(!b)return;e.preventDefault();e.stopPropagation();
@@ -313,10 +370,10 @@
    }
   }
  }
- let pointerStart=null,previousSelection="";
+ let pointerStart=null,previousSelection="",previousComposerSelection="";
  document.addEventListener("pointerdown",e=>{const card=e.target.closest(".wb-work,.wb-project");if(card&&!e.shiftKey&&!e.target.closest("button,input,textarea,select,.wb-content"))pointerStart={x:e.clientX,y:e.clientY,id:card.dataset.cardId};else pointerStart=null;},true);
- document.addEventListener("pointerup",e=>{if(pointerStart&&Math.hypot(e.clientX-pointerStart.x,e.clientY-pointerStart.y)<4){const c=Store.card(pointerStart.id);if(c?.workVersion)intent.add(c.id);paint();}pointerStart=null;},true);
- function selectionChanged(){const key=Store.state.activeProjectId+":"+Store.state.selectedCardIds.join(",")+":"+Store.state.mode;for(const p of Store.state.projects)for(const c of p.board.cards)if(c.workVersion&&!Store.state.selectedCardIds.includes(c.id)&&intent.has(c.id)){c.work=WorkBoardState.reduceWork(c.work,{type:"deselected"});intent.delete(c.id);save();}if(previousSelection!==key){previousSelection=key;paint();}}
+ document.addEventListener("pointerup",e=>{if(pointerStart&&Math.hypot(e.clientX-pointerStart.x,e.clientY-pointerStart.y)<4){const c=Store.card(pointerStart.id);if(c?.workVersion)intent.add(c.id);if((c?.workVersion||c?.type==="work-project")&&typeof businessSelection==="function"&&businessSelection().kind!=="work")activateComposer(c);paint();}pointerStart=null;},true);
+ function selectionChanged(){const composerKey=Store.state.activeProjectId+":"+Store.state.selectedCardIds.join(",");if(composerKey!==previousComposerSelection){previousComposerSelection=composerKey;const target=selected();if(target?.workVersion||target?.type==="work-project")activateComposer(target);}const key=Store.state.activeProjectId+":"+Store.state.selectedCardIds.join(",")+":"+Store.state.mode;for(const p of Store.state.projects)for(const c of p.board.cards)if(c.workVersion&&!Store.state.selectedCardIds.includes(c.id)&&intent.has(c.id)){c.work=WorkBoardState.reduceWork(c.work,{type:"deselected"});intent.delete(c.id);save();}if(previousSelection!==key){previousSelection=key;paint();}}
  document.addEventListener("visibilitychange",()=>{if(!document.hidden&&selected()?.workVersion)maybeSeen(selected());});
  setInterval(()=>{
   for(const p of Store.state.projects)for(const c of p.board.cards)if(c.workVersion&&(c.work.threadId||c.work.runId)&&(!jobs.has(c)||["running","approval","stopping"].includes(c.work.status))){
@@ -328,5 +385,5 @@
    for(const c of current()?.board.cards||[])if(c.workVersion){const el=document.querySelector('[data-card-id="'+c.id+'"] time');if(el)el.textContent=time(c.work.timing?c.work.timing.elapsedMs:0);}
   }
  },3000);
- root.WorkBoard={model,html,sidebarHTML,openDetails,renderDetail,detailCard,beforePaint,afterPaint,selectionChanged,openWorkPicker,selectWorkProject,openWork,select,sync,send,refreshSummary,restore(){lastUsage=Store.state.workRecent||{};for(const p of Store.state.projects)for(const c of p.board.cards)if(c.workVersion&&(c.work.threadId||c.work.runId))sync(c,p).catch(()=>{});},resumePicker(){if(Store.state.workPickerPending&&Store.state.view==="workspace"){const opts=Store.state.workPickerPending;delete Store.state.workPickerPending;openWorkPicker(opts);}}};
+ root.WorkBoard={model,composerTarget,composerConfig,composerCatalog,configureComposer,refreshComposerContext,isComposerBusy,stopComposer,sendFromComposer,html,sidebarHTML,openDetails,renderDetail,detailCard,beforePaint,afterPaint,selectionChanged,openWorkPicker,selectWorkProject,openWork,select,sync,send,refreshSummary,restore(){lastUsage=Store.state.workRecent||{};for(const p of Store.state.projects)for(const c of p.board.cards)if(c.workVersion&&(c.work.threadId||c.work.runId))sync(c,p).catch(()=>{});},resumePicker(){if(Store.state.workPickerPending&&Store.state.view==="workspace"){const opts=Store.state.workPickerPending;delete Store.state.workPickerPending;openWorkPicker(opts);}}};
 })(globalThis);

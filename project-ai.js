@@ -82,11 +82,22 @@
         const previous=old.find(m=>!used.has(m)&&m.backendId===message.id) || old.find(m=>!used.has(m)&&m.role===role&&m.turnId&&m.turnId===message.turnId) ||
           old.find(m=>!used.has(m)&&m.role===role&&m.text===text);
         if(previous)used.add(previous);
-        const merged={...previous,...message,id:previous?.id || message.id,backendId:message.id,role,text:role === "user" && previous ? previous.text : text,projectAI:true,pending:false,model:previous?.model || message.model || ""};
+        const visible=role==="user"&&globalThis.WorkReader?globalThis.WorkReader.clean(text):text;
+        const merged={...previous,...message,id:previous?.id || message.id,backendId:message.id,role,text:role === "user" && previous ? previous.text : visible,projectAI:true,pending:false,model:previous?.model || message.model || ""};
+        if(visible!==text&&Array.isArray(merged.content)){
+          merged.content=merged.content.map(part=>part.kind==="message"&&typeof part.text==="string"?
+            {...part,text:globalThis.WorkReader.clean(part.text)}:part);
+        }
         if(previous?.summaryManual){merged.summary=previous.summary;merged.summaryManual=true;}
         if(previous?.attachments?.length&&!message.attachments?.some(a=>a.resourceId||a.dataUrl))merged.attachments=previous.attachments;
         return merged;
       });
+      // Canonical history can replace a local user ID, including after a rejected turn.
+      const usersByTurn=new Map(card.messages.filter(m=>m.role==="user"&&m.turnId).map(m=>[m.turnId,m]));
+      for(const message of card.messages){
+        const question=message.role==="ai"&&usersByTurn.get(message.turnId);
+        if(question)message.replyTo=question.id;
+      }
       card.meta ||= {};card.meta.rounds=card.messages.filter(m=>m.role==="user").length;
       card.desc=card.messages.findLast(m=>m.role==="ai")?.text?.slice(0,90) || card.desc;
     }
@@ -158,12 +169,17 @@
         const imageInputs=await Promise.all(imageFiles.map(a=>typeof ContentUI!=='undefined'?ContentUI.modelUrl(a):a.dataUrl));
         const savedAttachments=typeof ContentUI!=='undefined'?await ContentUI.persist(attachments,p.id+':'+card.id):attachments;
         const runId=uid(),user={id:uid(),role:"user",text:prompt,attachments:structuredClone(savedAttachments),projectAI:true};
-        ai={id:uid(),role:"ai",text:"",parts:[],replyTo:user.id,pending:true,projectAI:true,model:model.id};
+        ai={id:uid(),role:"ai",text:"",parts:[],replyTo:user.id,pending:true,projectAI:true,titleAutoEligible:true,model:model.id};
         const input=[prompt,...attachments.filter(a=>a.type!=="image").map(a=>"附件「"+a.name+"」\n"+a.text)].filter(Boolean).join("\n\n");
         const seed=!binding.threadId&&card.boardContext?"白板参考材料：\n"+card.boardContext+"\n\n用户本轮请求：\n":"";
+        const lookup=kind==="chat" && await globalThis.WorkReader?.context(prompt,card.messages||[],job.controller.signal);
+        if(job.controller.signal.aborted||!live(p,card))return;
+        if(lookup)ai.workLookup=lookup.info;
+        const modelInput=(seed+input||"请查看图片")+(lookup?.evidence||"");
+        if(lookup && modelInput.length>60000)throw Error("问题和 Work 引用过长，请缩短问题或只引用一条工作。");
         binding.runId=runId;card.model=model.id;card.aiEffort=effort;card.aiStatus="starting";card.messages ||= [];card.messages.push(user,ai);
         card.aiItem=null;changed(p,card);
-        const response=await openStream("turn",{projectId:binding.projectId,runId,threadId:binding.threadId || undefined,prompt:seed+input || "请查看图片",images:imageInputs,
+        const response=await openStream("turn",{projectId:binding.projectId,runId,threadId:binding.threadId || undefined,prompt:modelInput,images:imageInputs,
           model:model.id,...(effort&&{effort}),sandbox:kind==="chat"?"read-only":selection.sandbox || data.health?.defaults?.sandbox || "read-only"},job.controller.signal);
         await readEvents(response,event=>{
           if(!live(p,card))return;

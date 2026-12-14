@@ -46,17 +46,6 @@
 .wb-choice{display:flex;width:100%;gap:12px;align-items:center;border:0;background:transparent;padding:12px;text-align:left;border-radius:10px;cursor:pointer}
 .wb-choice:hover,.wb-choice:focus-visible{background:#efebfa}.wb-choice strong{font-size:16px;font-weight:500}.wb-choice small{display:block;color:#999;font-size:11px;overflow-wrap:anywhere}
 .wb-manage{display:flex;gap:10px;align-items:center;margin-top:14px;border:0;border-top:1px solid #eee;background:none;padding:15px 9px 5px;width:100%;text-align:left;cursor:pointer}
-body.wb-active #dock,body.wb-active #dock-wrap{visibility:hidden;pointer-events:none}
-#wb-composer{position:fixed;bottom:22px;left:calc(50% + 100px);transform:translateX(-50%);width:min(610px,calc(100vw - 310px));z-index:45;background:#fff;border:1px solid #dedee6;box-shadow:0 8px 30px #22222210;border-radius:14px;padding:12px}
-#wb-composer[hidden]{display:none}
-.wb-composer-title{font-size:11px;color:#7b6eb5;display:flex;gap:12px}.wb-path{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#aaa}
-#wb-composer textarea{border:0;resize:none;outline:none;width:100%;min-height:58px;max-height:130px;padding:8px 0;background:transparent;font-family:inherit;font-size:14px;line-height:1.5;color:#24242b}
-.wb-composer-controls{display:flex;gap:8px;align-items:center}
-.wb-composer-controls select{max-width:145px;border:0;background:#f7f7f9;font-size:11px;padding:5px;border-radius:5px}
-.wb-send{margin-left:auto;background:#4848f3;color:#fff;border:0;border-radius:7px;padding:7px 12px;cursor:pointer;font-size:12px;white-space:nowrap}.wb-send:disabled{opacity:.45;cursor:default}
-.wb-attach{cursor:pointer;font-size:11px;color:#777}.wb-attached{font-size:10px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:100px}
-.wb-work button:focus-visible,#wb-composer button:focus-visible{outline:2px solid #4848f3;outline-offset:2px}
-@media(max-width:760px){#wb-composer{left:50%;bottom:15px;width:calc(100vw - 28px)}.wb-composer-controls{flex-wrap:wrap}.wb-composer-controls select{max-width:120px}}
 
 
 .wb-history-row small{font-size:9px;color:#aaa;margin-left:auto}
@@ -78,6 +67,6 @@ body.wb-active #dock,body.wb-active #dock-wrap{visibility:hidden;pointer-events:
 .wb-detail-message summary{cursor:pointer;overflow-wrap:anywhere}
 .wb-detail-empty{color:#aaa;font-size:14px}.wb-detail-controls{margin-top:20px}
 body.wb-detail-active #chat-scroll{padding-bottom:230px}
-body.wb-detail-active #dock,body.wb-detail-active #dock-wrap{visibility:hidden;pointer-events:none}
-body.wb-detail-active #chat-pane #wb-composer{position:absolute;left:50%;bottom:20px;width:calc(100% - 32px);max-width:660px;transform:translateX(-50%);z-index:12}
 @media(max-width:760px){.wb-detail{padding:20px 0}.wb-detail-head h1{font-size:18px}.wb-detail-ball{width:65px;min-width:65px}.wb-detail-ball agent-ball{width:65px}}
+
+.wb-work button:focus-visible{outline:2px solid #4848f3;outline-offset:2px}

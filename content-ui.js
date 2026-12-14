@@ -52,13 +52,53 @@
  function scale(actual){const img=viewer?.querySelector('.content-image-stage img');if(!img)return;img.style.width=actual?img.naturalWidth*zoom+'px':'';img.style.maxWidth=actual?'none':'100%';img.style.maxHeight=actual?'none':'100%';}
  function paint(){zoom=1;const im=images[at],img=viewer.querySelector('img');viewer.querySelector('header span').textContent=(at+1)+' / '+images.length+' · '+im.name;const link=viewer.querySelector('[data-view=save]');link.href=im.src;link.download=im.name||'image.png';img.onload=()=>{scale(false);status(img.naturalWidth+' × '+img.naturalHeight+' 像素');};img.onerror=()=>status('原图暂不可用，可重新加载或重新添加文件');img.src=im.src;img.alt=im.name;scale(false);}
  async function copyImage(){const img=viewer.querySelector('img');const canvas=document.createElement('canvas');canvas.width=img.naturalWidth;canvas.height=img.naturalHeight;canvas.getContext('2d').drawImage(img,0,0);const blob=await new Promise(r=>canvas.toBlob(r,'image/png'));await navigator.clipboard.write([new ClipboardItem({'image/png':blob})]);status('图片已复制');}
+ let titleEditor=null;
+ function isEditing(cardId,messageId){return titleEditor?.cardId===cardId&&(titleEditor.messageId||"")===(messageId||"")}
  function edit(card,message,project){
-  const target=message||card,d=document.createElement('dialog');d.className='content-title-dialog';d.innerHTML='<form><h2>重命名标题</h2><p>手动保存后，自动总结和同步不会覆盖此标题。</p><input aria-label="卡片标题" maxlength="200"><p role="status"></p><footer><button type="button">取消</button><button type="submit">保存</button></footer></form>';
-  document.body.append(d);const input=d.querySelector('input');input.value=message?message.summary||'':card.title||'';d.querySelector('[type=button]').onclick=()=>d.close();d.onclose=()=>d.remove();d.querySelector('form').onsubmit=e=>{e.preventDefault();try{setTitle(target,input.value,!!message);if(!message&&card.workVersion&&project.workHistory?.[card.id]){project.workHistory[card.id].title=card.title;project.workHistory[card.id].titleManual=true;}if(!message&&card.type==='chat')root.syncChatEntry?.(card,project);store().save();root.renderAll?.();d.close();}catch(error){d.querySelector('[role=status]').textContent=error.message;}};d.showModal();input.focus();input.select();
+  if(titleEditor){titleEditor.input.focus();return;}
+  const id=card.id,mid=message?.id,pid=project.id;
+  const find=()=>{const p=store().state.projects.find(p=>p.id===pid),c=p?.board.cards.find(c=>c.id===id);return {p,c,m:mid?c?.messages?.find(m=>m.id===mid):null}};
+  const heading=()=>mid?document.querySelector('[data-thread-id="'+CSS.escape(id)+'"] [data-message-id="'+CSS.escape(mid)+'"] .board-message-title'):document.querySelector('[data-card-id="'+CSS.escape(id)+'"] .thread-card-title,[data-card-id="'+CSS.escape(id)+'"] h3');
+  if(!heading()){root.toast?.("请在白板上编辑此标题");return;}
+  const original=mid?message.summary||root.TitleRules?.source(card,message).title||"":card.title||"";
+  const input=document.createElement("input");input.className="content-title-input";input.setAttribute("aria-label","编辑标题");input.maxLength=200;input.value=original;
+  document.body.append(input);titleEditor={cardId:id,messageId:mid,input};let composing=false,frame,ending=false;
+  function finish(save){
+   if(ending)return;ending=true;
+   const text=input.value.trim(),now=find();
+   if(save&&text&&text!==original&&now.c&&(!mid||now.m)){
+    const ok=store().commitBoard(p=>{
+     const c=p.board.cards.find(c=>c.id===id),m=mid?c.messages.find(m=>m.id===mid):null;setTitle(m||c,text,!!mid);
+     if(!mid&&c.workVersion&&p.workHistory?.[id]){p.workHistory[id].title=c.title;p.workHistory[id].titleManual=true;}
+    },pid);
+    if(!ok){ending=false;input.focus();root.toast?.("标题保存失败，草稿已保留");return;}
+    const saved=find();if(!mid&&saved.c.type==="chat")root.syncChatEntry?.(saved.c,saved.p);
+   }
+   cancelAnimationFrame(frame);titleEditor=null;input.remove();root.renderAll?.();
+  }
+  function position(){
+   if(!titleEditor)return;const h=heading();
+   if(!h||!h.getClientRects().length||store().state.activeProjectId!==pid){finish(false);return;}
+   const r=h.getBoundingClientRect(),style=getComputedStyle(h),scale=r.width/(h.offsetWidth||r.width);
+   input.style.cssText="left:"+r.left+"px;top:"+r.top+"px;width:"+Math.max(110,r.width)+"px;height:"+Math.max(25,r.height)+"px;font-size:"+(parseFloat(style.fontSize)*scale)+"px;font-weight:"+style.fontWeight+";line-height:"+Math.max(25,r.height)+"px";
+   frame=requestAnimationFrame(position);
+  }
+  input.addEventListener("compositionstart",()=>composing=true);input.addEventListener("compositionend",()=>composing=false);
+  input.onkeydown=e=>{e.stopPropagation();if(composing||e.isComposing||e.keyCode===229)return;if(e.key==="Enter"||e.key==="Escape"){e.preventDefault();finish(e.key==="Enter")}};
+  input.onpointerdown=e=>e.stopPropagation();input.onblur=()=>{if(!composing)finish(true)};
+  position();input.focus({preventScroll:true});input.select();
  }
  function targetOf(el){const node=el.closest('[data-card-id],[data-thread-id],[data-object-id]'),id=node?.dataset.cardId||node?.dataset.threadId||node?.dataset.objectId||el.dataset.id,project=store()?.project?.();let card=project?.board?.cards.find(c=>c.id===id);if(!card&&el.dataset.id)card=project?.board.cards.find(c=>c.id===el.dataset.id);if(!card&&el.closest('#chat-scroll'))card=store()?.card(store().state.activeChatCardId);if(!card&&el.closest('.wb-detail'))card=project?.board?.cards.find(c=>c.id===el.closest('[data-work-detail]')?.dataset.workDetail);const mid=el.closest('[data-message-id]')?.dataset.messageId;return {card,project,message:mid?card?.messages?.find(m=>m.id===mid):null};}
  document.addEventListener('pointerdown',e=>{if(e.target.closest('[data-image-src],[data-title-edit],[data-load-image]'))e.stopImmediatePropagation();},true);
- document.addEventListener('dblclick',e=>{if(e.target.closest('[data-image-src],[data-title-edit],[data-load-image]')){e.preventDefault();e.stopImmediatePropagation();}},true);
+ document.addEventListener('dblclick',e=>{
+  const title=e.target.closest('.board-message-title,.thread-card-title,.card h3');
+  if(title&&!title.closest('.content-prose,.content-process,.wb-result')){e.preventDefault();e.stopImmediatePropagation();const {card,project,message}=targetOf(title);if(card)edit(card,message,project);return;}
+  if(e.target.closest('[data-image-src],[data-title-edit],[data-load-image]')){e.preventDefault();e.stopImmediatePropagation();}
+ },true);
+ document.addEventListener('keydown',e=>{
+  if(e.key!=="F2")return;const title=e.target.closest('.board-message-title,.thread-card-title,.card h3');
+  if(title){e.preventDefault();e.stopImmediatePropagation();const {card,project,message}=targetOf(title);if(card)edit(card,message,project);}
+ },true);
  document.addEventListener('click',e=>{
   const relink=e.target.closest('[data-relink-image]');if(relink){e.preventDefault();e.stopImmediatePropagation();const input=document.createElement('input');input.type='file';input.accept='image/png,image/jpeg,image/webp,image/gif';input.onchange=async()=>{const f=input.files[0];if(!f)return;if(f.size>10*1024*1024){root.toast?.('图片不能超过 10 MiB');return;}try{const dataUrl=await new Promise((ok,no)=>{const r=new FileReader();r.onload=()=>ok(r.result);r.onerror=no;r.readAsDataURL(f);});const [asset]=await persist([{type:'image',name:f.name,size:f.size,dataUrl}],store().project().id);const seen=new Set();function visit(v){if(!v||typeof v!=='object'||seen.has(v))return;seen.add(v);if(v.missingId===relink.dataset.relinkImage){Object.assign(v,asset,{missing:false});delete v.path;delete v.data;}for(const c of Object.values(v))visit(c);}visit(store().state.projects);store().save();root.renderAll?.();}catch(error){root.toast?.(error.message);}};input.click();return;}
   const copy=e.target.closest('[data-content-copy]');if(copy){e.preventDefault();e.stopImmediatePropagation();navigator.clipboard.writeText(copy.parentElement.querySelector('code').textContent).then(()=>copy.textContent='已复制').catch(()=>copy.textContent='复制失败');return;}
@@ -67,7 +107,7 @@
   const attach=e.target.closest('[data-attach-board]');if(attach){e.preventDefault();e.stopImmediatePropagation();const p=store().project(),source=p.board.cards.find(c=>c.id===attach.dataset.id);if(source?.type==='image'){const c=root.createChatCard({title:'图片对话',from:source});store().state.attachments=[{type:'image',name:source.title||'白板图片',dataUrl:source.src,size:Math.ceil(source.src.length*.75)}];store().state.draft='';root.setComposerTarget('new',c.id);store().saveDraft();store().save();root.renderAll();}return;}
   const title=e.target.closest('[data-title-edit],[data-action=rename-card]');if(title){e.preventDefault();e.stopImmediatePropagation();const {card,project,message}=targetOf(title);if(card)edit(card,message,project);}
  },true);
- function decorate(){for(const code of document.querySelectorAll('.msg pre>code,.content-process pre>code')){if(code.parentElement.querySelector('[data-content-copy]'))continue;const b=document.createElement('button');b.type='button';b.dataset.contentCopy='';b.textContent='复制代码';b.className='content-code-copy';code.parentElement.append(b);}for(const title of document.querySelectorAll('.card h3,.board-message-title,.wb-detail-head h1,.thread-card-title')){if(title.querySelector('[data-title-edit]')||title.closest('button,.content-prose,.content-process,.content-plan,.wb-result,.board-content-details'))continue;const t=targetOf(title);if(!t.card)continue;const b=document.createElement('button');b.type='button';b.dataset.titleEdit='';b.className='content-title-edit';b.title='重命名标题';b.setAttribute('aria-label','重命名标题');b.innerHTML='<svg aria-hidden="true"><use href="#i-edit"></use></svg>';title.append(b);}}
+ function decorate(){for(const code of document.querySelectorAll('.msg pre>code,.content-process pre>code')){if(code.parentElement.querySelector('[data-content-copy]'))continue;const b=document.createElement('button');b.type='button';b.dataset.contentCopy='';b.textContent='复制代码';b.className='content-code-copy';code.parentElement.append(b);}for(const title of document.querySelectorAll('.card h3,.board-message-title,.wb-detail-head h1,.thread-card-title')){if(title.querySelector('[data-title-edit]')||title.closest('button,.content-prose,.content-process,.content-plan,.wb-result,.board-content-details'))continue;const t=targetOf(title);if(!t.card)continue;title.tabIndex=0;title.title="双击修改标题，或按 F2";const b=document.createElement('button');b.type='button';b.dataset.titleEdit='';b.className='content-title-edit';b.title='重命名标题';b.setAttribute('aria-label','重命名标题');b.innerHTML='<svg aria-hidden="true"><use href="#i-edit"></use></svg>';title.append(b);}}
  let scheduled=false;new MutationObserver(()=>{if(scheduled)return;scheduled=true;queueMicrotask(()=>{scheduled=false;decorate();});}).observe(document.documentElement,{childList:true,subtree:true});root.addEventListener('DOMContentLoaded',decorate);
- return {esc,url,imageHTML,part,attachments,setTitle,modelUrl:inputImage,persist,show,close,edit};
+ return {esc,url,imageHTML,part,attachments,setTitle,modelUrl:inputImage,persist,show,close,edit,isEditing};
 });
