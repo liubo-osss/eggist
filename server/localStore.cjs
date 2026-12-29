@@ -19,30 +19,21 @@ module.exports = function createLocalStore({ sendJson, readBody }) {
     : path.join(os.homedir(), ".eggist");
 
   function fileFor(name) {
-    return path.join(dir, name + ".json");
+    return path.join(dir, name + ".jsonl");
   }
 
   function read(name) {
     try {
-      return JSON.parse(fs.readFileSync(fileFor(name), "utf8"));
+      return require("./jsonl.cjs").read(fileFor(name));
     } catch (error) {
-      if (name !== "state" && error.code !== "ENOENT") throw new Error((name === "chatgpt" ? "ChatGPT" : "Codex") + " 记录无法读取，已保留原文件");
+      if (error.code !== "ENOENT") throw new Error((name === "chatgpt" ? "ChatGPT" : "Codex") + " 记录无法读取，已保留原文件");
       return null;
     }
   }
 
   function write(name, data) {
-    fs.mkdirSync(dir, { recursive: true });
-    const target = fileFor(name);
-    if (name !== "state" && fs.existsSync(target)) {
-      const old = read(name);
-      const backup = path.join(dir, "codex.v1.backup.json");
-      if (name === "codex" && data.schemaVersion === 2 && old?.schemaVersion !== 2 && !fs.existsSync(backup))
-        fs.copyFileSync(target, backup, fs.constants.COPYFILE_EXCL);
-    }
-    const temp = target + ".tmp";
-    fs.writeFileSync(temp, JSON.stringify(data), "utf8");
-    fs.renameSync(temp, target);
+    if(name!=="state" && fs.existsSync(fileFor(name)))read(name);
+    require("./jsonl.cjs").write(fileFor(name),data);
   }
 
   async function handle(req, res, pathname) {

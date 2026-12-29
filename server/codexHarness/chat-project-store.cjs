@@ -9,7 +9,7 @@ const {ProjectStore}=require("./project-store.cjs");
 class ChatProjectStore extends ProjectStore {
   constructor(dir) {
     super(dir);
-    this.file=path.join(this.dir,"chat-projects.json");
+    this.file=path.join(this.dir,"chat-projects.jsonl");
   }
 
   createProject(name) {

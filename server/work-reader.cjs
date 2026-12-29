@@ -31,7 +31,7 @@ function transcript(messages) {
 async function boardWorks(dir,projects) {
   const map=new Map();
   let state;
-  try { state=JSON.parse(await fs.promises.readFile(path.join(dir,"state.json"),"utf8")); }
+  try { state=require("./jsonl.cjs").read(path.join(dir,"state.jsonl")); }
   catch(e){return {map,partial:e.code!=="ENOENT"};}
   const ids=new Set(projects.map(p=>p.id));
   for(const board of state?.projects||[]){

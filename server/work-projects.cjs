@@ -14,23 +14,21 @@ const {ProjectDiscovery,legacyHints}=require("./work-project-discovery.cjs");
 const HOST=hash(os.hostname()+":"+path.resolve(process.env.CODEX_HOME||path.join(os.homedir(),".codex")));
 class WorkProjects {
   constructor({dir=process.env.EGGIST_DATA_DIR || path.join(os.homedir(),".eggist"),client=new AppServerClient(),discover,hints=legacyHints}={}) {
-    this.file=path.join(dir,"work-projects.json");this.client=client;this.pending=null;this.hints=hints;this.previews=new Map();
+    this.file=path.join(dir,"work-projects.jsonl");this.client=client;this.pending=null;this.hints=hints;this.previews=new Map();
     this.discovery=discover?null:new ProjectDiscovery();
     this.discover=discover||(()=>this.discovery.list());
   }
   hostIdentity(){return HOST;}
   read() {
     if(!fs.existsSync(this.file))return {version:1,projects:[]};
-    const data=JSON.parse(fs.readFileSync(this.file,"utf8"));
+    const data=require("./jsonl.cjs").read(this.file);
     if(data.version!==1 || !Array.isArray(data.projects))throw bad("WORK 项目存档无法读取，已保留原文件",500);
     return data;
   }
   write(data) {
-    fs.mkdirSync(path.dirname(this.file),{recursive:true});
-    const temp=this.file+"."+randomUUID()+".tmp";
-    try{fs.writeFileSync(temp,JSON.stringify(data),"utf8");fs.renameSync(temp,this.file);}
-    finally{if(fs.existsSync(temp))fs.unlinkSync(temp);}
+    require("./jsonl.cjs").write(this.file,data);
   }
+  revision(){ const stat=fs.statSync(this.file,{throwIfNoEntry:false,bigint:true});return stat?[stat.ino,stat.mtimeNs,stat.size].join(":"):""; }
   list() {
     return this.read().projects.map(p=>({...p,threads:undefined,count:Object.keys(p.threads || {}).length}));
   }
@@ -109,33 +107,48 @@ class WorkProjects {
     }while(cursor);
     return chunks;
   }
-  async syncOne(project,candidate,account) {
+  // Load and commit once per refresh, even for a catalog with many projects.
+  commitUpdates(updates) {
+    if(!updates.length)return;
+    const current=this.read();let changed=false;
+    for(const {project,patch,threads} of updates){
+      const target=current.projects.find(p=>p.id===project.id&&p.generation===project.generation);
+      if(!target)continue;
+      Object.assign(target,patch);
+      if(threads)target.threads={...target.threads,...threads};
+      changed=true;
+    }
+    if(changed)this.write(current);
+  }
+  async syncOne(project,candidate,account,updates) {
     if(project.account!==account)throw bad("Codex 账号已切换，保留原账号的本地存档");
-    const threads={...project.threads};let failure="";
+    const threads={};let failure="";
     for(const t of candidate.threads){
-      const old=threads[t.id];
-      if(old?.updatedAt===t.updatedAt && old.archived===t.archived && old.status?.type!=="active" && t.status?.type!=="active" && old.turns && (old.projectionVersion===2||(!old.turns.length&&old.messages?.length)))continue;
+      const old=project.threads?.[t.id];
+      if(old?.rollout && typeof old.rollout==="string" && old.rollout.startsWith("sessions/") && !old.rollout.includes("..") && fs.existsSync(path.join(path.dirname(this.file),old.rollout)) && old.updatedAt===t.updatedAt && old.archived===t.archived && old.status?.type!=="active" && t.status?.type!=="active" && old.turns && (old.projectionVersion===2||(!old.turns.length&&old.messages?.length)))continue;
       try{
         const {thread}=await this.client.call("thread/read",{threadId:t.id,includeTurns:false});
         if((thread.projectId&&thread.projectId!==project.sourceId)||thread.id!==t.id || normalized(thread.cwd)!==normalized(t.cwd) || thread.ephemeral)throw bad("会话目录不匹配");
         const originalTurns=await this.turns(t.id);
         const mediaOptions={media:ref=>new (require("./content-media.cjs").MediaStore)(path.dirname(this.file)).resolve(ref,{owner:"work:"+t.id,roots:candidate.roots||[],trusted:true})};
         const turns=require("./codexHarness/history.cjs").compactTurns(originalTurns,mediaOptions);
-        threads[t.id]={id:t.id,title:thread.name || t.name || t.preview || "未命名会话",cwd:t.cwd,
+        const rollout=await require("./rollouts.cjs").capture(path.dirname(this.file),thread);
+        threads[t.id]={rollout,id:t.id,title:thread.name || t.name || t.preview || "未命名会话",cwd:t.cwd,
           updatedAt:t.updatedAt,status:t.status,archived:t.archived,turns,projectionVersion:2,messages:messagesFor(turns,mediaOptions)};
       }catch(e){failure="会话「"+(t.name||t.preview||t.id).slice(0,60)+"」未更新："+e.message;}
     }
     if(await this.account()!==account)throw bad("同步期间账号已切换，未写入本次结果",409);
-    const current=this.read(),target=current.projects.find(p=>p.id===project.id && p.generation===project.generation);
-    if(!target)return;
-    target.pendingCount=candidate.pendingCount||0;target.threads=threads;target.name=candidate.name;target.roots=candidate.roots;target.cwd=candidate.roots[0]||"";target.error=failure||candidate.conflict||"";target.checkedAt=new Date().toISOString();
-    if(!failure)target.syncedAt=target.checkedAt;
-    this.write(current);
+    const patch={pendingCount:candidate.pendingCount||0,name:candidate.name,roots:candidate.roots,cwd:candidate.roots[0]||"",error:failure||candidate.conflict||""};
+    if(!Object.keys(threads).length && Object.entries(patch).every(([k,v])=>JSON.stringify(project[k])===JSON.stringify(v)))return;
+    patch.checkedAt=new Date().toISOString();
+    if(!failure)patch.syncedAt=patch.checkedAt;
+    const update={project,patch,threads};
+    if(updates)updates.push(update);else this.commitUpdates([update]);
   }
   async refresh() {
     if(this.pending)return this.pending;
     this.pending=(async()=>{
-      const c=await this.candidates();
+      const c=await this.candidates(),updates=[];
       for(const p of this.read().projects.filter(p=>p.connected)){
         const candidate=p.host===HOST&&c.projects.find(x=>x.id===p.sourceId);
         if(candidate){
@@ -147,12 +160,13 @@ class WorkProjects {
         }
         try{
           if(!candidate)throw bad(p.account!==c.account?"账号已切换，保留原账号存档":"项目尚未核对当前主机或当前不可见，请重新导入关联");
-          await this.syncOne(p,candidate,c.account);
+          await this.syncOne(p,candidate,c.account,updates);
         }catch(e){
-          const data=this.read(),current=data.projects.find(x=>x.id===p.id&&x.generation===p.generation);
-          if(current){current.error=e.message;this.write(data);}
+          if(p.error!==e.message)updates.push({project:p,patch:{error:e.message}});
         }
       }
+      if(updates.length&&await this.account()!==c.account)throw bad("同步期间账号已切换，未写入本次结果",409);
+      this.commitUpdates(updates);
       return this.list();
     })().finally(()=>{this.pending=null;});
     return this.pending;
@@ -177,7 +191,7 @@ class WorkProjects {
       }
       return {now,historicalRoots:old.historicalRoots,ids:selected.map(t=>t.id),mergeIds};
     });
-    const data=this.read(),revision=JSON.stringify(data),claims=new Map();
+    const data=this.read(),revision=this.revision(),claims=new Map();
     for(const {now,ids,mergeIds} of choices){
       for(const id of ids){
         if(claims.has(id)&&claims.get(id)!==now.id)throw bad("同一条会话被选入多个项目，请调整选择");
@@ -201,7 +215,7 @@ class WorkProjects {
     }
     if(await this.account()!==c.account)throw bad("账号已切换，未写入结果",409);
     if(this.previews.get(selection.token)!==preview)throw bad("本地记录已变化，请重新预览",409);
-    if(JSON.stringify(this.read())!==revision)throw bad("存档已更新，请重新预览",409);
+    if(this.revision()!==revision)throw bad("存档已更新，请重新预览",409);
     this.write(data);this.previews.delete(selection.token);
     await this.refresh();return this.list();
   }

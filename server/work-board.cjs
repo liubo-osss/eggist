@@ -28,7 +28,7 @@ async function resolveWorkTarget(manager,id,threadId,allowActive=false){
 }
 class WorkBoardStore extends BusinessProjectStore{
  constructor({manager,...opts}){
-  super(opts);this.manager=manager;this.dir=path.join(path.dirname(this.dir),"work-board");this.file=path.join(this.dir,"projects-and-topics.json");this.ownersDir=path.join(this.dir,"thread-owners");
+  super(opts);this.manager=manager;this.dir=path.join(path.dirname(this.dir),"work-board");this.file=path.join(this.dir,"projects-and-topics.jsonl");this.ownersDir=path.join(this.dir,"thread-owners");
  }
  async context(eggistProjectId,name,kind,workProjectId){
   if(!eggistProjectId||typeof eggistProjectId!=="string"||eggistProjectId.length>200)throw bad("白板项目编号无效");

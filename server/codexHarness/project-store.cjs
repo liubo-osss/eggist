@@ -3,7 +3,7 @@
 const fs=require("node:fs");
 const os=require("node:os");
 const path=require("node:path");
-const {createHash,randomUUID}=require("node:crypto");
+const {createHash}=require("node:crypto");
 const {ROOT}=require("./runtime.cjs");
 
 function normalized(value) {
@@ -20,13 +20,13 @@ function projectFor(name,cwd) {
 class ProjectStore {
   constructor(dir=process.env.EGGIST_DATA_DIR || path.join(os.homedir(),".eggist")) {
     this.dir=path.resolve(dir);
-    this.file=path.join(this.dir,"codex-projects.json");
+    this.file=path.join(this.dir,"codex-projects.jsonl");
   }
 
   read() {
     if (fs.existsSync(this.file)) {
       let data;
-      try {data=JSON.parse(fs.readFileSync(this.file,"utf8"));} catch {throw Error("项目记录无法读取，已保留原文件");}
+      try {data=require("../jsonl.cjs").read(this.file);} catch {throw Error("项目记录无法读取，已保留原文件");}
       if (!Array.isArray(data.projects)) throw Error("项目记录格式无效，已保留原文件");
       return data;
     }
@@ -40,15 +40,6 @@ class ProjectStore {
     const testFolder=path.resolve("D:/1 Codex/Test");
     if (preferred && normalized(preferred)) add(path.basename(preferred),preferred);
     else if (fs.statSync(testFolder,{throwIfNoEntry:false})?.isDirectory()) add("eggist测试联动",testFolder);
-    const legacyFile=path.join(this.dir,"codex.json");
-    if (fs.existsSync(legacyFile)) {
-      let old;
-      try {old=JSON.parse(fs.readFileSync(legacyFile,"utf8"));} catch {throw Error("旧会话记录无法读取，已保留原文件");}
-      for (const session of old.sessions || old.data?.sessions || []) {
-        add(session.projectName || path.basename(session.cwd || ""),session.cwd);
-        if(typeof session.threadId==="string" && session.threadId)legacyThreads.push({id:session.threadId,title:session.title,cwd:session.cwd});
-      }
-    }
     if (!projects.size) add(path.basename(ROOT),ROOT);
     const data={version:1,projects:[...projects.values()],legacyThreads};
     this.write(data);
@@ -56,10 +47,7 @@ class ProjectStore {
   }
 
   write(data) {
-    fs.mkdirSync(this.dir,{recursive:true});
-    const temp=this.file+"."+randomUUID()+".tmp";
-    try {fs.writeFileSync(temp,JSON.stringify(data,null,2),{flag:"wx"});fs.renameSync(temp,this.file);}
-    finally {if(fs.existsSync(temp))fs.unlinkSync(temp);}
+    require("../jsonl.cjs").write(this.file,data);
   }
 
   list() {return this.read().projects;}

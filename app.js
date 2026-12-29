@@ -4707,7 +4707,7 @@ function bindEvents() {
 window.addEventListener("eggist-preferences",()=>{if(!composerCard()&&AppPreferences.get().defaultChatModel)rememberBusinessSelection(AppPreferences.defaultChatSelection(businessSelection()));});
 async function boot() {
   await AppPreferences.hydrate();
-  // 优先读取用户本地文件（~/.eggist/state.json），失败时回退 localStorage。
+  // 优先读取用户本地文件（~/.eggist/state.jsonl），失败时回退 localStorage。
   try { await Store.hydrateFromDisk(); } catch (error) { console.warn("[Eggist] 本地文件读取失败", error); }
   window.addEventListener("eggist-reset", () => {
     businessAI?.clear();

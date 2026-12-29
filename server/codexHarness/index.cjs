@@ -18,6 +18,7 @@ const permissions=new Set(["read-only","workspace-write"]);
 
 function createCodexRoutes({sendJson,readBody,client=new AppServerClient(),projects=new ProjectStore(),prefix="/codex/",business,excludeThread}) {
   const mediaStore=new (require("../content-media.cjs").MediaStore)(business?require("node:path").dirname(projects.dir):projects.dir);
+  const capture=thread=>require("../rollouts.cjs").capture(require("node:path").dirname(mediaStore.dir),thread);
   const mediaOptions=(threadId,cwd)=>({media:ref=>mediaStore.resolve(ref,{owner:prefix+threadId,roots:cwd?[cwd]:[],trusted:true})});
   const runs=new Map(),byThread=new Map(),receipts=new Set(),approvals=new Map();
   let modelsRequest,modelsCache,requirementsCache,accountCache;
@@ -134,6 +135,7 @@ function createCodexRoutes({sendJson,readBody,client=new AppServerClient(),proje
   }
   function finish(run,type,error,at) {
     if(run.finished)return;
+    if(run.submitted && run.rolloutThread)void capture(run.rolloutThread).then(saved=>{if(!saved)console.warn("[Eggist] 未获取完整 Codex JSONL，请在会话结束后重新打开或同步。");});
     if(run.submitted)recordStatus(run,type.slice("turn.".length),{at});
     publish(run,{type,turnId:run.turnId,...(error&&{error:{message:error}})});
     run.finished=true;clearInterval(run.heartbeat);runs.delete(run.id);
@@ -369,6 +371,7 @@ function createCodexRoutes({sendJson,readBody,client=new AppServerClient(),proje
       }
       if(!validId(run.threadId) || result.thread?.id!==run.threadId || normalized(result.cwd || result.thread.cwd)!==normalized(project.cwd) || result.thread.ephemeral===true)throw Error("无法确认持久会话与工作目录，消息尚未提交");
       if(project.sourceId && result.thread?.projectId!==project.sourceId)throw bad("新会话项目归属无法确认，消息尚未提交",409);
+      run.rolloutThread=result.thread;
       if(business && !body.threadId)business.bindThread(project.id,run.threadId);
       if(business?.noteWork)business.noteWork(project,run.threadId,body.prompt);
       if(run.finished || res.destroyed)throw Error("连接已结束，消息尚未提交");
@@ -467,6 +470,7 @@ function createCodexRoutes({sendJson,readBody,client=new AppServerClient(),proje
       }else if(method==="GET"&&pathname==="/codex/thread"){
         const {project,thread}=await verifiedThread(query.get("projectId"),query.get("threadId")),cursor=query.get("cursor");
         const result=await client.call("thread/turns/list",{threadId:thread.id,limit:business?.validate?1:50,itemsView:"full",sortDirection:"desc",...(cursor&&{cursor})});
+        if(!cursor && thread.status?.type!=="active")void capture(thread);
         const turns=(result.data||[]).reverse();
         reconcile(byThread.get(thread.id),turns);
         business?.reconcile(project.id,thread.id,turns);

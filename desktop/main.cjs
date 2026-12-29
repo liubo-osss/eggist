@@ -17,7 +17,7 @@ let setupGeneration=0;
 const credentials=createCredentialStore({safeStorage,dir:data});
 const setupFile=path.join(data,'desktop-setup.json');
 const controlFile=path.join(data,'desktop-control.enc');
-const hadExistingData=fs.existsSync(path.join(data,'state.json'))||fs.existsSync(path.join(data,'desktop.env'));
+const hadExistingData=fs.existsSync(path.join(data,'state.jsonl'))||fs.existsSync(path.join(data,'desktop.env'));
 function checkCodex(){return new Promise((resolve,reject)=>{
  const node=app.isPackaged?path.join(process.resourcesPath,'runtime','node.exe'):'node.exe';
  execFile(node,[path.join(root,'server/codexHarness/setup-check-runner.cjs')],{cwd:root,env:environment(),windowsHide:true,timeout:45000,maxBuffer:65536},(error,stdout)=>{
@@ -103,6 +103,7 @@ async function createWindow(){
     }
     fs.mkdirSync(app.getPath('userData'),{recursive:true});fs.writeFileSync(path.join(app.getPath('userData'),'window.json'),JSON.stringify({bounds:win.getNormalBounds(),maximized:win.isMaximized()}));
   });
+  if(!fs.existsSync(path.join(data,'state.jsonl')))await win.webContents.session.clearCache();
   await win.loadURL(base+'/index.html');
   if(saved.maximized)win.maximize();
   win.show();

@@ -1,6 +1,7 @@
 "use strict";
 const fs=require("node:fs"),path=require("node:path"),os=require("node:os"),{randomUUID,createHash}=require("node:crypto");
-const files={state:"state.json",workProjects:"work-projects.json",workBoard:"work-board/projects-and-topics.json",projectAI:"project-ai/projects-and-topics.json",codeProjects:"codex-projects.json",chatProjects:"chat-projects.json",chatgpt:"chatgpt.json",codex:"codex.json"};
+const jsonl=require("./jsonl.cjs"),archive=require("./archive.cjs"),rollouts=require("./rollouts.cjs");
+const files=Object.fromEntries(Object.entries(jsonl.files).filter(([k])=>k!=="media"));
 const MAX=256*1024*1024;
 const bad=(message,httpStatus=400)=>Object.assign(Error(message),{httpStatus});
 const emptyState=()=>({dataVersion:2,projects:[],activeProjectId:null,notifications:[],usage:{today:{rounds:0,results:0,tokens:0,streak:0},delta:{rounds:0,results:0,tokens:0,streak:0},week:[],activities:[]},savedAt:new Date().toISOString()});
@@ -47,9 +48,9 @@ function clean(value,depth=0){
 }
 class SettingsStore{
  constructor({dir=process.env.EGGIST_DATA_DIR||path.join(os.homedir(),".eggist"),busy=()=>false}={}){this.dir=dir;this.media=new (require("./content-media.cjs").MediaStore)(dir);this.busy=busy;this.previews=new Map();}
- readStore(key){const file=path.join(this.dir,files[key]);try{return JSON.parse(fs.readFileSync(file,"utf8"));}catch(e){if(e.code==="ENOENT")return null;throw bad("本机存档无法读取，已保留原文件",500);}}
+ readStore(key){const file=path.join(this.dir,files[key]);try{return jsonl.read(file);}catch(e){if(e.code==="ENOENT")return null;throw bad("本机存档无法读取，已保留原文件",500);}}
  atomic(file,data){fs.mkdirSync(path.dirname(file),{recursive:true});const temp=file+"."+randomUUID()+".tmp";try{fs.writeFileSync(temp,JSON.stringify(data),"utf8");fs.renameSync(temp,file);}finally{if(fs.existsSync(temp))fs.unlinkSync(temp);}}
- writeStore(key,data){if(!Object.hasOwn(files,key))throw bad("未知存档");this.atomic(path.join(this.dir,files[key]),data);}
+ writeStore(key,data){if(!Object.hasOwn(files,key))throw bad("未知存档");jsonl.write(path.join(this.dir,files[key]),data);}
  preferences(update){
   const file=path.join(this.dir,"settings.json");let old={language:"system",defaultChatModel:"",defaultAgent:"chatgpt"};
   try{old={...old,...JSON.parse(fs.readFileSync(file,"utf8"))};}catch(e){if(e.code!=="ENOENT")throw bad("偏好设置无法读取",500);}
@@ -64,45 +65,86 @@ class SettingsStore{
    this.atomic(file,next);return next;
   }return old;
  }
- snapshot(state){const stores=Object.fromEntries(Object.keys(files).map(k=>[k,this.readStore(k)]));if(state)stores.state=validateState(clean(state));stores.media=this.media.export();return stores;}
- revision(){return createHash("sha256").update(JSON.stringify(this.snapshot())).digest("hex");}
+ revision(){return archive.inventory(this.dir).revision;}
  counts(stores){
   const state=stores.state;return {projects:state?.projects?.length||0,usage:state?.usage?.activities?.length||0,notifications:state?.notifications?.length||0,workProjects:stores.workProjects?.projects?.length||0};
  }
- storage(){const stores=this.snapshot();return {bytes:Buffer.byteLength(JSON.stringify(stores)),revision:this.revision(),counts:this.counts(stores),exists:!!stores.state};}
- export(state){return {app:"Eggist",version:"0.9.4",schemaVersion:1,exportedAt:new Date().toISOString(),stores:this.snapshot(state)};}
- normalize(input){
-  const value=clean(input);if(!value||value.app!=="Eggist")throw bad("这不是 Eggist 的存档文件（缺少 app 标记）。当前数据没有任何改动。");
-  if(Buffer.byteLength(JSON.stringify(value))>MAX)throw bad("存档超过 256 MiB");
-  let stores;
-  if(value.schemaVersion===1&&value.stores&&typeof value.stores==="object")stores=value.stores;
-  else if(value.dataVersion===2&&Array.isArray(value.projects))stores={state:{...value,savedAt:value.exportedAt||new Date().toISOString()}};
-  else throw bad("不支持此存档版本");
-  const out=Object.fromEntries(Object.keys(files).map(k=>[k,stores[k]??null]));out.media=this.media.validate(stores.media||[]);validateState(out.state);out.state={...emptyState(),...out.state};
+ storage(){
+  const {bytes,revision}=archive.inventory(this.dir),state=this.readStore("state");
+  const sessions=rollouts.list(this.dir).map(k=>path.basename(k));
+  return {bytes,revision,counts:this.counts({state,workProjects:this.readStore("workProjects")}),exists:!!state,sessions};
+ }
+ validate(out){
+  validateState(clean(out.state));
   for(const key of ["workProjects","workBoard","projectAI"])if(out[key]!==null&&(!out[key]||typeof out[key]!=="object"||out[key].version!==1||!Array.isArray(out[key].projects)))throw bad("WORK 或 AI 存档结构无效");
   for(const key of ["workBoard","projectAI"])if(out[key]!==null&&(!out[key].threads||typeof out[key].threads!=="object"||Array.isArray(out[key].threads)))throw bad("工作会话索引无效");
   for(const key of ["codex","chatgpt"])if(out[key]!==null&&(typeof out[key]!=="object"||Array.isArray(out[key])))throw bad("会话存档结构无效");
   for(const key of ["codeProjects","chatProjects"])if(out[key]!==null){object(out[key],"项目目录");rows(out[key].projects,"项目目录",false);for(const p of out[key].projects)if(typeof p.id!=="string"||typeof p.name!=="string"||typeof p.cwd!=="string")throw bad("项目目录记录无效");}
   for(const key of ["codex","chatgpt"])if(out[key]!==null){const d=out[key];rows(d.pendingRuns,"待核对会话");for(const key of ["sessions","legacySessions"])if(d[key]!==undefined){rows(d[key],"历史会话");for(const session of d[key]){rows(session.messages,"历史消息");for(const m of session.messages||[])message(m);}}}
-  return {stores:out,exportedAt:value.exportedAt||null,version:value.version||""};
  }
- preview(value,name){
-  const parsed=this.normalize(value),token=randomUUID(),counts=this.counts(parsed.stores);
-  this.previews.set(token,{...parsed,revision:this.revision(),expires:Date.now()+15*60000});
-  return {token,counts,name:String(name||"save.json").slice(0,200),bytes:Buffer.byteLength(JSON.stringify(value)),exportedAt:parsed.exportedAt,version:parsed.version};
+ stage(){
+  fs.mkdirSync(this.dir,{recursive:true});
+  return fs.mkdtempSync(path.join(this.dir,".preview-"));
  }
- replace(stores,reason){
-  if(this.busy())throw bad("当前仍有任务执行，请完成或停止后再替换存档",409);
-  stores={...stores,state:{...stores.state,storageEpoch:randomUUID(),savedAt:new Date().toISOString()}};
-  const old=this.snapshot(),folder=path.join(this.dir,"backups");fs.mkdirSync(folder,{recursive:true});
-  const backup=path.join(folder,new Date().toISOString().replace(/[:.]/g,"-")+"-"+reason+"-"+randomUUID()+".json");
-  this.atomic(backup,{app:"Eggist",schemaVersion:1,exportedAt:new Date().toISOString(),stores:old});
-  try{this.media.import(stores.media||[]);for(const key of Object.keys(files)){let data=stores[key]??(["workProjects","codeProjects","chatProjects"].includes(key)?{version:1,projects:[]}:["workBoard","projectAI"].includes(key)?{version:1,projects:[],threads:{}}:{});if(["codex","chatgpt"].includes(key))data={...data,storageEpoch:stores.state.storageEpoch};this.writeStore(key,data);}}
-  catch(e){this.media.write(Object.fromEntries((old.media||[]).map(r=>{const copy={...r};delete copy.data;return [r.id,copy];})));for(const key of Object.keys(files))this.writeStore(key,old[key]??(["workProjects","codeProjects","chatProjects"].includes(key)?{version:1,projects:[]}:["workBoard","projectAI"].includes(key)?{version:1,projects:[],threads:{}}:{}));throw bad("替换失败，已还原原存档："+e.message,500);}
-  return {ok:true,state:stores.state,backupCreated:true};
+ discard(stage){
+  if(path.dirname(stage)!==this.dir||!/^\.preview-[a-zA-Z0-9]{6}$/.test(path.basename(stage)))throw Error("预览目录无效");
+  fs.rmSync(stage,{recursive:true,force:true});
  }
- confirm(token){const p=this.previews.get(token);if(!p||p.expires<Date.now())throw bad("预览已过期，请重新选择文件");if(p.revision!==this.revision())throw bad("本机数据已变化，请重新预览",409);const result=this.replace(p.stores,"before-import");this.previews.delete(token);return result;}
- clear(revision){if(revision!==this.revision())throw bad("本机数据已变化，请重新确认",409);return this.replace({state:emptyState(),workProjects:{version:1,projects:[]},codeProjects:{version:1,projects:[]},chatProjects:{version:1,projects:[]},workBoard:{version:1,projects:[],threads:{}},projectAI:{version:1,projects:[],threads:{}},chatgpt:{},codex:{}},"before-clear");}
+ async upload(req){
+  const stage=this.stage();
+  try{
+   const header=await archive.receive(req,stage);
+   return this.inspect(stage,header);
+  }catch(e){this.discard(stage);throw e;}
+ }
+ inspect(stage,header){
+  const next=new SettingsStore({dir:stage});
+  const stores=Object.fromEntries(Object.keys(files).map(k=>[k,next.readStore(k)]));
+  this.validate(stores);
+  const media=next.media.read(),actual=fs.existsSync(next.media.dir)?fs.readdirSync(next.media.dir).filter(x=>x!=="index.jsonl"):[];
+  if(actual.length!==Object.keys(media).length)throw bad("图片数量不匹配");
+  for(const id of actual){
+   if(!/^[a-f0-9]{64}$/.test(id)||media[id]?.id!==id)throw bad("图片清单无效");
+   next.media.validate([{...media[id],data:fs.readFileSync(path.join(next.media.dir,id)).toString("base64")}]);
+  }
+  const token=randomUUID(),counts=this.counts(stores);
+  const timer=setTimeout(()=>{if(this.previews.delete(token))this.discard(stage);},900000);
+  timer.unref();
+  this.previews.set(token,{stage,timer,revision:this.revision(),source:next.revision(),expires:Date.now()+900000});
+  return {token,counts,exportedAt:header.exportedAt,version:"JSONL 2",state:stores.state};
+ }
+ replace(stage,reason){
+  if(this.busy()||rollouts.busy())throw bad("当前仍有任务执行，请完成或停止后再替换存档",409);
+  const next=new SettingsStore({dir:stage}),epoch=randomUUID();
+  const state={...emptyState(),...next.readStore("state"),storageEpoch:epoch,savedAt:new Date().toISOString()};
+  next.writeStore("state",state);
+  for(const key of ["codex","chatgpt"])next.writeStore(key,{...next.readStore(key),storageEpoch:epoch});
+  for(const key of ["workBoard","projectAI"]){
+   const threads=next.readStore(key)?.threads||{};
+   const dir=path.join(stage,path.dirname(files[key]),"thread-owners");
+   fs.mkdirSync(dir,{recursive:true});
+   for(const id of Object.keys(threads))fs.writeFileSync(path.join(dir,createHash("sha256").update(id).digest("hex")),"",{flag:"wx"});
+  }
+  archive.install(this.dir,stage,reason);
+  return {ok:true,state,backupCreated:true};
+ }
+ confirm(token){
+  const p=this.previews.get(token);
+  if(!p||p.expires<Date.now())throw bad("预览已过期，请重新选择文件");
+  if(p.revision!==this.revision()||p.source!==archive.inventory(p.stage).revision)throw bad("本机数据已变化，请重新预览",409);
+  const result=this.replace(p.stage,"before-import");
+  this.previews.delete(token);clearTimeout(p.timer);this.discard(p.stage);return result;
+ }
+ clear(revision){
+  if(revision!==this.revision())throw bad("本机数据已变化，请重新确认",409);
+  const stage=this.stage();
+  try{
+   const next=new SettingsStore({dir:stage});
+   for(const k of ["workProjects","codeProjects","chatProjects","workBoard","projectAI"])
+    next.writeStore(k,{version:1,projects:[],...(["workBoard","projectAI"].includes(k)?{threads:{}}:{})});
+   return this.replace(stage,"before-clear");
+  }finally{this.discard(stage);}
+ }
 }
 function create({sendJson,readBody,...options}){
  const store=new SettingsStore(options);
@@ -110,19 +152,31 @@ function create({sendJson,readBody,...options}){
   if(!pathname.startsWith("/settings/"))return false;
   if(!require("./codexHarness/index.cjs").isLocalRequest(req)){sendJson(res,403,{message:"请从本机 Eggist 页面访问设置"});return true;}
   try{
+   if(req.method==="POST"&&pathname==="/settings/export"){
+    if(rollouts.busy())throw bad("会话正在归档，请稍后重试",409);
+    await archive.download(store.dir,res);return true;
+   }
+   if(req.method==="GET"&&pathname.startsWith("/settings/session/")){
+    const name=pathname.slice("/settings/session/".length),key=rollouts.relative(name);
+    if(!rollouts.list(store.dir).includes(key))throw bad("会话不存在",404);
+    const file=path.join(store.dir,key);
+    if(fs.realpathSync(file)!==path.join(fs.realpathSync(store.dir),key))throw bad("会话路径异常");
+    res.writeHead(200,{"Content-Type":"application/x-ndjson","Cache-Control":"no-store","Content-Disposition":'attachment; filename="'+name+'"'});
+    await require("node:stream/promises").pipeline(fs.createReadStream(file),res);return true;
+   }
+   if(req.method==="POST"&&pathname==="/settings/import/preview"){
+    sendJson(res,200,await store.upload(req));return true;
+   }
    if(Number(req.headers["content-length"]||0)>MAX+4096)throw bad("请求超过 256 MiB",413);
    const body=["POST","PUT"].includes(req.method)?await readBody(req):null;let result;
    if(pathname==="/settings/preferences"&&req.method==="GET")result=store.preferences();
    else if(pathname==="/settings/preferences"&&req.method==="PUT")result=store.preferences(body);
    else if(pathname==="/settings/storage"&&req.method==="GET")result=store.storage();
-   else if(pathname==="/settings/export"&&req.method==="POST")result=store.export(body.state);
-   else if(pathname==="/settings/import/inspect"&&req.method==="POST")result={counts:store.counts(store.normalize(body.archive).stores)};
-   else if(pathname==="/settings/import/preview"&&req.method==="POST")result=store.preview(body.archive,body.name);
    else if(pathname==="/settings/import/confirm"&&req.method==="POST")result=store.confirm(body.token);
    else if(pathname==="/settings/clear"&&req.method==="POST")result=store.clear(body.revision);
    else{sendJson(res,404,{message:"未知设置接口"});return true;}
    sendJson(res,200,result);
-  }catch(e){sendJson(res,e.httpStatus||500,{message:e.message});}
+  }catch(e){if(res.headersSent){res.destroy();return true;}sendJson(res,e.httpStatus||500,{message:e.message});}
   return true;
  }};
 }

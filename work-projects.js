@@ -109,7 +109,7 @@ window.WorkProjectsUI = (() => {
     const body=(t.messages||[]).map(m=>'<section class="wp-message"><b>'+(m.role==='user'?'你':'Codex')+'</b>'+
       (m.role==='user'?'<pre>'+escape(m.text||'')+'</pre>'+ContentUI.attachments(m.attachments):
         (m.parts||[]).map(part=>ContentUI.part(part,typeof mdToHtml==='function'?mdToHtml:escape)).join(''))+'</section>').join('');
-    show(escape(t.title||'未命名对话'),'<small>'+escape(projectById(project).name)+' · 只读'+(t.archived?' · 已归档':'')+'</small>'+(body||'<p>暂无同步正文。</p>'),button('close','关闭'));
+    show(escape(t.title||'未命名对话'),'<small>'+escape(projectById(project).name)+' · 只读'+(t.archived?' · 已归档':'')+'</small>'+(body||'<p>暂无同步正文。</p>'),(t.rollout?'<a class="wp-button" title="可能含本地路径和命令，分享前请检查" download href="'+base+'/settings/session/'+encodeURIComponent(t.rollout.split('/').pop())+'">导出 Codex JSONL</a>':'<small>暂无原生文件，请重新同步</small>')+button('close','关闭'));
   }
   function render(){
     if(modal)return;

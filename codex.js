@@ -2,7 +2,7 @@
   "use strict";
   function createWorkspace(mode, root, switchWorkspace) {
   const isChat = mode === "chatgpt", label = isChat ? "ChatGPT" : "Codex";
-  const KEY = isChat ? "eggist.chatgpt.v1" : "eggist.codex.v2", OLD_KEY = "eggist.codex.v1", BACKUP_KEY = "eggist.codex.v1.backup";
+  const KEY = isChat ? "eggist.jsonl.chatgpt" : "eggist.jsonl.codex";
   const BASE = location.protocol === "file:" ? "http://localhost:3001" : "";
   const R = window.CodexRenderer, esc = R.escape;
   const icon = name => '<svg aria-hidden="true"><use href="#' + name + '"></use></svg>';
@@ -68,11 +68,10 @@
   }
 
   function loadLocal() {
-    for (const key of (isChat ? [KEY] : [KEY,OLD_KEY])) {
+    for (const key of [KEY]) {
       try {
         const raw = localStorage.getItem(key);
         if (!raw) continue;
-        if (key === OLD_KEY && !localStorage.getItem(BACKUP_KEY)) localStorage.setItem(BACKUP_KEY,raw);
         loadSnapshot(JSON.parse(raw));
       } catch { state.message = "一份本地记录无法读取，原始内容已保留。"; }
     }

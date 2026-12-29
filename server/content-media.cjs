@@ -3,9 +3,9 @@ const fs=require('node:fs'),path=require('node:path'),os=require('node:os'),cryp
 const MAX=24*1024*1024;
 function format(b){if(b.subarray(0,8).equals(Buffer.from([137,80,78,71,13,10,26,10])))return 'image/png';if(b[0]===255&&b[1]===216&&b[2]===255)return 'image/jpeg';if(/^GIF8[79]a/.test(b.toString('ascii',0,6)))return 'image/gif';if(b.toString('ascii',0,4)==='RIFF'&&b.toString('ascii',8,12)==='WEBP')return 'image/webp';return null;}
 class MediaStore{
- constructor(dir=process.env.EGGIST_DATA_DIR||path.join(os.homedir(),'.eggist')){this.dir=path.join(dir,'media');this.file=path.join(this.dir,'index.json');}
- read(){try{return JSON.parse(fs.readFileSync(this.file,'utf8'));}catch(e){if(e.code==='ENOENT')return {};throw e;}}
- write(index){fs.mkdirSync(this.dir,{recursive:true});const t=this.file+'.'+crypto.randomUUID()+'.tmp';fs.writeFileSync(t,JSON.stringify(index));fs.renameSync(t,this.file);}
+ constructor(dir=process.env.EGGIST_DATA_DIR||path.join(os.homedir(),'.eggist')){this.dir=path.join(dir,'media');this.file=path.join(this.dir,'index.jsonl');}
+ read(){try{return require('./jsonl.cjs').read(this.file);}catch(e){if(e.code==='ENOENT')return {};throw e;}}
+ write(index){require('./jsonl.cjs').write(this.file,index);}
  put(data,name='图片',owner='local'){
   const b=Buffer.isBuffer(data)?data:Buffer.from(String(data).replace(/^data:[^,]+,/,''),'base64'),mime=format(b);
   if(mime==='image/png'&&b.length>=24&&b.readUInt32BE(16)*b.readUInt32BE(20)>100000000)throw Error('图片尺寸过大');

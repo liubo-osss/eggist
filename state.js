@@ -3,15 +3,17 @@
    负责：项目数据、当前视图、选择、撤销栈
    ========================================================= */
 const Store = (() => {
-  const KEY = "eggist.local.v1";
-  const DRAFT_KEY = "eggist.composer-draft.v1";
-  const BACKUP_KEY = "eggist.local.backup.before-iteration-a";
+  // Retire legacy browser mirrors before a fresh database can be hydrated.
+  try { for(const k of Object.keys(localStorage))if(/^eggist\.(local\.|composer-draft\.|codex\.v|chatgpt\.v)/.test(k))localStorage.removeItem(k); } catch {}
+  const KEY = "eggist.jsonl.state";
+  const DRAFT_KEY = "eggist.jsonl.draft";
+  const BACKUP_KEY = "eggist.jsonl.backup";
   let migrationBlocked = false;
   let originalData = null;
 
   const state = {
-    projects: DB.projects,
-    activeProjectId: DB.projects[0]?.id || null,
+    projects: [],
+    activeProjectId: null,
     view: "workspace",           // workspace | home | results | history
     mode: "chat",                 // board | chat | split
     sidebarCollapsed: false,
@@ -33,9 +35,9 @@ const Store = (() => {
     rightPanel: null,            // null | web | notify | search
     resultFilter: "全部",
     searchQuery: "",
-    lastWebQuery: "福建土楼 土地制度 宗族",
-    notifications: JSON.parse(JSON.stringify(DB.notifications)),
-    usage: JSON.parse(JSON.stringify(DB.usage)),
+    lastWebQuery: "",
+    notifications: [],
+    usage: {today:{rounds:0,results:0,tokens:0,streak:0},delta:{rounds:0,results:0,tokens:0,streak:0},week:[],activities:[]},
     toastSeed: 0
   };
 

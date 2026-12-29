@@ -36,27 +36,27 @@
   model:["默认对话模型","Default chat model"],agent:["默认 Agent 平台","Default agent platform"],
   effect:["只影响之后新建的对话和 Work，已有的不变。","Applies to new chats and Work only. Existing ones stay as they are."],
   data:["数据与存档","Data & saves"],local:["本机存档","Local save"],saved:["已保存到本机","Saved locally"],browser:["仅保存在浏览器","Saved in browser"],
-  export:["导出存档","Export save"],exportButton:["导出","Export"],exportHint:["保存为包含原图的 .json.gz 压缩存档，支持旧 .json","Save as one .json.gz archive including original images; legacy .json is supported"],
-  import:["导入存档","Import save"],importHint:["从 .json 或 .json.gz 存档恢复，会替换当前数据","Restore from .json or .json.gz. Replaces current data."],choose:["选择文件…","Choose file…"],
+  export:["导出存档","Export save"],exportButton:["导出","Export"],exportHint:["Eggist JSONL 整库，含原生会话、白板和附件，仅与可信的人分享","Eggist JSONL with sessions, boards and media. Share only with trusted people."],
+  import:["导入存档","Import save"],importHint:["从 Eggist .jsonl 整库恢复，会替换当前数据","Restore an Eggist .jsonl archive. Replaces current data."],choose:["选择文件…","Choose file…"],
   clear:["清空本机数据","Clear local data"],clearButton:["清空…","Clear…"],clearHint:["删除全部项目和用量记录，偏好设置保留","Deletes all projects and usage records. Preferences are kept."],
   footer:["先有蛋 Eggist · v0.9.4 · 本地优先","Eggist · v0.9.4 · Local-first"],done:["完成","Done"],cancel:["取消","Cancel"],back:["返回","Back"],close:["关闭","Close"],
   checking:["正在检测…","Checking…"],refresh:["重新检测","Recheck"],unselected:["未选择","Not selected"],
   offline:["无法连接本机代理","Cannot connect to the local proxy"],offlineHint:["启动 Eggist 代理（端口 3001）后，再点“重新检测”。","Start the Eggist proxy on port 3001, then choose Recheck."],
   noAgent:["未检测到可用平台","No agent platform detected"],noModels:["未检测到可用模型","No models available"],needsLogin:["需要登录","Sign in required"],ready:["已就绪","Ready"],
   exported:["存档已导出","Save exported"],exportError:["导出失败，请稍后重试","Export failed. Please try again."],
-  partial:["代理未连接，导出仅包含当前页面存档。","Proxy unavailable. The export contains the current page's saved data only."],
+  native:["Codex 原生会话","Native Codex session"],nativeHint:["单条 JSONL，可含命令、路径和私密内容，分享前请检查","One JSONL file. Review commands, paths and sensitive data before sharing."],
   importTitle:["导入存档","Import save"],valid:["格式正确","Valid format"],invalid:["无法导入","Cannot import"],
   replaces:["将替换为存档里的内容","The save will replace the following data"],projects:["项目","Projects"],usage:["用量记录","Usage records"],notifications:["通知","Notifications"],
   backup:["替换前会自动备份当前数据。如果导入中途出错，会自动还原。","Current data is backed up before replacement. If import fails, it will be restored."],
   localOnly:["文件只在本机处理，不会上传","The file is processed locally and is not uploaded to an external service"],
-  replace:["替换当前数据","Replace current data"],invalidHint:["支持从 Eggist 导出的 .json 存档","Supports .json saves exported from Eggist"],retryFile:["重新选择文件","Choose another file"],
+  replace:["替换当前数据","Replace current data"],invalidHint:["支持从 Eggist 导出的 .jsonl 整库存档","Supports .jsonl saves exported from Eggist"],retryFile:["重新选择文件","Choose another file"],
   imported:["导入完成","Import complete"],importFinish:["已恢复 {n} 个项目。旧数据已备份在本机。","Restored {n} projects. Previous data has been backed up locally."],
   clearQuestion:["确定要清空本机数据吗？","Clear all local data?"],clearDescription:["这会删除 Eggist 的项目、会话与用量存档，不会删除工作目录中的项目文件。","This removes Eggist project, session, and usage records. Files in working directories are kept."],
   deletes:["将被删除","The following data will be removed"],keeps:["界面语言、默认模型、Agent 平台等偏好设置会保留。","Language, default model, and agent preferences will be kept."],
   exportFirst:["先导出一份存档？","Export a save first?"],backupHint:["建议先备份。清空时也会自动保留一份本机备份。","Export a backup first. A local backup is also kept when clearing data."],
   destructive:["此操作会清空当前应用数据","This clears the current application data"],busy:["仍有工作执行，请完成或停止后再操作。","Work is still running. Finish or stop it before replacing data."],
   nearFull:["空间快满了，建议先导出存档","Storage is almost full. Export a save first."],saving:["正在保存…","Saving…"],
-  tooLarge:["文件超过 256 MiB，无法导入","The file exceeds 256 MiB and cannot be imported"],badJson:["文件不是有效的 JSON，当前数据没有任何改动。","The file is not valid JSON. Current data has not been changed."],
+  badJson:["文件不是有效的 Eggist JSONL 整库存档。","Invalid Eggist JSONL archive."],
   saveFailed:["保存失败，偏好设置未更改","Save failed. Preferences have not been changed."],restored:["完成后会重新加载页面。","The page will reload when complete."],
  };
  const tr=(key,args={})=>{let text=(copy[key]||[key,key])[language()==="en"?1:0];for(const [k,v]of Object.entries(args))text=text.replaceAll("{"+k+"}",v);return text;};
@@ -129,6 +129,7 @@
   return '<div class="es-groups"><section><p class="es-label">'+esc(tr("general"))+'</p><div class="es-card">'+field(tr("language"),"",dropdown("language",value.language==="system"?tr("system"):value.language==="en"?"English":"简体中文"))+'</div></section>'+
    '<section><p class="es-label">AI</p><div class="es-card">'+(root.eggistSetup?field(language()==='en'?'AI connections':'AI 连接','',button(language()==='en'?'Configure':'配置','connections')):'')+field(tr("model"),mStatus,dropdown("model",modelName,checking||!models.length))+field(tr("agent"),aStatus,dropdown("agent",health?.connected?(value.defaultAgent==="codex"?"Codex":"ChatGPT"):tr("unselected"),checking||!health?.connected))+'</div><p class="es-note">'+esc(tr("effect"))+'</p></section>'+
    '<section><p class="es-label">'+esc(tr("data"))+'</p><div class="es-card">'+field(tr("local"),nearFull?subtitle(tr("nearFull")):"",localRight)+(nearFull?'<div class="es-meter"><span style="width:'+Math.min(100,localBytes/(5*1024*1024)*100)+'%"></span></div>':'')+
+   (storage?.sessions?.length?field(tr("native"),subtitle(tr("nativeHint"))+'<select aria-label="'+esc(tr("native"))+'" id="es-native" style="width:100%;max-width:290px">'+storage.sessions.map(n=>'<option value="'+esc(n)+'">'+esc(n.slice(8,27).replace('T',' ')+' · '+n.slice(-14,-6))+'</option>').join('')+'</select>',button("JSONL","native")):"")+
    field(tr("export"),subtitle(tr("exportHint")),button(tr("exportButton"),"export","","download"))+field(tr("import"),subtitle(tr("importHint")),button(tr("choose"),"choose","","file-import"))+
    field(tr("clear"),subtitle(tr("clearHint")),button(tr("clearButton"),"clear","is-danger","trash"))+'</div></section></div>';
  }
@@ -136,7 +137,7 @@
  function importScreen(){
   const bad=screen==="invalid";
   const meta=fileInfo||{};
-  return '<div class="es-file-card">'+ico("file")+'<div><strong>'+esc(meta.name||"save.json")+'</strong><small>'+esc(preview?.exportedAt?new Date(preview.exportedAt).toLocaleString(language()):"")+(preview?.exportedAt?' · ':"")+esc(bytes(meta.size||preview?.bytes||0))+(preview?.version?' · Eggist '+esc(preview.version):"")+'</small></div><span class="es-badge '+(bad?"is-red":"is-green")+'">'+esc(tr(bad?"invalid":"valid"))+'</span></div>'+
+  return '<div class="es-file-card">'+ico("file")+'<div><strong>'+esc(meta.name||"save.jsonl")+'</strong><small>'+esc(preview?.exportedAt?new Date(preview.exportedAt).toLocaleString(language()):"")+(preview?.exportedAt?' · ':"")+esc(bytes(meta.size||preview?.bytes||0))+(preview?.version?' · Eggist '+esc(preview.version):"")+'</small></div><span class="es-badge '+(bad?"is-red":"is-green")+'">'+esc(tr(bad?"invalid":"valid"))+'</span></div>'+
    (bad?'<div class="es-callout is-red" role="alert">'+esc(notice)+'</div>':'<p class="es-label es-import-label">'+esc(tr("replaces"))+'</p>'+countsHTML(preview?.counts)+'<div class="es-callout">'+esc(tr("backup"))+'</div>');
  }
  function clearScreen(){
@@ -150,7 +151,7 @@
   let content=screen==="main"?main():screen==="clear"?clearScreen():screen==="import"||screen==="invalid"?importScreen():'<div class="es-success"><span>'+ico("check")+'</span><h2>'+esc(tr("imported"))+'</h2><p>'+esc(tr("importFinish",{n:preview?.counts.projects||0}))+'</p></div>';
   const footerText=screen==="main"||screen==="success"?tr("footer"):screen==="clear"?tr("destructive"):screen==="invalid"?tr("invalidHint"):tr("localOnly");
   const actions=screen==="main"?button(tr("done"),"close","is-primary"):screen==="success"?button(tr("done"),"finish-import","is-primary"):screen==="clear"?button(tr("cancel"),"back")+button(tr("clear"),"confirm-clear","is-danger-solid"):screen==="invalid"?button(tr("back"),"back")+button(tr("retryFile"),"choose","is-primary","file-import"):button(tr("cancel"),"back")+button(tr("replace"),"confirm-import","is-primary");
-  dialog.innerHTML='<header class="es-header">'+(screen!=="main"&&screen!=="success"?'<button type="button" class="es-back" data-setting-action="back" aria-label="'+esc(tr("back"))+'">'+ico("chevron-left")+'</button>':"")+'<h1 id="egg-settings-title">'+esc(title)+'</h1><button type="button" class="es-close" data-setting-action="close" aria-label="'+esc(tr("close"))+'">'+ico("x")+'</button></header><div class="es-body">'+content+(notice&&screen!=="invalid"?'<div class="es-notice" role="status">'+esc(notice)+'</div>':'')+'</div><footer class="es-footer"><small>'+esc(footerText)+'</small><div>'+actions+'</div></footer><input type="file" accept=".json,.gz,application/json,application/gzip" class="es-file-input" hidden>';
+  dialog.innerHTML='<header class="es-header">'+(screen!=="main"&&screen!=="success"?'<button type="button" class="es-back" data-setting-action="back" aria-label="'+esc(tr("back"))+'">'+ico("chevron-left")+'</button>':"")+'<h1 id="egg-settings-title">'+esc(title)+'</h1><button type="button" class="es-close" data-setting-action="close" aria-label="'+esc(tr("close"))+'">'+ico("x")+'</button></header><div class="es-body">'+content+(notice&&screen!=="invalid"?'<div class="es-notice" role="status">'+esc(notice)+'</div>':'')+'</div><footer class="es-footer"><small>'+esc(footerText)+'</small><div>'+actions+'</div></footer><input type="file" accept=".jsonl,application/x-ndjson" class="es-file-input" hidden>';
   dialog.querySelector(".es-body").scrollTop=scroll;
   if(focusMenu)dialog.querySelector('[data-setting-menu="'+focusMenu+'"]')?.focus({preventScroll:true});
   else if(focusAction)dialog.querySelector('[data-setting-action="'+focusAction+'"]')?.focus({preventScroll:true});
@@ -159,25 +160,24 @@
  async function readFile(file){
   if(busy)return;menu=null;fileInfo={name:file.name,size:file.size};preview=null;notice="";busy=true;
   try{
-   if(file.size>256*1024*1024)throw Error(tr("tooLarge"));let archive;
-   try{let text;if(/\.gz$/i.test(file.name)||new Uint8Array(await file.slice(0,2).arrayBuffer()).join(',')==='31,139'){const reader=file.stream().pipeThrough(new DecompressionStream('gzip')).getReader(),chunks=[];let total=0;while(true){const {done,value}=await reader.read();if(done)break;total+=value.length;if(total>256*1024*1024){await reader.cancel();throw Error(tr("tooLarge"));}chunks.push(value);}text=await new Blob(chunks).text();}else text=await file.text();archive=JSON.parse(text);}catch{throw Error(tr("badJson"));}
-   await request("import/inspect",{archive});
-   Store.prepareSnapshot(archive.stores?.state||archive);
-   await flush();preview=await request("import/preview",{archive,name:file.name});screen="import";
+   await flush();
+   const r=await fetch(base+"/settings/import/preview",{method:"POST",headers:{"Content-Type":"application/x-ndjson"},body:file});
+   const data=await r.json();
+   if(!r.ok)throw Error(tr("badJson"));
+   Store.prepareSnapshot(data.state);delete data.state;preview=data;screen="import";
   }catch(e){screen="invalid";notice=errorText(e.message);}
   finally{busy=false;render();}
  }
  async function exportSave(){
   if(busy)return;busy=true;menu=null;notice="";render();
   try{
-   let archive;
-   try{archive=await request("export",{state:payload()});}
-   catch{archive={app:"Eggist",version:"0.9.4",exportedAt:new Date().toISOString(),...payload()};notice=tr("partial");}
-   let blob=new Blob([JSON.stringify(archive)],{type:"application/json"}),compressed=false;
-   if(typeof CompressionStream!=="undefined"){blob=await new Response(blob.stream().pipeThrough(new CompressionStream('gzip'))).blob();compressed=true;}
+   await flush();
+   const response=await fetch(base+"/settings/export",{method:"POST",cache:"no-store"});
+   if(!response.ok)throw Error((await response.json()).message);
+   const blob=await response.blob();
    const a=document.createElement("a"),url=URL.createObjectURL(blob);
-   a.href=url;a.download="eggist-save-"+new Date().toISOString().slice(0,10)+(compressed?".json.gz":".json");document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),30000);
-   notice=(notice?notice+" ":"")+tr("exported");
+   a.href=url;a.download="eggist-save-"+new Date().toISOString().slice(0,10)+".jsonl";document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),30000);
+   notice=tr("exported");
   }catch(e){notice=tr("exportError")+" · "+e.message;}finally{busy=false;render();}
  }
  async function action(name){
@@ -185,6 +185,10 @@
   if(name==="close"){if(busy)return;dialog.close();return;}
   if(name==="back"){if(busy)return;screen="main";menu=null;notice="";render();return;}
   if(name==="choose"){dialog.querySelector(".es-file-input").click();return;}
+  if(name==="native"){
+   const a=document.createElement("a");a.download=dialog.querySelector("#es-native").value;
+   a.href=base+"/settings/session/"+encodeURIComponent(a.download);a.click();return;
+  }
   if(name==="export")return exportSave();
   if(name==="recheck"){menu=null;return probe();}
   if(name==="clear"){menu=null;await flush();storage=await request("storage");screen="clear";notice="";render();return;}

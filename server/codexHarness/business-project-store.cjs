@@ -20,7 +20,7 @@ class BusinessProjectStore extends ProjectStore {
   constructor({ dataDir, workCwd, now = Date.now } = {}) {
     super(dataDir);
     this.dir = path.join(this.dir, "project-ai");
-    this.file = path.join(this.dir, "projects-and-topics.json");
+    this.file = path.join(this.dir, "projects-and-topics.jsonl");
     this.ownersDir = path.join(this.dir, "thread-owners");
     this.timingFailures = new Map();
     this.workCwd = workCwd;
@@ -31,7 +31,7 @@ class BusinessProjectStore extends ProjectStore {
   read() {
     if (!fs.existsSync(this.file)) return { version: 1, projects: [], threads: {} };
     let data;
-    try { data = JSON.parse(fs.readFileSync(this.file, "utf8")); }
+    try { data = require("../jsonl.cjs").read(this.file); }
     catch { throw Error("项目 AI 记录无法读取，已保留原文件"); }
     if (data?.version !== 1 || !Array.isArray(data.projects) || !data.threads ||
         typeof data.threads !== "object" || Array.isArray(data.threads)) {
