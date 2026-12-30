@@ -1,6 +1,6 @@
 "use strict";
 window.WorkReader = (() => {
-  const url = (location.protocol==="file:"?"http://localhost:3001":"")+"/work-projects/chat";
+  const url = (location.protocol==="file:"?"http://localhost:41783":"")+"/work-projects/chat";
   const marker="\n\n【Eggist 只读 Work 参考记录】\n";
   const date = ms => ms ? new Date(ms).toLocaleDateString("zh-CN") : "时间未知";
   async function query(data,signal) {

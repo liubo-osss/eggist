@@ -1,4 +1,4 @@
-/* Business AI sessions. The independent Codex/ChatGPT test frontend is untouched. */
+/* Business AI sessions. */
 (function (root, factory) {
   const api = factory();
   if (typeof module === "object" && module.exports) module.exports = api;
@@ -23,8 +23,11 @@
     if(!item)return "等待任务开始";
     const labels={reasoning:"思考",command_execution:"执行命令",file_change:"修改文件",mcp_tool_call:"调用工具",web_search:"搜索",agent_message:"回复"};
     const label=labels[item.type] || "处理中";
-    const text=String(item.text || item.command || item.query || item.tool || "").replace(/\s+/g," ").trim();
-    return Array.from(label+(text ? " · "+text : "")).slice(0,12).join("")+"…";
+    if(!['agent_message','reasoning'].includes(item.type)||!item.text)return label;
+    const text=String(item.text).replace(/\s+/g,' ').trim();
+    if(/pwsh|powershell|cmd\.exe|[{};]|[A-Z]:\\/i.test(text))return label;
+    const brief=Array.from(label+' · '+text);
+    return brief.slice(0,12).join('')+(brief.length>12?'…':'');
   }
   function eventPart(item) {
     const kinds={image:'image',activity:'activity',plan:'plan',todo_list:'todo',agent_message:"message",reasoning:"reasoning",command_execution:"command",file_change:"file",mcp_tool_call:"mcp",web_search:"search"};
@@ -51,7 +54,7 @@
     }finally {await reader.cancel().catch(()=>{});reader.releaseLock();}
   }
   function create(options={}) {
-    const base=typeof location!=="undefined"&&location.protocol==="file:"?"http://localhost:3001":"";
+    const base=typeof location!=="undefined"&&location.protocol==="file:"?"http://localhost:41783":"";
     const request=options.request || (async(route,opts={})=>{
       const response=await fetch(base+"/workspace/ai/"+route,{cache:"no-store",signal:AbortSignal.timeout(25000),...opts,
         headers:{"Content-Type":"application/json",...opts.headers},...(opts.body&&typeof opts.body!=="string"?{body:JSON.stringify(opts.body)}:{})});
@@ -248,6 +251,7 @@
       '<span class="port left" data-port="left" data-id="'+esc(card.id)+'"></span><span class="port right" data-port="right" data-id="'+esc(card.id)+'"></span></div>';
   }
   function partsHTML(parts,markdown) {
+    if(typeof ContentUI!=='undefined'&&ContentUI.parts)return ContentUI.parts(parts,markdown);
     return (parts||[]).map(part=>{
       if(typeof ContentUI!=='undefined')return ContentUI.part(part,markdown);
       if(['todo','todo_list','plan'].includes(part.kind))return '<section>'+esc(part.text||'')+(part.items||[]).map(i=>'<div>'+esc(i.text||i.step||'')+'</div>').join('')+'</section>';
@@ -257,7 +261,7 @@
       const title=part.command || part.query || part.tool || label;
       if (part.kind === 'search') return '<details class="pa-search" data-part-id="'+esc(part.id)+'"><summary>搜索网页</summary><div>'+esc(title)+'</div></details>';
       const detail=part.output || (part.changes?JSON.stringify(part.changes,null,2):part.result?JSON.stringify(part.result,null,2):"");
-      return '<details class="pa-process" data-part-id="'+esc(part.id)+'"><summary><span>'+esc(label)+'</span><code>'+esc(title)+'</code></summary>'+(detail?'<pre>'+esc(detail)+'</pre>':"")+'</details>';
+      return '<details class="pa-process" data-part-id="'+esc(part.id)+'"><summary>'+esc(label)+'</summary><pre>'+esc(title)+'</pre>'+(detail?'<pre>'+esc(detail)+'</pre>':"")+'</details>';
     }).join("");
   }
   function controlsHTML(card,icon) {
@@ -268,9 +272,11 @@
       '<span class="spacer"></span><button class="btn sm" data-project-ai-action="rename"'+attrs+' aria-label="重命名话题">'+icon('i-edit')+'</button><button class="btn sm" data-project-ai-action="sync"'+attrs+' aria-label="刷新工作状态">'+icon('i-refresh')+'</button>'+
       (busy?'<button class="btn sm" data-project-ai-action="stop"'+attrs+'>停止</button>':"")+'</div>'+
       (card.aiApprovals||[]).map(approval=>'<div class="pa-approval" data-approval-id="'+esc(approval.id)+'"><b>'+esc(approval.title || '需要你的审批')+'</b>'+
+        (approval.command||approval.cwd||approval.changes||approval.permissions?'<details><summary>查看请求详情</summary>':'')+
         (approval.command?'<pre>'+esc(approval.command)+'</pre>':'')+(approval.cwd?'<p>工作目录：'+esc(approval.cwd)+'</p>':'')+
         (approval.changes?'<pre>'+esc(JSON.stringify(approval.changes,null,2))+'</pre>':'')+
         (approval.permissions?'<pre>'+esc(JSON.stringify(approval.permissions,null,2))+'</pre>':'')+
+        (approval.command||approval.cwd||approval.changes||approval.permissions?'</details>':'')+
         (approval.kind==='input'?(approval.questions||[]).map((q,index)=>'<label class="pa-question"><span>'+esc(q.question||q.header||q.id)+'</span><input data-ai-question="'+esc(q.id)+'" '+(q.isSecret?'type="password"':'type="text"')+' list="pa-question-'+esc(approval.id)+'-'+index+'" autocomplete="off" required><datalist id="pa-question-'+esc(approval.id)+'-'+index+'">'+(q.options||[]).map(option=>'<option value="'+esc(option.label)+'">'+esc(option.description||'')+'</option>').join('')+'</datalist></label>').join('')+
           '<button class="btn sm" data-project-ai-action="answer"'+attrs+' data-approval-id="'+esc(approval.id)+'">提交回答</button>':
           ['accept','decline'].map(decision=>'<button class="btn sm" data-project-ai-action="approve"'+attrs+' data-approval-id="'+esc(approval.id)+'" data-decision="'+decision+'">'+(decision==='accept'?'允许本次':'拒绝')+'</button>').join(''))+'</div>').join('')+

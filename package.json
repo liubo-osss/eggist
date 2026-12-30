@@ -9,6 +9,7 @@
     "build:desktop": "node desktop/build.cjs"
   },
   "devDependencies": {
-    "electron": "45.7.0"
+    "electron": "45.7.0",
+    "resedit": "2.0.3"
   }
 }

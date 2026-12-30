@@ -2,7 +2,10 @@
 // Eggist projections only. Codex rollout files never pass through this codec.
 const fs=require("node:fs"),path=require("node:path");
 const {randomUUID,createHash}=require("node:crypto");
-const files={state:"state.jsonl",workProjects:"work-projects.jsonl",workBoard:"work-board/projects-and-topics.jsonl",projectAI:"project-ai/projects-and-topics.jsonl",codeProjects:"codex-projects.jsonl",chatProjects:"chat-projects.jsonl",chatgpt:"chatgpt.jsonl",codex:"codex.jsonl",media:"media/index.jsonl"};
+const files={agentDesk:"agent-desk.jsonl",state:"state.jsonl",workProjects:"work-projects.jsonl",workBoard:"work-board/projects-and-topics.jsonl",projectAI:"project-ai/projects-and-topics.jsonl",codeProjects:"codex-projects.jsonl",chatProjects:"chat-projects.jsonl",chatgpt:"chatgpt.jsonl",codex:"codex.jsonl",media:"media/index.jsonl"};
+files.botSessions="bot-sessions/projects-and-topics.jsonl";
+files.botPatrol="bot-sessions/patrol.jsonl";
+files.botWatch="bot-sessions/watch.jsonl";
 const maps=new Set(["threads","drafts","workHistory"]);
 const lists=new Set(["projects","cards","links","messages","turns","sessions","legacySessions","notifications","results","chats","pendingRuns"]);
 function* records(data,keys=[],media=false){
@@ -39,23 +42,24 @@ function write(file,data){
     fs.renameSync(tmp,file);
   }finally{if(fs.existsSync(tmp))fs.unlinkSync(tmp);}
 }
-function* lines(file){
+function* lines(file,start=0,end=Infinity){
   const fd=fs.openSync(file,"r"),buf=Buffer.alloc(256*1024);
   const decoder=new (require("node:string_decoder").StringDecoder)("utf8");
   let tail="";
   try{
     let size;
-    while((size=fs.readSync(fd,buf,0,buf.length,null))){
+    while(start<end&&(size=fs.readSync(fd,buf,0,Math.min(buf.length,end-start),start))){
+      start+=size;
       const parts=(tail+decoder.write(buf.subarray(0,size))).split("\n");
       tail=parts.pop();
       yield* parts;
     }
-    if(tail||decoder.end())throw Error("JSONL 行不完整");
+    if(tail||decoder.end()||(end!==Infinity&&start!==end))throw Error("JSONL 行不完整");
   }finally{fs.closeSync(fd);}
 }
-function read(file){
+function read(file,ranges){
   const digest=createHash("sha256");
-  let root,count=0,done=false;
+  let root,count=0,done=false,offset=0;
   const invalid=()=>{throw Error("Eggist JSONL 损坏或不完整，已保留原文件");};
   for(const line of lines(file)){
     if(done)invalid();
@@ -64,7 +68,10 @@ function read(file){
       if(!count||r.count!==count||r.sha256!==digest.digest("hex"))invalid();
       done=true;continue;
     }
-    digest.update(line).update("\n");
+    const bytes=ranges?Buffer.from(line):line;
+    digest.update(bytes).update("\n");
+    const start=offset;
+    offset+=bytes.length+1;
     const keys=r.path;
     if(!Array.isArray(keys)||keys.length>16||keys.some(k=>typeof k!=="string"||["__proto__","prototype","constructor"].includes(k))||!Object.hasOwn(r,"value"))invalid();
     if(!count++){
@@ -78,6 +85,12 @@ function read(file){
       parent=parent[k];
     }
     if(Array.isArray(parent)?last!==String(parent.length):Object.hasOwn(parent,last)&&!(last==="board"&&Object.keys(parent[last]).length===0))invalid();
+    if(ranges&&Array.isArray(parent)&&['messages','turns'].includes(keys.at(-1))){
+      let range=ranges.get(parent);
+      if(!range)ranges.set(parent,range={start,end:start,count:0});
+      if(range.end!==start)range.fragmented=true;
+      range.end=offset;range.count++;
+    }
     parent[last]=r.value;
   }
   if(!done)invalid();

@@ -3,14 +3,15 @@
 const {EventEmitter} = require("node:events");
 const {resolveRuntime,launch} = require("./runtime.cjs");
 
-const METHODS = new Set(["config/read","configRequirements/read","model/list","account/read","account/login/start","account/login/cancel",
+const METHODS = new Set(["config/read","configRequirements/read","model/list","account/read","account/rateLimits/read","account/login/start","account/login/cancel",
   "thread/start","thread/resume","thread/read","thread/list","thread/turns/list","thread/name/set","thread/fork","thread/archive",
-  "turn/start","turn/steer","turn/interrupt","command/exec"]);
+  "thread/inject_items","thread/unsubscribe","turn/start","turn/steer","turn/interrupt","command/exec"]);
 
 class AppServerClient extends EventEmitter {
-  constructor({runtime=resolveRuntime(),spawn=launch}={}) {
+  constructor({runtime=resolveRuntime(),spawn=launch,experimentalApi=false}={}) {
     super();
     this.runtime=runtime;
+    this.experimentalApi=experimentalApi;
     this.spawn=spawn;
     this.pending=new Map();
     this.sequence=0;
@@ -55,7 +56,7 @@ class AppServerClient extends EventEmitter {
         }
       }
     });
-    this.ready=this.request("initialize",{clientInfo:{name:"eggist",version:"2.0.0"},capabilities:{experimentalApi:false}})
+    this.ready=this.request("initialize",{clientInfo:{name:"eggist",version:"2.0.0"},capabilities:{experimentalApi:this.experimentalApi}})
       .then(()=>{if (this.child!==child) throw Error("Codex 连接已结束");this.write({method:"initialized"});})
       .catch(error=>{this.disconnect(child);throw error;});
     return this.ready;

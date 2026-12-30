@@ -14,7 +14,7 @@ const Store = (() => {
   const state = {
     projects: [],
     activeProjectId: null,
-    view: "workspace",           // workspace | home | results | history
+    view: "home",                // workspace | home | results | history
     mode: "chat",                 // board | chat | split
     sidebarCollapsed: false,
     sidebarOpen: false,
@@ -246,7 +246,7 @@ const Store = (() => {
   }
   function storageUrl(name) {
     const base = typeof location !== "undefined" && location.protocol === "file:"
-      ? "http://localhost:3001" : "";
+      ? "http://localhost:41783" : "";
     return base + "/storage/" + name;
   }
   let diskTimer = null;

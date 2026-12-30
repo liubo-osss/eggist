@@ -10,9 +10,12 @@ const {createCredentialStore}=require('./credential-store.cjs');
 const {validateApiKey}=require('./validate-api.cjs');
 const {configure}=require('../server/desktop-control.cjs');
 const root=path.resolve(__dirname,'..');
+const syncFrontend=require('./sync-frontend.cjs');
 const data=process.env.EGGIST_DATA_DIR||path.join(os.homedir(),'.eggist');
-const base='http://127.0.0.1:'+(process.env.PORT||3001);
-let win,child,closing=false,canClose=false;
+const preferredPort=Number(process.env.PORT||41783);
+const origin=port=>'http://127.0.0.1:'+port;
+let base=origin(preferredPort);
+let win,child,tinyWindow,closing=false,canClose=false;
 let setupGeneration=0;
 const credentials=createCredentialStore({safeStorage,dir:data});
 const setupFile=path.join(data,'desktop-setup.json');
@@ -34,15 +37,14 @@ function sendConfig(key){
 app.setName('Eggist');
 app.setPath('userData',process.env.EGGIST_DESKTOP_PROFILE||path.join(app.getPath('appData'),'Eggist'));
 app.setAppUserModelId('com.eggist.desktop');
-function get(url){return new Promise((resolve,reject)=>{const req=http.get(url,res=>{const chunks=[];res.on('data',c=>chunks.push(c));res.on('end',()=>resolve({status:res.statusCode,body:Buffer.concat(chunks)}));});req.setTimeout(1600,()=>req.destroy(Error('连接超时')));req.on('error',reject);});}
+function get(url){return new Promise((resolve,reject)=>{const req=http.get(url,res=>{const chunks=[];res.on('data',c=>chunks.push(c));res.on('end',()=>resolve({status:res.statusCode,instanceId:res.headers['x-eggist-instance'],body:Buffer.concat(chunks)}));res.on('error',reject);});req.setTimeout(5000,()=>req.destroy(Error('连接超时')));req.on('error',reject);});}
 function hash(bytes){return crypto.createHash('sha256').update(bytes).digest('hex');}
 async function compatible(){
-  const res=await get(base+'/index.html');
-  if(res.status!==200||hash(res.body)!==hash(fs.readFileSync(path.join(root,'index.html'))))throw Error('端口已被其他版本或程序占用，请先关闭旧服务再打开 Eggist。');
-  const js=await get(base+'/content-ui.js');
-  if(js.status!==200)throw Error('现有 Eggist 服务版本较旧，请先关闭旧服务。');
-  const setup=await get(base+'/first-run.js');
-  if(setup.status!==200||hash(setup.body)!==hash(fs.readFileSync(path.join(root,'first-run.js'))))throw Error('现有 Eggist 服务版本较旧，请先关闭旧服务。');
+  for(const name of ['index.html','first-run.js','content-ui.js','app.js','styles.css','agent-desk.js','agent-desk.css']){
+    const response=await get(base+'/'+name);
+    if(response.status!==200||hash(response.body)!==hash(fs.readFileSync(path.join(root,name))))
+      throw Error('当前端口提供的是另一份界面文件，请在任务完成后关闭旧服务再试。');
+  }
 }
 function environment(){
   const env={...process.env};
@@ -54,39 +56,118 @@ function environment(){
   env.EGGIST_HOST='127.0.0.1';env.EGGIST_DATA_DIR=data;
   return env;
 }
+async function reuseService(){
+  if(!fs.existsSync(controlFile))return false;
+  let saved;
+  try{saved=JSON.parse(safeStorage.decryptString(fs.readFileSync(controlFile)));}catch{return false;}
+  if(!Number.isInteger(saved.port)||saved.port<1||saved.port>65535||!saved.instanceId)return false;
+  const address=origin(saved.port);
+  let response;
+  try{response=await get(address+'/health');}
+  catch(e){
+    if(e.code==='ECONNREFUSED')return false;
+    throw Error('上次的 Eggist 后台暂时没有响应，请稍后重试。');
+  }
+  if(response.instanceId!==saved.instanceId)return false;
+  base=address;
+  await compatible();
+  return true;
+}
 async function service(){
-  let available=false;
-  try{await get(base+'/health');available=true;}catch{}
-  if(available){await compatible();return;}
+  syncFrontend();
+  if(await reuseService())return;
   const node=app.isPackaged?path.join(process.resourcesPath,'runtime','node.exe'):'node.exe';
   fs.mkdirSync(data,{recursive:true});
   if(!safeStorage.isEncryptionAvailable())throw Error('系统加密不可用，无法启动安全配置服务');
   const token=crypto.randomBytes(32).toString('hex');
   const pipe=process.platform==='win32'?'\\\\.\\pipe\\eggist-'+crypto.randomBytes(24).toString('hex'):path.join(data,'eggist-'+crypto.randomBytes(12).toString('hex')+'.sock');
-  const controlTemp=controlFile+'.'+crypto.randomUUID()+'.tmp';
-  fs.writeFileSync(controlTemp,safeStorage.encryptString(JSON.stringify({pipe,token})),{flag:'wx',mode:0o600});fs.renameSync(controlTemp,controlFile);
   const log=fs.openSync(path.join(data,'desktop-service.log'),'a');
-  child=spawn(node,[path.join(root,'server','proxy.js')],{cwd:root,env:{...environment(),EGGIST_CONTROL_PIPE:pipe,EGGIST_CONTROL_TOKEN:token},detached:true,windowsHide:true,stdio:['ignore',log,log]});
+  child=spawn(node,[path.join(root,'server','proxy.js')],{cwd:root,env:{...environment(),PORT:String(preferredPort),EGGIST_CONTROL_PIPE:pipe,EGGIST_CONTROL_TOKEN:token},detached:true,windowsHide:true,stdio:['ignore',log,log,'ipc']});
   child.unref();
   fs.closeSync(log);
-  let failed;
-  child.on('error',e=>{failed=e;});
-  child.on('exit',code=>{if(code!==null)failed=Error('后台服务已退出，代码 '+code);if(win&&!closing)dialog.showMessageBox(win,{type:'error',message:'Eggist 后台服务已停止',detail:'请关闭客户端后重新打开。日志保存在 '+path.join(data,'desktop-service.log')});});
-  for(let i=0;i<80;i++){
-    if(failed)throw failed;
-    try{await compatible();if(credentials.exists())await sendConfig(credentials.read());return;}catch(e){if(/占用|较旧|加密|配置超时/.test(e.message))throw e;}
-    await new Promise(r=>setTimeout(r,150));
+  let timer;
+  try{
+    const {port,instanceId}=await new Promise((resolve,reject)=>{
+      timer=setTimeout(()=>reject(Error('后台服务启动超时，请查看 '+path.join(data,'desktop-service.log'))),30000);
+      child.once('error',reject);
+      child.once('exit',code=>{
+        reject(Error('后台服务已退出，代码 '+code+'。日志位于 '+path.join(data,'desktop-service.log')));
+        if(win&&!closing)dialog.showMessageBox(win,{type:'error',message:'Eggist 后台服务已停止',detail:'请关闭客户端后重新打开。日志保存在 '+path.join(data,'desktop-service.log')});
+      });
+      child.on('message',msg=>{
+        if(msg?.type==='eggist-ready'&&Number.isInteger(msg.port)&&msg.instanceId)resolve(msg);
+        if(msg?.type==='eggist-error')reject(Error('后台服务未能监听本机端口，错误 '+msg.code));
+      });
+    });
+    if(child.connected)child.disconnect();
+    base=origin(port);
+    await compatible();
+    const controlTemp=controlFile+'.'+crypto.randomUUID()+'.tmp';
+    fs.writeFileSync(controlTemp,safeStorage.encryptString(JSON.stringify({pipe,token,port,instanceId})),{flag:'wx',mode:0o600});
+    fs.renameSync(controlTemp,controlFile);
+    if(credentials.exists())await sendConfig(credentials.read());
+  }catch(e){
+    if(child.pid&&child.exitCode===null)child.kill();
+    throw e;
+  }finally{
+    clearTimeout(timer);
   }
-  throw Error('后台服务启动超时，请查看 '+path.join(data,'desktop-service.log'));
 }
 function openExternal(url){try{if(['https:','http:','mailto:'].includes(new URL(url).protocol))shell.openExternal(url).catch(()=>{});}catch{}}
+function installMenu(window){
+  const contents=window.webContents;
+  let refreshing=false;
+  async function refresh(){
+    if(refreshing||closing||contents.isDestroyed()||contents.isLoadingMainFrame())return;
+    refreshing=true;
+    let timer;
+    try{
+      syncFrontend();
+      await compatible();
+      if(closing||contents.isDestroyed())return;
+      const reason=await Promise.race([
+        contents.executeJavaScript('window.prepareEggistRefresh ? window.prepareEggistRefresh() : "界面尚未就绪，请稍后再试。"'),
+        new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('保存超时，已保留当前页面。')),8000);})
+      ]);
+      if(reason)throw Error(reason);
+      if(!closing&&!contents.isDestroyed())contents.reloadIgnoringCache();
+    }catch(error){
+      if(!closing&&!window.isDestroyed())await dialog.showMessageBox(window,{
+        type:'warning',message:'暂未刷新 Eggist',detail:error.message,buttons:['返回 Eggist']
+      });
+    }finally{clearTimeout(timer);refreshing=false;}
+  }
+  contents.ipc.on('eggist-refresh',event=>{
+    validateSender(event);
+    void refresh();
+  });
+  contents.on('before-input-event',(event,input)=>{
+    const shortcut=(input.key==='F5'&&!input.control)||(input.code==='KeyR'&&input.control);
+    if(input.type==='keyDown'&&shortcut&&!input.alt&&!input.meta&&!input.shift&&!input.isComposing){
+      event.preventDefault();
+      if(!input.isAutoRepeat)void refresh();
+    }
+  });
+}
 async function createWindow(){
   let saved={};try{saved=JSON.parse(fs.readFileSync(path.join(app.getPath('userData'),'window.json'),'utf8'));}catch{}
   const bounds=saved.bounds||{};
   const visible=Number.isFinite(bounds.x)&&Number.isFinite(bounds.y)&&screen.getAllDisplays().some(d=>bounds.x<d.workArea.x+d.workArea.width&&bounds.x+(bounds.width||1300)>d.workArea.x&&bounds.y<d.workArea.y+d.workArea.height&&bounds.y+80>d.workArea.y);
-  win=new BrowserWindow({width:1300,height:860,minWidth:960,minHeight:640,...(visible?bounds:{}),show:false,title:'Eggist',icon:path.join(root,'desktop','eggist.ico'),backgroundColor:'#f5f5f7',autoHideMenuBar:true,webPreferences:{preload:path.join(__dirname,'preload.cjs'),nodeIntegration:false,contextIsolation:true,sandbox:true}});
   Menu.setApplicationMenu(null);
-  win.webContents.session.setPermissionRequestHandler((_wc,permission,callback)=>callback(['clipboard-sanitized-write','fullscreen'].includes(permission)));
+  win=new BrowserWindow({
+    width:1300,height:860,minWidth:require('./tiny.cjs').narrow,minHeight:640,...(visible?bounds:{}),
+    show:false,title:'Eggist',icon:path.join(root,'desktop','eggist.ico'),backgroundColor:'#ffffff',
+    titleBarStyle:'hidden',titleBarOverlay:{color:'#ffffff',symbolColor:'#242428',height:36},
+    webPreferences:{preload:path.join(__dirname,'preload.cjs'),nodeIntegration:false,contextIsolation:true,sandbox:true}
+  });
+  installMenu(win);
+  tinyWindow=require('./tiny.cjs').install(win,screen,saved);
+  const contents=win.webContents;
+  contents.session.setPermissionRequestHandler((wc,permission,callback,details)=>{
+    const localNotification=permission==='notifications'&&wc===contents&&!wc.isDestroyed()&&
+      wc.getURL().startsWith(base+'/')&&details.requestingUrl?.startsWith(base+'/')&&details.isMainFrame!==false;
+    callback(!!localNotification||['clipboard-sanitized-write','fullscreen'].includes(permission));
+  });
   win.webContents.setWindowOpenHandler(({url})=>{openExternal(url);return {action:'deny'};});
   win.webContents.on('will-navigate',(event,url)=>{if(new URL(url).origin!==base){event.preventDefault();openExternal(url);}});
   win.on('page-title-updated',event=>event.preventDefault());
@@ -101,7 +182,7 @@ async function createWindow(){
       win.close();
       return;
     }
-    fs.mkdirSync(app.getPath('userData'),{recursive:true});fs.writeFileSync(path.join(app.getPath('userData'),'window.json'),JSON.stringify({bounds:win.getNormalBounds(),maximized:win.isMaximized()}));
+    fs.mkdirSync(app.getPath('userData'),{recursive:true});fs.writeFileSync(path.join(app.getPath('userData'),'window.json'),JSON.stringify(tinyWindow.save()));
   });
   if(!fs.existsSync(path.join(data,'state.jsonl')))await win.webContents.session.clearCache();
   await win.loadURL(base+'/index.html');
@@ -115,12 +196,66 @@ async function createWindow(){
 }
 if(!app.requestSingleInstanceLock()){app.quit();}else{
   app.on('second-instance',()=>{if(win){if(win.isMinimized())win.restore();win.show();win.focus();}});
-  app.whenReady().then(async()=>{try{await service();await createWindow();}catch(e){dialog.showErrorBox('Eggist 无法启动',e.message);app.quit();}});
+  app.whenReady().then(async()=>{
+    if(process.platform==='win32'){
+      try{chatGPTLauncher.warm();}catch{ /* Retry on the first explicit navigation. */ }
+    }
+    try{await service();await createWindow();}catch(e){dialog.showErrorBox('Eggist 无法启动',e.message);app.quit();}
+  });
   app.on('window-all-closed',()=>app.quit());
   // The service stays available for browser sessions and running AI tasks.
-  app.on('will-quit',()=>{closing=true;child?.unref();});
+  app.on('will-quit',()=>{closing=true;chatGPTLauncher.close();child?.unref();});
 }
 function validateSender(event){if(!win||event.sender!==win.webContents||event.senderFrame!==win.webContents.mainFrame||event.senderFrame.url!==base+'/index.html')throw Error('无法验证请求来源');}
+// An earlier background service can still own ongoing work after a UI update.
+// Older services may lack activity snapshots or the completed-read endpoint.
+let activityWorker,activityPending;
+ipcMain.handle('eggist-activity',event=>{
+  validateSender(event);
+  return activityRequest('snapshot');
+});
+ipcMain.handle('eggist-read-completed',(event,entries)=>{
+  validateSender(event);
+  return activityRequest({type:'read-completed',entries});
+});
+async function activityRequest(request){
+  while(activityPending)await activityPending.catch(()=>{});
+  if(!activityWorker?.connected){
+    activityWorker=require('node:child_process').fork(path.join(root,'server','codex-activity.cjs'),[],{
+      cwd:root,env:environment(),execArgv:[],windowsHide:true,stdio:['ignore','ignore','ignore','ipc'],
+      execPath:app.isPackaged?path.join(process.resourcesPath,'runtime','node.exe'):'node.exe'
+    });
+  }
+  const worker=activityWorker;
+  activityPending=new Promise((resolve,reject)=>{
+    const finish=result=>{
+      clearTimeout(timer);
+      worker.off('message',finish);worker.off('exit',fail);worker.off('error',fail);
+      if(result)resolve(result);else reject(Error('无法读取 Codex 实时状态'));
+    };
+    const fail=()=>finish(null);
+    const timer=setTimeout(()=>{fail();if(worker.connected)worker.disconnect();},30000);
+    worker.once('message',finish);worker.once('exit',fail);worker.once('error',fail);
+    worker.send(request,err=>{if(err)fail();});
+  }).finally(()=>{activityPending=null;});
+  return activityPending;
+}
+app.on('will-quit',()=>{if(activityWorker?.connected)activityWorker.disconnect();});
+ipcMain.handle('eggist-tiny',(event,value)=>{
+ validateSender(event);
+ return typeof value==='boolean'?tinyWindow.set(value):tinyWindow.get();
+});
+const {launcher:chatGPTLauncher,createTarget}=require('./chatgpt-target.cjs');
+const chatGPTTarget=createTarget(app.getPath('userData'));
+ipcMain.handle('eggist-chatgpt-target',(event,value)=>{
+ validateSender(event);
+ return chatGPTTarget.channel(value);
+});
+ipcMain.handle('eggist-codex-link',(event,url)=>{
+ validateSender(event);
+ if(process.platform==='win32')return chatGPTTarget.open(url);
+ return shell.openExternal(require('./chatgpt-target.cjs').validateLink(url));
+});
 ipcMain.handle('eggist-setup',async(event,action,value)=>{
  validateSender(event);
  if(action==='status'){

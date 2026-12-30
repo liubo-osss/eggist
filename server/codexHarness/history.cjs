@@ -11,7 +11,7 @@ function contents(blocks,options){return (Array.isArray(blocks)?blocks:[]).map(b
 function itemPart(item,options){
  const base={id:item.id,done:item.status!=='inProgress',status:item.status};
  switch(item.type){
- case 'agentMessage':return {...base,kind:'message',text:item.text||'',official:true};
+ case 'agentMessage':return {...base,kind:'message',text:item.text||'',official:true,...(item.phase==='commentary'&&{phase:item.phase})};
  case 'reasoning':return {...base,kind:'reasoning',text:readable(item.summary)};
  case 'plan':return {...base,kind:'plan',text:item.text||'',items:item.items||[]};
  case 'commandExecution':return {...base,kind:'command',command:item.command,output:item.aggregatedOutput||'',exitCode:Number.isInteger(item.exitCode)?item.exitCode:null};

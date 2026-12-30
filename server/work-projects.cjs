@@ -19,9 +19,9 @@ class WorkProjects {
     this.discover=discover||(()=>this.discovery.list());
   }
   hostIdentity(){return HOST;}
-  read() {
+  read(ranges) {
     if(!fs.existsSync(this.file))return {version:1,projects:[]};
-    const data=require("./jsonl.cjs").read(this.file);
+    const data=require("./jsonl.cjs").read(this.file,ranges);
     if(data.version!==1 || !Array.isArray(data.projects))throw bad("WORK 项目存档无法读取，已保留原文件",500);
     return data;
   }
@@ -29,15 +29,73 @@ class WorkProjects {
     require("./jsonl.cjs").write(this.file,data);
   }
   revision(){ const stat=fs.statSync(this.file,{throwIfNoEntry:false,bigint:true});return stat?[stat.ino,stat.mtimeNs,stat.size].join(":"):""; }
-  list() {
-    return this.read().projects.map(p=>({...p,threads:undefined,count:Object.keys(p.threads || {}).length}));
+  // Build once from the checksum-verified snapshot. Writers still read a private full copy.
+  index(){
+    const rev=this.revision();
+    if(this.cachedIndex?.rev===rev)return this.cachedIndex.projects;
+    const ranges=new WeakMap(),sources=new WeakMap();
+    const {summarize}=require('./agent-desk.cjs');
+    const projects=this.read(ranges).projects;
+    projects.forEach((p,i)=>{
+      for(const [id,t] of Object.entries(p.threads||{})){
+        const field=t.messages?.length?'messages':'turns';
+        const values=t[field]||[],range=ranges.get(values);
+        sources.set(t,range&&!range.fragmented&&range.count===values.length?
+          {range,field,path:JSON.stringify(['projects',String(i),'threads',id,field])}:{values,field});
+        t.summary=summarize(t,p);
+        t.synced=!!t.turns&&(t.projectionVersion===2||(!t.turns.length&&!!t.messages?.length));
+        delete t.messages;delete t.turns;
+      }
+    });
+    if(rev!==this.revision())throw bad('工作记录已更新，请刷新',409);
+    this.cachedIndex={rev,projects,sources};
+    return projects;
   }
-  async account() {
-    const {account}=await this.client.call("account/read",{});
+  indexedMessages(thread){
+    const {rev,sources}=this.cachedIndex;
+    const source=sources.get(thread);
+    if(!source||rev!==this.revision())throw bad('工作记录已更新，请刷新',409);
+    const {range,field}=source,values=source.values||[];
+    if(range){
+      for(const line of require('./jsonl.cjs').lines(this.file,range.start,range.end)){
+        const row=JSON.parse(line);
+        if(row.path.pop()!==String(values.length)||JSON.stringify(row.path)!==source.path)
+          throw bad('原工作记录已变化',409);
+        values.push(row.value);
+      }
+      if(values.length!==range.count||rev!==this.revision())throw bad('原工作记录已变化',409);
+    }
+    return field==='messages'?values:messagesFor(values);
+  }
+  list() {
+    return this.index().map(p=>({...p,threads:undefined,count:Object.keys(p.threads || {}).length}));
+  }
+  async account(client=this.client) {
+    const {account}=await client.call("account/read",{});
     if(!account)throw bad("Codex 尚未登录，请在 Codex 中登录后重试",503);
     const identity=account.accountId || account.email;
     if(!identity)throw bad("无法确认当前 Codex 账号，暂不同步会话",503);
     return hash(identity);
+  }
+  async quota() {
+    if(!this.quotaRequest){
+      this.quotaRequest=this.readQuota().finally(()=>{this.quotaRequest=null;});
+    }
+    return this.quotaRequest;
+  }
+  async readQuota() {
+    try {
+      const result=await this.client.call("account/rateLimits/read",{excludeResetCreditDetails:true},12000);
+      const snapshot=result?.rateLimitsByLimitId?.codex ?? result?.rateLimits;
+      // Do not substitute a model-specific bucket or a different account's data.
+      if(!snapshot || (snapshot.limitId && snapshot.limitId!=="codex"))return {usedPercent:null};
+      const window=snapshot.primary ?? snapshot.secondary;
+      const percent=window?.usedPercent, minutes=window?.windowDurationMins;
+      if(!Number.isInteger(percent)||percent<0||percent>100)return {usedPercent:null};
+      return {usedPercent:percent,windowMinutes:Number.isSafeInteger(minutes)&&minutes>0?minutes:null};
+    }catch{
+      return {usedPercent:null};
+    }
   }
   async health() {
     try{await this.account();return {connected:true,version:this.client.runtime?.version || ""};}
@@ -59,7 +117,7 @@ class WorkProjects {
     return [...all.values()];
   }
   async candidates() {
-    const account=await this.account(),projects=await this.discover(),threads=await this.threads(),linked=this.read().projects;
+    const account=await this.account(),projects=await this.discover(),threads=await this.threads(),linked=this.index();
     if(await this.account()!==account)throw bad("账号已切换，请重新读取",409);
     return {account,warning:"历史会话缺少项目归属时，需要预览确认。",projects:projects.map(p=>({
       ...p,threads:threads.filter(t=>t.projectId===p.id),key:hash(account+":"+HOST+":"+p.id),
@@ -125,7 +183,7 @@ class WorkProjects {
     const threads={};let failure="";
     for(const t of candidate.threads){
       const old=project.threads?.[t.id];
-      if(old?.rollout && typeof old.rollout==="string" && old.rollout.startsWith("sessions/") && !old.rollout.includes("..") && fs.existsSync(path.join(path.dirname(this.file),old.rollout)) && old.updatedAt===t.updatedAt && old.archived===t.archived && old.status?.type!=="active" && t.status?.type!=="active" && old.turns && (old.projectionVersion===2||(!old.turns.length&&old.messages?.length)))continue;
+      if(old?.rollout && typeof old.rollout==="string" && old.rollout.startsWith("sessions/") && !old.rollout.includes("..") && fs.existsSync(path.join(path.dirname(this.file),old.rollout)) && old.updatedAt===t.updatedAt && old.archived===t.archived && old.status?.type!=="active" && t.status?.type!=="active" && (old.synced||old.turns && (old.projectionVersion===2||(!old.turns.length&&old.messages?.length))))continue;
       try{
         const {thread}=await this.client.call("thread/read",{threadId:t.id,includeTurns:false});
         if((thread.projectId&&thread.projectId!==project.sourceId)||thread.id!==t.id || normalized(thread.cwd)!==normalized(t.cwd) || thread.ephemeral)throw bad("会话目录不匹配");
@@ -149,7 +207,7 @@ class WorkProjects {
     if(this.pending)return this.pending;
     this.pending=(async()=>{
       const c=await this.candidates(),updates=[];
-      for(const p of this.read().projects.filter(p=>p.connected)){
+      for(const p of this.index().filter(p=>p.connected)){
         const candidate=p.host===HOST&&c.projects.find(x=>x.id===p.sourceId);
         if(candidate){
           const confirmed=new Set(p.confirmedThreadIds||[]);
@@ -262,15 +320,32 @@ class WorkProjects {
 
 module.exports=function({sendJson,readBody,picker=require("./folder-picker.cjs"),...options}){
   const manager=new WorkProjects(options),pickControllers=new Set();
+  const desk=new (require('./agent-desk.cjs').AgentDesk)(manager);
+  const activity=new (require('./codex-activity.cjs').CodexActivity)(manager.discovery);
+  manager.isHandingOff=()=>desk.sending.size>0;
   const timer=setInterval(()=>{try{if(manager.list().some(p=>p.connected))manager.refresh().catch(()=>{});}catch{}},60000);timer.unref();
-  return {manager,close(){for(const controller of pickControllers)controller.abort();clearInterval(timer);manager.client.close();manager.discovery?.close();},async handle(req,res,pathname){
+  return {manager,desk,close(){for(const controller of pickControllers)controller.abort();clearInterval(timer);manager.client.close();manager.discovery?.close();},async handle(req,res,pathname){
     if(!pathname.startsWith("/work-projects"))return false;
     if(!localRequest(req)){sendJson(res,403,{message:"请从本机 Eggist 页面访问 WORK 项目"});return true;}
     res.setHeader("Cache-Control","no-store");
     try{
       const body=req.method==="POST"?await readBody(req):{};
       let result;
-      if(req.method==="GET"&&pathname==="/work-projects")result={projects:manager.list()};
+      if(req.method==="GET"&&pathname==="/work-projects/activity"){
+        res.setHeader('Cache-Control','no-store');
+        result=await activity.snapshot();
+      }
+      else if(req.method==="POST"&&pathname==="/work-projects/read-completed"){
+        if(req.headers['content-type']?.split(';')[0]!=='application/json'||!req.headers.origin)throw bad("请在本机页面确认操作",403);
+        result=await activity.readCompleted(body.entries);
+      }
+      else if(req.method==="GET"&&pathname==="/work-projects/desk")result=desk.snapshot(new URL(req.url,"http://localhost").searchParams.get('revision'));
+      else if(req.method==="POST"&&pathname==="/work-projects/desk"){
+        if(req.headers['content-type']?.split(';')[0]!=='application/json'||!req.headers.origin)throw bad("请在本机页面确认操作",403);
+        result=await desk.change(body);
+      }
+      else if(req.method==="GET"&&pathname==="/work-projects/quota")result=await manager.quota();
+      else if(req.method==="GET"&&pathname==="/work-projects")result={projects:manager.list()};
       else if(req.method==="POST"&&pathname==="/work-projects/chat"){
         result=await require("./work-reader.cjs").query(manager,body);
       }

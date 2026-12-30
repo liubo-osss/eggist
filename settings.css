@@ -13,6 +13,12 @@
 .es-card{border:1px solid #ececec;border-radius:12px;background:white;overflow:visible}
  .es-row{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 16px;min-height:62px}
 .es-row+.es-row{border-top:1px solid #ececec}
+.es-chatgpt-choice{display:flex;flex:none;background:#f4f4f4;border-radius:9px;gap:3px;padding:3px}
+.es-chatgpt-choice button{min-width:76px;padding:6px 10px;border-radius:7px;border:0;background:transparent;color:#595959;font:inherit;font-size:13px;cursor:pointer}
+.es-chatgpt-choice button[aria-pressed=true]{color:#111;font-weight:600;background:#fff;box-shadow:0 1px 3px #0002}
+.es-chatgpt-choice button:disabled{cursor:wait}
+.es-chatgpt .es-sub button{color:inherit;text-decoration:underline;text-underline-offset:3px}
+@media(max-width:460px){.es-chatgpt{flex-direction:column;align-items:stretch!important;gap:9px}.es-chatgpt-choice button{flex:1}}
 .es-row-text{min-width:0;flex:1;display:flex;flex-direction:column;gap:2px}
 .es-row strong{font-size:14px;line-height:21px;font-weight:500}
 .es-sub{display:block;color:#676767;font-size:12px;line-height:18px;font-weight:400}

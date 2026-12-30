@@ -144,11 +144,12 @@ class BusinessProjectStore extends ProjectStore {
     thread.runIds = [...(thread.runIds || (previous.runId ? [previous.runId] : [])), run.id];
     thread.timing = { elapsedMs: previous.elapsedMs, status: "starting", activeSince: null,
       owner: this.owner, runId: run.id, turnId: null, confirmedAt: this.now() };
+    if(run.localTurn)thread.turns=[...run.history,run.localTurn];
     this.write(data);
     this.timingFailures.delete(run.threadId);
   }
 
-  transition(run, status, { at = this.now(), active = status === "running" } = {}) {
+  transition(run, status, { at = this.now(), active = status === "running", report } = {}) {
     const data = this.read(), thread = this.requireThread(run.projectId, run.threadId, data);
     const timing = thread.timing;
     if (timing.runId !== run.id || timing.owner !== this.owner || terminal.has(timing.status)) return;
@@ -159,6 +160,13 @@ class BusinessProjectStore extends ProjectStore {
     if (timing.activeSince === null && active) timing.activeSince = at;
     if (!active) closeInterval(timing, at);
     timing.status = status;
+    if(run.localTurn && terminal.has(status)){
+      const turn=run.localTurn;
+      turn.status=status;
+      if(status==="failed")turn.error={message:report};
+      thread.turns[thread.turns.length-1]=turn;
+    }
+    if (terminal.has(status) && report) this.saveReport?.(thread, run, report);
     timing.confirmedAt = Math.max(at, timing.confirmedAt);
     this.write(data);
   }

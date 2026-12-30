@@ -1,14 +1,14 @@
 /* =========================================================
    api.js · 服务调用层
    策略：
-     - 优先调用本地代理 http://localhost:3001（key 仅存服务端）
+     - 优先调用本地代理 http://localhost:41783（key 仅存服务端）
      - 代理不可达时自动回退到本地 mock，保证可演示
    接口签名保持不变，方便未来替换为真实后端
    ========================================================= */
 const Api = (() => {
   /* 同源（从代理服务器打开）时用相对路径；直接打开 index.html 时回退到本地代理 */
   const PROXY_URL = (typeof window !== "undefined" && window.location.protocol === "file:")
-    ? "http://localhost:3001"
+    ? "http://localhost:41783"
     : "";
   let proxyOk = null;       // null=未检测  true=可用  false=不可用
   let healthChecked = 0;

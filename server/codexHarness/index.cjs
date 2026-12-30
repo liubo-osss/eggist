@@ -116,7 +116,7 @@ function createCodexRoutes({sendJson,readBody,client=new AppServerClient(),proje
   function publish(run,event) {
     if(!run || run.finished)return;
     const res=run.res;
-    if(!res.destroyed && !res.writableEnded) {
+    if(res && !res.destroyed && !res.writableEnded) {
       if(res.writableLength>1024*1024)res.end();
       else res.write("event: codex\ndata: "+JSON.stringify({runId:run.id,threadId:run.threadId,...event})+"\n\n");
     }
@@ -133,15 +133,19 @@ function createCodexRoutes({sendJson,readBody,client=new AppServerClient(),proje
   function recordStatus(run,status,options) {
     recordTiming(run,()=>business.transition(run,status,options));
   }
+  function release(run){
+    for(const id of [run.threadId,run.nativeId])if(byThread.get(id)===run)byThread.delete(id);
+    if(run.nativeId && !run.disconnected)void client.call("thread/unsubscribe",{threadId:run.nativeId}).catch(()=>{});
+  }
   function finish(run,type,error,at) {
     if(run.finished)return;
     if(run.submitted && run.rolloutThread)void capture(run.rolloutThread).then(saved=>{if(!saved)console.warn("[Eggist] 未获取完整 Codex JSONL，请在会话结束后重新打开或同步。");});
-    if(run.submitted)recordStatus(run,type.slice("turn.".length),{at});
+    if(run.submitted)recordStatus(run,type.slice("turn.".length),{at,report:error||run.lastAgentMessage});
     publish(run,{type,turnId:run.turnId,...(error&&{error:{message:error}})});
     run.finished=true;clearInterval(run.heartbeat);runs.delete(run.id);
-    if(byThread.get(run.threadId)===run)byThread.delete(run.threadId);
+    release(run);
     for(const [key,item]of approvals)if(item.run===run)approvals.delete(key);
-    if(!run.res.destroyed && !run.res.writableEnded) {
+    if(run.res && !run.res.destroyed && !run.res.writableEnded) {
       run.res.write("event: done\ndata: "+JSON.stringify({runId:run.id})+"\n\n");run.res.end();
     }
   }
@@ -165,7 +169,7 @@ function createCodexRoutes({sendJson,readBody,client=new AppServerClient(),proje
   }
   async function topicTiming(projectId,threadId) {
     const timing=business.timing(projectId,threadId);
-    if(!business.needsTimingCheck(timing.status))return timing;
+    if(!business.needsTimingCheck(timing.status)||byThread.get(threadId)?.localTurn)return timing;
     const pending=timingChecks.get(threadId);
     if(pending)await pending;
     else {
@@ -239,6 +243,9 @@ function createCodexRoutes({sendJson,readBody,client=new AppServerClient(),proje
       run.text.set(key,text);publish(run,{type:"item.updated",item:{id:params.itemId,type:kind,text}});
     } else if(method==="item/started" || method==="item/completed") {
       const raw=params.item || {};
+      if(run.localTurn && method==="item/completed" && raw.type!=="userMessage" && !run.completedItems.has(raw.id))
+        run.localTurn.items.push(raw);
+      if(method==="item/completed"&&raw.type==="agentMessage"&&typeof raw.text==="string")run.lastAgentMessage=raw.text;
       const item=eventItem(raw,mediaOptions(run.threadId,projects.get(run.projectId)?.cwd)) || (business?.validate ? {id:raw.id,type:raw.type,status:raw.status} : null);
       if(item&&business?.validate)item.type=raw.type;
       if(item) {
@@ -262,6 +269,9 @@ function createCodexRoutes({sendJson,readBody,client=new AppServerClient(),proje
       run.lastError=params.error?.message || params.message;publish(run,{type:"notice",message:run.lastError});
     } else if(method==="turn/completed") {
       const turn=params.turn;
+      if(run.localTurn)for(const item of turn?.items||[]){
+        if(item.type!=="userMessage"&&!run.localTurn.items.some(i=>i.id===item.id))run.localTurn.items.push(item);
+      }
       if(turn?.status==="completed")finish(run,"turn.completed",undefined,at);
       else if(turn?.status==="interrupted")finish(run,"turn.interrupted",undefined,at);
       else if(!business || turn?.status==="failed")finish(run,"turn.failed",turn?.error?.message || run.lastError || "Codex 执行失败",at);
@@ -274,7 +284,7 @@ function createCodexRoutes({sendJson,readBody,client=new AppServerClient(),proje
       if(business){resumeAfterApproval(item.run);publish(item.run,{type:"approval.resolved",id:key});}
     }
     const run=byThread.get(frame.params?.threadId);
-    if(!run || run.finished)return;
+    if(!run || run.finished || run.nativeId && run.nativeId!==frame.params.threadId)return;
     if(business && (!run.submitted || run.priorTurnIds.has(frame.params?.turnId || frame.params?.turn?.id)))return;
     const at=business?.now();
     if(!run.turnId){
@@ -296,14 +306,14 @@ function createCodexRoutes({sendJson,readBody,client=new AppServerClient(),proje
   });
   client.on("request",frame=>{
     const params=frame.params || {},run=byThread.get(params.threadId);
-    if(!run || run.finished || (run.turnId && params.turnId && run.turnId!==params.turnId) ||
+    if(!run || run.finished || (run.nativeId && run.nativeId!==params.threadId) || (run.turnId && params.turnId && run.turnId!==params.turnId) ||
       (business && (!run.submitted || run.priorTurnIds.has(params.turnId)))){client.reject(frame.id,"此任务不由 Eggist 管理");return;}
     if(business && [...approvals.values()].some(item=>item.nativeId===frame.id))return;
     const kinds={"item/commandExecution/requestApproval":"command","item/fileChange/requestApproval":"file","item/permissions/requestApproval":"permissions","item/tool/requestUserInput":"input"};
     const kind=kinds[frame.method];
     if(!kind){client.reject(frame.id);publish(run,{type:"notice",message:"Codex 请求了当前客户端未接入的交互"});return;}
     const id="approval_"+randomUUID();
-    const visible={id,threadId:params.threadId,turnId:params.turnId,kind,
+    const visible={id,threadId:run.threadId,turnId:params.turnId,kind,
       title:params.reason || {command:"允许执行这条命令？",file:"允许修改文件？",permissions:"允许申请的权限？",input:"Codex 需要你的回答"}[kind],
       command:params.command,cwd:params.cwd,changes:params.changes,questions:params.questions,...(kind==="permissions"&&{permissions:params.permissions})};
     approvals.set(id,{visible,nativeId:frame.id,params,run});
@@ -314,11 +324,13 @@ function createCodexRoutes({sendJson,readBody,client=new AppServerClient(),proje
   client.on("disconnect",()=>{
     modelsCache=null;accountCache=null;requirementsCache=null;configs.clear();
     for(const run of [...runs.values()]) {
+      run.disconnected=true;
+      if(run.submitted&&run.localTurn){finish(run,"turn.failed","临时会话已断开，请检查记录后重试");continue;}
       if(run.submitted){
         run.waiting=false;
         uncertain(run,"Codex 连接已结束，结果尚待核对。请先查看历史，避免重复发送。");
       }
-      else {run.finished=true;runs.delete(run.id);if(byThread.get(run.threadId)===run)byThread.delete(run.threadId);}
+      else {run.finished=true;runs.delete(run.id);release(run);}
     }
     approvals.clear();
   });
@@ -349,7 +361,7 @@ function createCodexRoutes({sendJson,readBody,client=new AppServerClient(),proje
     runs.set(run.id,run);if(run.threadId)byThread.set(run.threadId,run);
     try {
       const [catalog,settings,policy]=await Promise.all([models(!!business),config(project.cwd),requirements()]);
-      if(run.finished || res.destroyed)throw Error("连接已结束，消息尚未提交");
+      if(run.finished || res?.destroyed)throw Error("连接已结束，消息尚未提交");
       const explicit=typeof body.model==="string"?body.model.trim():"";
       const selected=explicit || (catalog.data.some(model=>model.id===settings.model)?settings.model:catalog.defaultModel);
       const advertised=catalog.data.find(model=>model.id===selected);
@@ -362,26 +374,46 @@ function createCodexRoutes({sendJson,readBody,client=new AppServerClient(),proje
       }
       const {sandbox,approvalPolicy}=executionSettings(settings,policy,body.sandbox || (project.kind==="chat"?"read-only":undefined));
       let result;
-      if(run.threadId) {
+      if(business?.localChat?.(project)){
+        // The stable Eggist room id never resumes a Codex conversation.
+        run.history=await business.history(project,run.threadId);
+        run.localTurn={id:run.id,status:"inProgress",items:[{type:"userMessage",id:run.id,content:[{type:"text",text:body.prompt},...images.map(url=>({type:"image",url}))]}]};
+        result=await client.call("thread/start",{cwd:project.cwd,model:selected,sandbox,approvalPolicy,
+          ...business.threadOptions(project),ephemeral:true});
+        const t=result.thread;
+        if(!validId(t?.id)||t.ephemeral!==true||t.path||normalized(t.cwd)!==normalized(project.cwd))
+          throw bad("当前 Codex 无法确认临时会话，消息尚未发送",409);
+        run.nativeId=t.id;
+        run.threadId ||= t.id;
+      }else if(run.threadId) {
         const owned=await verifiedThread(project.id,run.threadId);
         if(!["idle","notLoaded"].includes(owned.thread.status?.type))throw bad("这条聊天正在被其他客户端使用，草稿已保留",409);
         result=await client.call("thread/resume",{threadId:run.threadId,excludeTurns:true,model:selected,sandbox,approvalPolicy});
       } else {
-        result=await client.call("thread/start",{cwd:project.cwd,model:selected,sandbox,approvalPolicy,ephemeral:false,...(project.sourceId?{projectId:project.sourceId}:{})});run.threadId=result.thread?.id;
+        result=await client.call("thread/start",{cwd:project.cwd,model:selected,sandbox,approvalPolicy,ephemeral:false,...(project.sourceId?{projectId:project.sourceId}:{}),
+          ...business?.threadOptions?.(project)});run.threadId=result.thread?.id;
       }
-      if(!validId(run.threadId) || result.thread?.id!==run.threadId || normalized(result.cwd || result.thread.cwd)!==normalized(project.cwd) || result.thread.ephemeral===true)throw Error("无法确认持久会话与工作目录，消息尚未提交");
-      if(project.sourceId && result.thread?.projectId!==project.sourceId)throw bad("新会话项目归属无法确认，消息尚未提交",409);
-      run.rolloutThread=result.thread;
+      if(!run.localTurn){
+        if(!validId(run.threadId) || result.thread?.id!==run.threadId || normalized(result.cwd || result.thread.cwd)!==normalized(project.cwd) || result.thread.ephemeral===true)throw Error("无法确认持久会话与工作目录，消息尚未提交");
+        if(project.sourceId && result.thread?.projectId!==project.sourceId)throw bad("新会话项目归属无法确认，消息尚未提交",409);
+        run.rolloutThread=result.thread;
+      }
+      await business?.beforeSubmit?.(project,result.thread,body,run.history);
       if(business && !body.threadId)business.bindThread(project.id,run.threadId);
       if(business?.noteWork)business.noteWork(project,run.threadId,body.prompt);
-      if(run.finished || res.destroyed)throw Error("连接已结束，消息尚未提交");
+      if(run.finished || res?.destroyed)throw Error("连接已结束，消息尚未提交");
       if(business)business.begin(run);
       byThread.set(run.threadId,run);
-      res.writeHead(200,{"Content-Type":"text/event-stream; charset=utf-8","Cache-Control":"no-cache, no-transform","X-Accel-Buffering":"no"});res.write(": connected\n\n");
-      publish(run,{type:"run.context",cwd:project.cwd,model:result.model || selected,permission:sandbox});
-      run.heartbeat=setInterval(()=>{if(!res.destroyed&&!res.writableEnded)res.write(": ping\n\n");},15000);run.heartbeat.unref?.();res.once("close",()=>clearInterval(run.heartbeat));
+      if(run.nativeId)byThread.set(run.nativeId,run);
+      if(res){
+        res.writeHead(200,{"Content-Type":"text/event-stream; charset=utf-8","Cache-Control":"no-cache, no-transform","X-Accel-Buffering":"no"});res.write(": connected\n\n");
+      }
+      publish(run,{type:"run.context",cwd:project.cwd,model:result.model || selected,permission:sandbox,...(business?.threadOptions&&{projectId:project.id})});
+      if(res){
+        run.heartbeat=setInterval(()=>{if(!res.destroyed&&!res.writableEnded)res.write(": ping\n\n");},15000);run.heartbeat.unref?.();res.once("close",()=>clearInterval(run.heartbeat));
+      }
       run.submitted=true;receipts.add(run.id);if(receipts.size>4096)receipts.delete(receipts.values().next().value);
-      const turnResult=await client.call("turn/start",{threadId:run.threadId,input:[{type:"text",text:body.prompt},...images.map(url=>({type:"image",url}))],model:selected,approvalPolicy,clientUserMessageId:run.id,
+      const turnResult=await client.call("turn/start",{threadId:run.nativeId||run.threadId,input:[{type:"text",text:body.prompt},...images.map(url=>({type:"image",url}))],model:selected,approvalPolicy,clientUserMessageId:run.id,
         ...(effort!==undefined&&{effort}),
         sandboxPolicy:sandbox==="read-only"?{type:"readOnly",networkAccess:false}:{type:"workspaceWrite",writableRoots:[project.cwd],networkAccess:false}},45000);
       if(run.finished)return;
@@ -400,10 +432,10 @@ function createCodexRoutes({sendJson,readBody,client=new AppServerClient(),proje
       if(!run.finished && run.earlyTerminal)notification(run,run.earlyTerminal.method,run.earlyTerminal.params || {},run.earlyTerminal.receivedAt);
       if(!run.finished && ["completed","failed","interrupted"].includes(turn.status))notification(run,"turn/completed",{turn});
     }catch(error){
-      if(res.headersSent && run.submitted && (error.code==="TIMEOUT" || run.turnId || run.status==="reconciling")) {
+      if(!run.localTurn && run.submitted && (error.code==="TIMEOUT" || run.turnId || run.status==="reconciling")) {
         uncertain(run,"发送结果尚待核对："+error.message);
-      }else if(res.headersSent)finish(run,"turn.failed",error.message);
-      else {runs.delete(run.id);if(byThread.get(run.threadId)===run)byThread.delete(run.threadId);throw error;}
+      }else if(res?.headersSent||run.submitted)finish(run,"turn.failed",error.message);
+      else {runs.delete(run.id);release(run);throw error;}
     }
   }
   async function approve(body) {
@@ -438,14 +470,14 @@ function createCodexRoutes({sendJson,readBody,client=new AppServerClient(),proje
     if(!threadId)throw bad("找不到这个项目的发送回执",404);
     return {threadId,timing:await topicTiming(projectId,threadId)};
   }
-  async function handle(req,res,pathname) {
+  async function handle(req,res,pathname,parsedBody) {
     if(!pathname.startsWith(prefix))return false;
     pathname="/codex/"+pathname.slice(prefix.length);
     if(!localRequest(req)){sendJson(res,403,{message:"请从本机 Eggist 页面访问 Codex"});return true;}
     res.setHeader("Cache-Control","no-store");
     try{
       const query=new URL(req.url,"http://"+req.headers.host).searchParams;
-      const body=["POST","PATCH"].includes(req.method)?await readBody(req):{};
+      const body=["POST","PATCH"].includes(req.method)?(parsedBody ?? await readBody(req)):{};
       const method=req.method;
       if(business && method==="GET" && pathname==="/codex/context")sendJson(res,200,await context(query));
       else if(business && method==="GET" && pathname==="/codex/run"){
@@ -496,16 +528,20 @@ function createCodexRoutes({sendJson,readBody,client=new AppServerClient(),proje
       else if(method==="POST"&&pathname==="/codex/cancel"){
         const run=runs.get(body.runId);if(!run||!run.turnId)throw bad("当前没有可停止的已确认轮次",409);
         authorizeRun(body,run);
-        await client.call("turn/interrupt",{threadId:run.threadId,turnId:run.turnId});
+        await client.call("turn/interrupt",{threadId:run.nativeId||run.threadId,turnId:run.turnId});
         if(!run.finished && (!business || !["reconciling","stopping"].includes(run.status))){
           const active=run.status==="running";
           run.status="stopping";run.stopRequested=true;recordStatus(run,"stopping",{active});
         }
         sendJson(res,200,{ok:true,runId:run.id});
       }else if(method==="POST"&&pathname==="/codex/steer"){
-        await verifiedThread(body.projectId,body.threadId);const run=byThread.get(body.threadId);
+        const run=byThread.get(body.threadId);
+        if(run?.localTurn)authorizeRun(body,run);
+        else await verifiedThread(body.projectId,body.threadId);
         if(!run||run.turnId!==body.turnId||typeof body.prompt!=="string"||!body.prompt.trim()||body.prompt.length>60000)throw bad("请核对运行中的轮次和补充内容",409);
-        await client.call("turn/steer",{threadId:run.threadId,expectedTurnId:run.turnId,input:[{type:"text",text:body.prompt}]});sendJson(res,200,{ok:true,turnId:run.turnId});
+        await client.call("turn/steer",{threadId:run.nativeId||run.threadId,expectedTurnId:run.turnId,input:[{type:"text",text:body.prompt}]});
+        run.localTurn?.items.push({type:"userMessage",id:randomUUID(),content:[{type:"text",text:body.prompt}]});
+        sendJson(res,200,{ok:true,turnId:run.turnId});
       }else if(method==="GET"&&pathname==="/codex/approvals"){
         const project=business&&projects.get(query.get("projectId")),threadId=query.get("threadId");
         if(project&&threadId)business.requireThread(project.id,threadId);
@@ -517,7 +553,8 @@ function createCodexRoutes({sendJson,readBody,client=new AppServerClient(),proje
     }catch(error){if(!res.headersSent)sendJson(res,error.httpStatus||502,{message:error.message||"Codex 请求失败"});else if(!res.destroyed&&!res.writableEnded)res.end();}
     return true;
   }
-  return {handle,health,isBusy:()=>runs.size>0,close:()=>client.close(),client};
+  return {handle,health,isBusy:()=>runs.size>0,close:()=>client.close(),client,
+    startBackground:body=>startTurn(null,null,body)};
 }
 module.exports=createCodexRoutes;
 module.exports.isLocalRequest=localRequest;

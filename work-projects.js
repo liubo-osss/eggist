@@ -4,7 +4,7 @@ window.WorkProjectsUI = (() => {
   const ico=id=>'<svg aria-hidden="true"><use href="#'+id+'"/></svg>';
   const date=s=>s?new Date(s).toLocaleString('zh-CN'):'尚未同步';
   let projects=[],health={connected:false},loaded=false,loading=false,error='',query='',modal=null,chosen=new Set(),busy=false,opener;
-  const base=location.protocol==='file:'?'http://localhost:3001':'';
+  const base=location.protocol==='file:'?'http://localhost:41783':'';
   async function api(route='',body) {
     const r=await fetch(base+'/work-projects'+route,{method:body?'POST':'GET',
       headers:body?{'Content-Type':'application/json'}:{},body:body?JSON.stringify(body):undefined,signal:AbortSignal.timeout(300000)});
@@ -20,7 +20,7 @@ window.WorkProjectsUI = (() => {
   function more(p){
     const item=(action,label)=>'<button type="button" role="menuitem" data-wp="'+action+':'+escape(p.id)+'">'+label+'</button>';
     return '<div class="wp-more"><button type="button" class="wp-button" data-wp="more:'+escape(p.id)+'" aria-label="更多" title="更多" aria-haspopup="menu" aria-expanded="false">'+ico('i-more')+'</button>'+
-      '<div class="wp-menu" role="menu" hidden>'+item('linked','查看已关联项目')+item('add','添加到其他项目')+
+      '<div class="wp-menu" role="menu" hidden>'+item('linked','查看已关联白板')+item('add','添加到白板')+
       (!p.account&&!p.sourceId?item('edit','编辑项目'):'')+(p.connected?item('disconnect','解除关联'):'')+item('delete','删除本地记录')+'</div></div>';
   }
   function closeMenus(){root().querySelectorAll('.wp-more').forEach(el=>{el.querySelector('.wp-menu').hidden=true;el.querySelector('[aria-expanded]').setAttribute('aria-expanded','false');});}
@@ -51,7 +51,7 @@ window.WorkProjectsUI = (() => {
         '<span class="wp-count">'+p.count+' Work</span></button>'+button('enter:'+p.id,'进入项目'+ico('i-arrow-up-right'))+more(p)+'</div>'+
         (p.error?'<p class="wp-row-error">'+escape(p.error)+'</p>':'')+
         '<div class="wp-fold" id="history-'+id+'" '+(open?'':'inert')+'><div><div class="wp-history">'+(open?historyHTML(p):'')+'</div></div></div></article>';
-    }).join('') || '<div class="wp-empty">'+(query?'没有匹配的项目':'暂无项目，创建本地项目或从 Codex 导入。')+'</div>';
+    }).join('') || '<div class="wp-empty">'+(query?'没有匹配的项目':'暂无项目，从 Codex 导入。')+'</div>';
   }
   async function readHistory(p){
     if(!p?.count||archives.has(p.id))return;
@@ -115,7 +115,7 @@ window.WorkProjectsUI = (() => {
     if(modal)return;
     const scroll=root().scrollTop;
     invalidateHistory();
-    root().innerHTML='<div class="wp-page"><header class="wp-heading"><h1>WORK 项目</h1><div>'+button('new',ico('i-plus')+'新建项目',true,busy||loading)+button('import',ico('i-folder')+'从 Codex 导入',false,busy||loading||!health.connected)+'</div></header><section class="wp-connection"><span class="wp-codex"><img src="./assets/models/openai.svg" alt="ChatGPT"></span><div><b>Codex <span class="wp-status '+(health.connected?'ready':'')+'">'+(health.connected?'已连接':'未接入')+'</span></b><small>'+escape(health.connected?'已登录 · App Server 正常':health.message||'检测本机 Codex 后导入项目')+'</small>'+(health.version?'<small>Codex '+escape(health.version)+'</small>':'')+'</div>'+button('refresh',busy?'正在同步…':health.connected?'刷新项目与 Work':'检测本机 Codex',false,busy)+'</section><p class="wp-error" role="status">'+escape(error)+'</p><div class="wp-list-heading"><b>全部项目 · '+projects.length+'</b><label class="wp-search">'+ico('i-search')+'<input id="wp-search" placeholder="搜索项目" aria-label="搜索项目" value="'+escape(query)+'"></label></div><div id="wp-rows">'+rows()+'</div>'+(loading?'<p role="status">正在读取本地项目…</p>':'')+'</div>';
+    root().innerHTML='<div class="wp-page"><header class="wp-heading"><h1>WORK 项目</h1><div>'+button('import',ico('i-folder')+'从 Codex 导入',true,busy)+'</div></header><section class="wp-connection"><span class="wp-codex"><img src="./assets/models/openai.svg" alt="ChatGPT"></span><div><b>Codex <span class="wp-status '+(health.connected?'ready':'')+'">'+(health.connected?'已连接':'未接入')+'</span></b><small>'+escape(health.connected?'已登录 · App Server 正常':health.message||'检测本机 Codex 后导入项目')+'</small>'+(health.version?'<small>Codex '+escape(health.version)+'</small>':'')+'</div>'+button('refresh',busy?'正在同步…':health.connected?'刷新项目与 Work':'检测本机 Codex',false,busy)+'</section><p class="wp-error" role="status">'+escape(error)+'</p><div class="wp-list-heading"><b>全部项目 · '+projects.length+'</b><label class="wp-search">'+ico('i-search')+'<input id="wp-search" placeholder="搜索项目" aria-label="搜索项目" value="'+escape(query)+'"></label></div><div id="wp-rows">'+rows()+'</div>'+(loading?'<p role="status">正在读取本地项目…</p>':'')+'</div>';
     root().scrollTop=scroll;
     syncHistory();
   }
@@ -139,10 +139,11 @@ window.WorkProjectsUI = (() => {
   function candidateRows(){
     return visibleCandidates().map(p=>'<label class="wp-choice "><input type="checkbox" data-key="'+p.key+'" '+(chosen.has(p.key)?'checked ':'')+'><span>'+ico('i-folder')+'</span><div><b>'+escape(p.name)+'</b><small>'+p.count+' 条已明确归属的会话'+(p.linked?' · 已关联，可补充会话':'')+(p.otherSource?' · ChatGPT 来源':'')+'</small><small>'+escape(p.roots.join(' · '))+'</small></div></label>').join('')||'<p class="wp-empty">没有匹配项目</p>';
   }
-  function summary(){
-    const selected=modal.projects.filter(p=>chosen.has(p.key));
-    const el=root().querySelector('#wp-summary');if(el)el.textContent='已选 '+selected.length+' 个项目，下一步核对历史会话与旧存档';
-    const go=root().querySelector('[data-wp="preview"]');if(go)go.disabled=!selected.length||busy;
+  function summary(selectionChanged=true){
+    const count=chosen.size;
+    if(selectionChanged)root().querySelector('.wp-dialog-error').textContent='';
+    root().querySelector('#wp-summary').textContent=count?'已选 '+count+' 个项目':'';
+    root().querySelector('[data-wp="confirm-import"]').disabled=!count||busy;
   }
   async function importDialog(){
     modal={type:'import',projects:[],search:''};chosen.clear();
@@ -150,26 +151,60 @@ window.WorkProjectsUI = (() => {
     const token=modal;
     try{
       const d=await api('/candidates');if(modal!==token)return;modal.projects=d.projects;
-      show('从 Codex 导入项目','<input id="wp-candidate-search" class="wp-input" placeholder="按项目名称或本机目录查找" aria-label="查找 Codex 项目"><div class="wp-all">'+button('all','全选当前搜索结果')+'</div><p>'+escape(d.warning||'')+'</p><div id="wp-candidates">'+candidateRows()+'</div>',
-        '<small id="wp-summary"></small>'+button('close','取消')+button('preview','预览会话',true,true));summary();
+      show('从 Codex 导入项目','<input id="wp-candidate-search" class="wp-input" placeholder="按项目名称或本机目录查找" aria-label="查找 Codex 项目"><div class="wp-all">'+button('all','选择所有 Codex 项目',false,!d.projects.length)+'</div><div id="wp-candidates">'+candidateRows()+'</div>',
+        '<span id="wp-summary" role="status"></span>'+button('close','取消')+button('confirm-import','导入',true,true));
     }catch(e){if(modal===token)root().querySelector('.wp-dialog-body').textContent=e.message;}
   }
-  function previewContent(d){
-    return '<p>官方归属明确的会话会自动同步。请勾选属于本项目的历史会话，再确认导入。</p>'+d.projects.map(p=>{
-      const active=p.threads.filter(t=>!t.archived).length;
-      return '<section class="wp-preview" data-project-key="'+p.key+'"><h3>'+escape(p.name)+'</h3><p>'+escape(p.roots.join(' · '))+'</p><small>候选 '+active+' 条未归档 · '+(p.threads.length-active)+' 条归档 · 已保存 '+p.threads.filter(t=>t.stored).length+' 条</small>'+
-      p.merges.map(m=>'<label class="wp-choice"><input type="checkbox" data-merge="'+escape(m.id)+'"><div>合并旧存档 '+escape(m.name)+' · '+m.count+' 条<small>'+escape(m.cwd)+(m.unknownHost?' · 请核对这是本机存档':'')+'</small></div></label>').join('')+
-      '<p>'+button('select-threads:'+p.key,'全选这些历史会话')+'</p>'+
-      p.threads.map(t=>'<label class="wp-choice"><input type="checkbox" data-thread="'+escape(t.id)+'" '+(t.confirmed?'checked disabled':t.locallyConfirmed?'checked':'')+'><div><b>'+escape(t.title)+'</b><small>'+escape(t.cwd)+'</small><small>'+(t.confirmed?'官方项目归属':t.locallyConfirmed?'已确认关联':'待确认')+(t.archived?' · 已归档':'')+(t.stored?' · 已保存':'')+'</small></div></label>').join('')+
-      '<label>补充历史目录，每行一个。更新候选后需重新勾选。<textarea class="wp-input wp-extra" data-extra="'+p.key+'" placeholder="输入本机绝对路径">'+escape((modal.extraRoots?.[p.key]||[]).join('\n'))+'</textarea></label></section>';
-    }).join('');
+  function resolveImportThreads(snapshot,selected){
+    const threadIds=Object.fromEntries([...selected].map(key=>[key,[]]));
+    const matches=new Map();
+    for(const project of snapshot.projects){
+      for(const thread of project.threads){
+        // 未选中的已关联项目只用于核对已有归属，不能再次认领它的会话。
+        if(!selected.has(project.key)&&!thread.locallyConfirmed)continue;
+        const rank=thread.confirmed?2:thread.locallyConfirmed?1:0;
+        const previous=matches.get(thread.id);
+        if(!previous||rank>previous.rank)matches.set(thread.id,{rank,key:project.key});
+        else if(rank===previous.rank&&project.key!==previous.key)previous.key=null;
+      }
+    }
+    let ambiguous=0;
+    for(const [id,{key}] of matches){
+      if(key===null)ambiguous++;
+      else if(selected.has(key))threadIds[key].push(id);
+    }
+    return {threadIds,ambiguous};
   }
-  async function previewDialog(){
-    const token=modal;
-    const d=await api('/preview',{keys:[...chosen],extraRoots:modal.extraRoots||{}});
-    if(modal!==token)return;
-    modal.type='preview';modal.preview=d;
-    show('确认项目与历史会话',previewContent(d),button('repreview','更新目录候选')+button('close','取消')+button('confirm-import','确认并保存正文',true));
+  async function importProjects(el,keys){
+    if(!keys.length)return;
+    const dialog=el.closest('dialog'),label=el.textContent;
+    const controls=dialog.querySelectorAll('button,input');
+    const message=dialog.querySelector('.wp-dialog-error');
+    busy=true;
+    controls.forEach(control=>control.disabled=true);
+    message.textContent='';
+    el.textContent='正在导入…';
+    let saved,ambiguous;
+    try{
+      const selected=new Set(keys);
+      const checkKeys=modal.projects.filter(p=>selected.has(p.key)||p.linked).map(p=>p.key);
+      const snapshot=await api('/preview',{keys:checkKeys});
+      const resolved=resolveImportThreads(snapshot,selected);
+      ambiguous=resolved.ambiguous;
+      const result=await api('/import',{keys,token:snapshot.token,threadIds:resolved.threadIds});
+      const sources=new Set(snapshot.projects.filter(p=>selected.has(p.key)).map(p=>p.id));
+      saved=result.projects.filter(p=>sources.has(p.sourceId)&&!projects.some(old=>old.id===p.id&&old.generation===p.generation));
+      projects=result.projects;
+      query='';error='';
+    }catch(e){
+      message.textContent=e.message.replace(/请重新预览/g,'请重新导入');
+    }finally{
+      busy=false;
+      controls.forEach(control=>control.disabled=false);
+      el.textContent=label;
+      summary(false);
+    }
+    if(saved){close();render();imported(saved,ambiguous);window.AgentDesk?.refresh();}
   }
   const folderName=value=>value.replace(/[\\\\/]+$/,'').split(/[\\\\/]/).pop()||value;
   function folderRows(){
@@ -210,31 +245,31 @@ window.WorkProjectsUI = (() => {
     return matches.map((b,i)=>'<button type="button" class="wp-destination" data-wp="board:'+escape(b.id)+'">'+
       '<span class="wp-tile">'+ico('i-grid')+'</span><span><b>'+escape(b.name)+'</b><small>'+
       (!i&&recent(b)&&!search?'最近使用 · ':'')+b.board.cards.length+' 张卡片</small></span>'+ico(adding?'i-plus':'i-arrow-up-right')+'</button>').join('')||
-      '<p class="wp-note">'+(search?'没有匹配的项目':adding?'暂无可添加的项目':'尚未添加到任何项目')+'</p>';
+      '<p class="wp-note">'+(search?'没有匹配的白板':adding?'暂无可关联的白板':'尚未关联白板')+'</p>';
   }
   function boardDialog(record,adding=false){
     const count=linked(record.id).length;
     adding=adding||!count;
     modal={type:'boards',record,adding,search:''};
-    const text=adding?(count?'选择其他项目，添加到白板并进入。':'尚未关联白板。请选择或新建项目。'):'已添加到 '+count+' 个白板，选择要进入的项目。';
-    show(adding?'添加到项目':'选择要进入的项目',
+    const text=adding?(count?'选择另一张白板，关联后打开。':'请选择已有白板，或新建一张。'):'已关联 '+count+' 张白板，选择要打开的白板。';
+    show(adding?'添加到白板':'选择要进入的白板',
       '<p class="wp-caption"><strong>'+escape(record.name)+'</strong> · '+text+'</p>'+
-      (adding?'<button type="button" class="wp-destination wp-create" data-wp="create-board"><span class="wp-tile">'+ico('i-plus')+'</span><b>新建项目</b>'+ico('i-chevron-right')+'</button>'+
-        '<label class="wp-search">'+ico('i-search')+'<input id="wp-board-search" placeholder="搜索已有项目" aria-label="搜索已有项目"></label>':'')+
+      (adding?'<button type="button" class="wp-destination wp-create" data-wp="create-board"><span class="wp-tile">'+ico('i-plus')+'</span><b>新建白板</b>'+ico('i-chevron-right')+'</button>'+
+        '<label class="wp-search">'+ico('i-search')+'<input id="wp-board-search" placeholder="搜索已有白板" aria-label="搜索已有白板"></label>':'')+
       '<div id="wp-destinations">'+boardRows()+'</div>',
-      (!adding?button('add:'+record.id,ico('i-plus')+'添加到其他项目'):count?button('linked:'+record.id,'返回已关联项目'):'')+button('close','取消'));
+      (!adding?button('add:'+record.id,ico('i-plus')+'添加到其他白板'):count?button('linked:'+record.id,'返回已关联白板'):'')+button('close','取消'));
   }
   function createBoardDialog(record){
     modal={type:'name',record};
-    show('新建项目','<label>项目名称<input class="wp-input" id="wp-board-name" value="'+escape(record.name)+'" maxlength="120" required></label>'+
-      '<p class="wp-caption">将「'+escape(record.name)+'」添加到新项目的白板。</p>',
+    show('新建白板','<label>白板名称<input class="wp-input" id="wp-board-name" value="'+escape(record.name)+'" maxlength="120" required></label>'+
+      '<p class="wp-caption">将「'+escape(record.name)+'」添加到新白板。</p>',
       button('add:'+record.id,'返回')+button('close','取消')+button('save-board','创建并进入',true));
     root().querySelector('#wp-board-name').select();
   }
   function enterBoard(record,b){
-    if(!b||!Store.state.projects.includes(b))throw Error('项目已不存在，请重新选择');
+    if(!b||!Store.state.projects.includes(b))throw Error('白板已不存在，请重新选择');
     close();
-    openProject(b.id,{mode:'split',workProject:record});
+    openProject(b.id,{mode:'board',workProject:record});
   }
   async function saveBoard(){
     const {record}=modal,name=root().querySelector('#wp-board-name').value.trim();
@@ -251,16 +286,17 @@ window.WorkProjectsUI = (() => {
       enterBoard(record,b);
     }finally{busy=false;controls.forEach(el=>el.disabled=false);}
   }
-  function imported(records){
+  function imported(records,ambiguous){
     const first=records[0];if(!first)return;
     for(const p of records)rowFor(p.id)?.classList.add('wp-imported');
     rowFor(first.id)?.scrollIntoView({block:'nearest'});
-    if(records.length>1){toast('已导入 '+records.length+' 个 WORK 项目','i-check');return;}
+    const notice=ambiguous?ambiguous+' 条历史会话归属不明，已跳过':'';
+    if(records.length>1){toast('已导入 '+records.length+' 个 WORK 项目'+(notice?'，'+notice:''),'i-check');return;}
     modal={type:'success'};
     opener=rowFor(first.id)?.querySelector('[data-wp^="enter:"]');
     show(first.error?'项目已导入，部分内容未同步':'导入成功',
       '<div class="wp-result"><span class="wp-tile">'+ico(first.error?'i-folder':'i-check')+'</span><div><b>'+escape(first.name)+'</b><small>已保存 '+first.count+' 条历史对话</small></div></div>'+
-      (first.error?'<p class="wp-error">'+escape(first.error)+'</p>':''),
+      (notice?'<p>'+notice+'</p>':'')+(first.error?'<p class="wp-error">'+escape(first.error)+'</p>':''),
       button('close','稍后再说')+button('enter:'+first.id,'进入项目'+ico('i-arrow-up-right'),true));
   }
   async function action(el){
@@ -290,22 +326,13 @@ window.WorkProjectsUI = (() => {
       folderRows();return;
     }
     if(a==='import'){opener=el;await importDialog();return;}
-    if(a==='preview'||a==='repreview'){
-      if(a==='repreview'){modal.extraRoots=Object.fromEntries([...root().querySelectorAll('[data-extra]')].map(el=>[el.dataset.extra,el.value.split(/\r?\n/).map(x=>x.trim()).filter(Boolean)]));}
-      busy=true;
-      try{await previewDialog();}
-      finally{
-        busy=false;
-        const closeButton=root().querySelector('.wp-dialog > header [data-wp="close"]');
-        if(closeButton)closeButton.disabled=false;
-      }
+    if(a==='all'){
+      for(const project of modal.projects)chosen.add(project.key);
+      root().querySelectorAll('#wp-candidates input[data-key]').forEach(input=>input.checked=true);
+      summary();
       return;
     }
-    if(a==='select-threads'){
-      const inputs=[...root().querySelectorAll('[data-project-key="'+id+'"] input[data-thread]:not(:disabled)')];
-      const checked=!inputs.every(x=>x.checked);inputs.forEach(x=>x.checked=checked);return;
-    }
-    if(a==='all'){const list=visibleCandidates(),clear=list.every(p=>chosen.has(p.key));list.forEach(p=>clear?chosen.delete(p.key):chosen.add(p.key));root().querySelector('#wp-candidates').innerHTML=candidateRows();summary();return;}
+    if(a==='confirm-import')return importProjects(el,[...chosen]);
     if(a==='browse'){await browse();return;}
     if(['toggle','retry','all-threads'].includes(a)){toggleHistory(id,a);return;}
     if(a==='thread'){openThread(el,id);return;}
@@ -313,9 +340,9 @@ window.WorkProjectsUI = (() => {
       const p=projectById(id);if(!p)return;
       if(!modal)opener=el.closest('.wp-more')?.querySelector('[aria-expanded]')||el;
       closeMenus();
-      const destinations=linked(id);
-      if(a==='enter'&&destinations.length===1)enterBoard(p,destinations[0]);
-      else boardDialog(p,a==='add');
+      if(a==='enter'){close();await window.AgentDesk.locate(id);return;}
+      boardDialog(p,a==='add');
+
       return;
     }
     if(a==='board'){enterBoard(modal.record,Store.state.projects.find(b=>b.id===id));return;}
@@ -326,13 +353,9 @@ window.WorkProjectsUI = (() => {
       if(!confirm('解除与 Codex 的关联并停止同步？白板卡片和已同步的历史对话将保留。'))return;
     }
     busy=true;el.disabled=true;
-    if(a==='confirm-import')el.textContent='正在导入并同步正文…';
     if(a==='refresh')el.textContent='正在同步…';
-    const before=projects;
-    let saved;
     try{
-      if(a==='confirm-import')projects=(await api('/import',{keys:[...chosen],token:modal.preview.token,threadIds:Object.fromEntries([...root().querySelectorAll('[data-project-key]')].map(el=>[el.dataset.projectKey,[...el.querySelectorAll('[data-thread]:checked')].map(x=>x.dataset.thread)])),mergeIds:Object.fromEntries([...root().querySelectorAll('[data-project-key]')].map(el=>[el.dataset.projectKey,[...el.querySelectorAll('[data-merge]:checked')].map(x=>x.dataset.merge)]))})).projects;
-      else if(a==='confirm-new'){
+      if(a==='confirm-new'){
         const name=root().querySelector('#wp-new-name').value;
         projects=(await api(modal.id?'/update':'/create',{id:modal.id,name,roots:modal.roots,primaryRoot:modal.roots[0]})).projects;
       }else if(a==='confirm-delete')projects=(await api('/delete',{id:modal.id})).projects;
@@ -342,20 +365,12 @@ window.WorkProjectsUI = (() => {
         if(health.connected)projects=(await api('/refresh',{})).projects;
         else throw Error(health.message||'Codex 未接入');
       }
-      if(a==='confirm-import'){
-        const sources=new Set(modal.preview.projects.map(p=>p.id));
-        saved=projects.filter(p=>sources.has(p.sourceId)&&!before.some(old=>old.id===p.id&&old.generation===p.generation));
-        query='';
-      }
-      error='';busy=false;close();
+      error='';busy=false;close();window.AgentDesk?.refresh();
     }catch(e){
       const target=root().querySelector('.wp-dialog-error');
       if(target)target.textContent=e.message;else error=e.message;
-      if(a==='confirm-import')el.textContent='确认并保存正文';
-    }finally{busy=false;el.disabled=false;summaryIfNeeded();if(!modal)render();}
-    if(saved)imported(saved);
+    }finally{busy=false;el.disabled=false;if(!modal)render();}
   }
-  function summaryIfNeeded(){if(modal?.type==='import')summary();}
   document.addEventListener('click',e=>{if(!e.target.closest('.wp-more'))closeMenus();});
   document.addEventListener('keydown',e=>{if(e.key==='Enter'&&!e.isComposing&&e.target.id==='wp-board-name'){e.preventDefault();root().querySelector('[data-wp=save-board]').click();return;}if(e.key==='Escape'){const open=root().querySelector('.wp-more [aria-expanded="true"]');if(open){closeMenus();open.focus();e.preventDefault();}}});
   document.addEventListener('click',e=>{const el=e.target.closest('#view-work-projects [data-wp]');if(el){e.preventDefault();action(el).catch(err=>{const t=root().querySelector('.wp-dialog-error');if(t)t.textContent=err.message;else{error=err.message;render();}});}});
@@ -381,5 +396,5 @@ window.WorkProjectsUI = (() => {
       if(search)next.setSelectionRange(...pos);
     }
   },60000);
-  return {open(){if(!loaded&&!loading)load();else if(!modal)render();},reload:load};
+  return {open(){if(!loaded&&!loading)load();else if(!modal)render();},reload:load,importDialog,addBoard:createBoardDialog,linkBoard:p=>boardDialog(p,true)};
 })();

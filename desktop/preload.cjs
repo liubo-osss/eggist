@@ -1,5 +1,36 @@
 'use strict';
 const {contextBridge,ipcRenderer}=require('electron');
+window.addEventListener('DOMContentLoaded',()=>{
+  const bar=document.getElementById('desktop-titlebar');
+  if(!bar)return;
+  const edit=bar.querySelector('#desktop-edit');
+  const menu=bar.querySelector('#desktop-edit-menu');
+  const refresh=bar.querySelector('#desktop-refresh');
+  bar.hidden=false;
+  menu.addEventListener('beforetoggle',event=>{
+    const open=event.newState==='open';
+    edit.setAttribute('aria-expanded',String(open));
+    if(open)menu.style.left=edit.getBoundingClientRect().left+'px';
+  });
+  edit.addEventListener('keydown',event=>{
+    if(event.key!=='ArrowDown')return;
+    event.preventDefault();
+    menu.showPopover();
+    refresh.focus();
+  });
+  refresh.addEventListener('click',()=>{
+    menu.hidePopover();
+    ipcRenderer.send('eggist-refresh');
+  });
+});
+contextBridge.exposeInMainWorld('eggistDesk',Object.freeze({
+ ...(process.platform==='win32'?{chatGPTTarget:value=>ipcRenderer.invoke('eggist-chatgpt-target',value)}:{}),
+ tiny:value=>ipcRenderer.invoke('eggist-tiny',value),
+ activity:()=>ipcRenderer.invoke('eggist-activity'),
+ readCompleted:entries=>ipcRenderer.invoke('eggist-read-completed',entries),
+ onTiny:fn=>ipcRenderer.on('eggist-tiny-changed',(_event,value)=>fn(value)),
+ open:url=>ipcRenderer.invoke('eggist-codex-link',url)
+}));
 contextBridge.exposeInMainWorld('eggistSetup',Object.freeze({
  status:()=>ipcRenderer.invoke('eggist-setup','status'),
  finish:()=>ipcRenderer.invoke('eggist-setup','finish'),

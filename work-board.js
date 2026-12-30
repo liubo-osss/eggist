@@ -20,7 +20,7 @@
  if(!root.document){root.WorkBoard={model};return;}
  const $=s=>document.querySelector(s),all=s=>[...document.querySelectorAll(s)];
  const esc=s=>String(s??"").replace(/[&<>"']/g,x=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[x]));
- const base=location.protocol==="file:"?"http://localhost:3001":"";
+ const base=location.protocol==="file:"?"http://localhost:41783":"";
  const api=async(route,body)=>{const r=await fetch(base+"/work-board/"+route,{method:body?"POST":"GET",headers:body?{"Content-Type":"application/json"}:{},body:body?JSON.stringify(body):undefined,signal:AbortSignal.timeout(30000),cache:"no-store"});const d=await r.json();if(!r.ok)throw Object.assign(Error(d.message||"无法连接工作项目"),{httpStatus:r.status});return d;};
  const jobs=new Map(),summaries=new Map(),catalogs=new Map(),syncing=new Set(),intent=new Set(),composerSubmissions=new Map();
  let picker=null,pickerPoint=null,pickerSources=[],pickerForComposer=false,pickerOwner=null,busyPicker=false,lastUsage={},paintPending=false;
@@ -195,9 +195,10 @@
   const name=({command:"执行命令",file:"文件变更",mcp:"工具调用",search:"网页搜索",plan:"工作计划"})[part.kind]||"工作步骤";
   const title=part.command||part.tool||part.query||part.text||"";
   const output=part.output||part.result||(part.changes?JSON.stringify(part.changes,null,2):"");
-  return '<details data-work-part="'+esc(part.id)+'"><summary>'+esc(name)+(title?' · '+esc(String(title).slice(0,100)):'')+'</summary>'+(output?'<pre>'+esc(typeof output==="string"?output:JSON.stringify(output,null,2))+'</pre>':'')+'</details>';
+  return '<details data-work-part="'+esc(part.id)+'"><summary>'+esc(name)+'</summary><pre>'+esc(title)+'</pre>'+(output?'<pre>'+esc(typeof output==="string"?output:JSON.stringify(output,null,2))+'</pre>':'')+'</details>';
  }
  const currentPart=item=>({...item,kind:item.kind||({agent_message:"message",agentMessage:"message",reasoning:"reasoning",commandExecution:"command",command_execution:"command",fileChange:"file",file_change:"file",mcpToolCall:"mcp",mcp_tool_call:"mcp",webSearch:"search",web_search:"search",todo_list:"plan",plan:"plan"})[item.type]||item.type,output:item.aggregated_output||item.output});
+ const detailParts=list=>typeof ContentUI!=="undefined"&&ContentUI.parts?ContentUI.parts(list,mdToHtml):list.map(detailPart).join("");
  function renderDetail(c=detailCard()){
   const scroll=$("#chat-scroll");if(!scroll||!c)return false;
   const key=current().id+":"+c.id,changed=scroll.dataset.workDetail!==key;
@@ -206,10 +207,10 @@
   const input=document.activeElement,editing=scroll.contains(input)&&input.matches("input,textarea,select");
   if(editing&&!changed)return true;
   const w=c.work||{},history=w.history||c.messages||[],animation=c.workVersion?WorkBoardState.animationFor(w):null;
-  const historyHTML=history.map(m=>'<section class="wb-detail-message '+(m.role==="user"?'is-user':'is-agent')+'" data-work-message="'+esc(m.id||m.turnId||"")+'"><div class="wb-detail-author">'+(m.role==="user"?"你":"WORK")+'</div>'+(m.role==="user"?'<div class="wb-detail-user">'+esc(m.text||"")+ContentUI.attachments(m.attachments)+'</div>':(m.parts||[]).map(detailPart).join("")+(!m.parts?.length?'<div class="wb-detail-markdown">'+mdToHtml(m.text||"")+'</div>':""))+(m.phase?'<small>'+esc(m.phase)+'</small>':'')+'</section>').join("");
+  const historyHTML=history.map(m=>'<section class="wb-detail-message '+(m.role==="user"?'is-user':'is-agent')+'" data-work-message="'+esc(m.id||m.turnId||"")+'"><div class="wb-detail-author">'+(m.role==="user"?"你":"WORK")+'</div>'+(m.role==="user"?'<div class="wb-detail-user">'+esc(m.text||"")+ContentUI.attachments(m.attachments)+'</div>':detailParts(m.parts||[])+(!m.parts?.length?'<div class="wb-detail-markdown">'+mdToHtml(m.text||"")+'</div>':""))+(m.phase?'<small>'+esc(m.phase)+'</small>':'')+'</section>').join("");
   const lastTurn=history.at(-1)?.turnId;
   const hasCurrent=Object.keys(w.items||{}).length&&(lastTurn!==w.turnId||w.runId);
-  const liveHTML=hasCurrent?'<section class="wb-detail-message is-agent" data-work-live><div class="wb-detail-author">WORK · 当前工作</div>'+Object.values(w.items||{}).map(currentPart).map(detailPart).join("")+'</section>':"";
+  const liveHTML=hasCurrent?'<section class="wb-detail-message is-agent" data-work-live><div class="wb-detail-author">WORK · 当前工作</div>'+detailParts(Object.values(w.items||{}).map(currentPart))+'</section>':"";
   const fallback=!history.length&&!liveHTML&&w.result?'<section class="wb-detail-message is-agent"><div class="wb-detail-author">WORK</div><div class="wb-detail-markdown">'+mdToHtml(w.result)+'</div></section>':"";
   const template=document.createElement("template");template.innerHTML=html(c,true);
   const controls=[...template.content.querySelectorAll(".wb-approval,.wb-actions")].map(el=>el.outerHTML).join("");
@@ -238,7 +239,7 @@
   const body=w.status==="idle"?w.draft:w.status==="completed"?w.result:w.error||w.result||state;
   const busy=!!w.runId;
   return '<div class="card type-work wb-work'+(active?' selected':'')+(!unread&&w.status==="completed"?' wb-read':'')+'" data-card-id="'+c.id+'" style="'+style+'">'+(unread?'<span class="wb-unread" aria-label="完成未读"></span>':'')+'<h3 title="'+esc(c.title)+'">'+esc(c.title)+'</h3><div class="wb-work-meta"><time>'+esc(time(w.timing?w.timing.elapsedMs:(w.status==="idle"?0:null)))+'</time><span>'+esc(state)+'</span></div><div class="wb-ball">'+ball+'</div>'+(active?'<div class="wb-content">'+(body?'<div class="wb-preview">'+esc(body)+'</div>':'')+(w.status==="completed"?'<details class="wb-result"><summary>查看完整结果</summary><div>'+mdToHtml(w.result||"本轮已完成，暂无文字结果")+'</div></details>':'')+
-    (w.approvals||[]).map(a=>'<div class="wb-approval" data-approval="'+esc(a.id)+'"><strong>'+esc(a.title||"需要你的确认")+'</strong>'+(a.command?'<pre>'+esc(a.command)+'</pre>':'')+(a.kind==="input"?(a.questions||[]).map(q=>'<label>'+esc(q.question||q.header||q.id)+'<input data-question="'+esc(q.id)+'" type="'+(q.isSecret?'password':'text')+'" placeholder="'+esc((q.options||[]).map(o=>o.label).join(" / "))+'"></label>').join('')+'<button type="button" data-wb="answer" data-id="'+c.id+'">提交回答</button>':'<button type="button" data-wb="accept" data-id="'+c.id+'">允许本次</button><button type="button" data-wb="decline" data-id="'+c.id+'">拒绝</button>')+'</div>').join('')+
+    (w.approvals||[]).map(a=>'<div class="wb-approval" data-approval="'+esc(a.id)+'"><strong>'+esc(a.title||"需要你的确认")+'</strong>'+(a.command||a.changes||a.permissions?'<details><summary>查看请求详情</summary><pre>'+esc([a.cwd,a.command,JSON.stringify(a.changes||a.permissions,null,2)].filter(Boolean).join('\n'))+'</pre></details>':'')+(a.kind==="input"?(a.questions||[]).map(q=>'<label>'+esc(q.question||q.header||q.id)+'<input data-question="'+esc(q.id)+'" type="'+(q.isSecret?'password':'text')+'" placeholder="'+esc((q.options||[]).map(o=>o.label).join(" / "))+'"></label>').join('')+'<button type="button" data-wb="answer" data-id="'+c.id+'">提交回答</button>':'<button type="button" data-wb="accept" data-id="'+c.id+'">允许本次</button><button type="button" data-wb="decline" data-id="'+c.id+'">拒绝</button>')+'</div>').join('')+
     '<div class="wb-actions"><button type="button" data-wb="sync" data-id="'+c.id+'">'+ico("i-refresh")+'刷新</button>'+(busy?'<button type="button" data-wb="stop" data-id="'+c.id+'">停止</button>':'')+'<button type="button" data-wb="remove" data-id="'+c.id+'">移出白板</button></div></div>':'')+'</div>';
  }
  function afterPaint(){

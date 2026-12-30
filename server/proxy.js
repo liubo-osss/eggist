@@ -4,7 +4,7 @@
      1. API Key 仅存在服务端（.env），前端永远拿不到
      2. 解决浏览器直连 DeepSeek 的 CORS 问题
      3. 提供 /chat、/chat/stream、/chat/json、/health
-   启动：node proxy.js   （默认监听 3001）
+   启动：node proxy.js   （默认监听 41783）
    ========================================================= */
 const http = require("http");
 const https = require("https");
@@ -29,7 +29,9 @@ function loadEnv() {
 }
 loadEnv();
 
-const PORT = parseInt(process.env.PORT || "3001", 10);
+const PORT = parseInt(process.env.PORT || "41783", 10);
+const desktopService = !!(process.send && process.env.EGGIST_CONTROL_PIPE);
+const instanceId = desktopService ? require('node:crypto').randomUUID() : null;
 const HOST = process.env.EGGIST_HOST || "127.0.0.1";
 let SUMMARY_MODEL = process.env.DEEPSEEK_SUMMARY_MODEL || "deepseek-flash";
 let API_KEY = process.env.DEEPSEEK_API_KEY || "";
@@ -71,7 +73,6 @@ const STATIC_ROOT = path.join(__dirname, "..");
 const PUBLIC_FILES = new Map([
   ["/index.html", "text/html; charset=utf-8"],
   ["/styles.css", "text/css; charset=utf-8"],
-  ["/codex.css", "text/css; charset=utf-8"],
   ["/project-ai.css", "text/css; charset=utf-8"],
   ["/settings.css", "text/css; charset=utf-8"],
   ["/settings.js", "application/javascript; charset=utf-8"],
@@ -83,7 +84,7 @@ const PUBLIC_FILES = new Map([
   ["/project-model-picker.css", "text/css; charset=utf-8"],
   ["/title-utils.js", "application/javascript; charset=utf-8"],
   ["/title-settings.js", "application/javascript; charset=utf-8"],
-  ...["/content-ui.js", "/app.js", "/state.js", "/api.js", "/mock.js", "/codex.js", "/codex-renderer.js", "/project-ai.js", "/project-model-picker.js"].map(file => [file, "application/javascript; charset=utf-8"])
+  ...["/content-ui.js", "/app.js", "/state.js", "/api.js", "/mock.js", "/project-ai.js", "/project-model-picker.js"].map(file => [file, "application/javascript; charset=utf-8"])
 ]);
 for (const name of ["eggist-logo.png", "eggist-logo@1.5x.png", "eggist-logo@2x.png", "eggist-logo@3x.png", "eggist-logo@4x.png"]) {
   PUBLIC_FILES.set("/assets/brand/" + name, "image/png");
@@ -91,6 +92,17 @@ for (const name of ["eggist-logo.png", "eggist-logo@1.5x.png", "eggist-logo@2x.p
 for (const name of ['openai.svg', 'deepseek.svg']) PUBLIC_FILES.set('/assets/models/' + name, 'image/svg+xml');
 for(const name of ["work-board.js","work-board-state.js","work-reader.js","assets/agent-ball.js"])PUBLIC_FILES.set("/"+name,"application/javascript; charset=utf-8");
 PUBLIC_FILES.set("/assets/vendor/marked.min.js", "application/javascript; charset=utf-8");
+PUBLIC_FILES.set("/agent-desk.js", "application/javascript; charset=utf-8");
+PUBLIC_FILES.set("/a2a.js", "application/javascript; charset=utf-8");
+PUBLIC_FILES.set("/agent-desk.css", "text/css; charset=utf-8");
+PUBLIC_FILES.set("/bot-tools.js", "application/javascript; charset=utf-8");
+PUBLIC_FILES.set("/bot-tools.css", "text/css; charset=utf-8");
+PUBLIC_FILES.set("/bot-patrol.js", "application/javascript; charset=utf-8");
+PUBLIC_FILES.set("/bot-patrol.css", "text/css; charset=utf-8");
+PUBLIC_FILES.set("/bot-room.js", "application/javascript; charset=utf-8");
+PUBLIC_FILES.set("/bot-watch.js", "application/javascript; charset=utf-8");
+PUBLIC_FILES.set("/bot-room.css", "text/css; charset=utf-8");
+for(const bird of require('../assets/birds/catalog.js').birds)PUBLIC_FILES.set(bird.src.slice(1),'image/svg+xml');
 const emojiRoot = path.join(STATIC_ROOT, "assets/emoji/fluent");
 if (fs.existsSync(path.join(emojiRoot, "manifest.json"))) {
   const manifest = JSON.parse(fs.readFileSync(path.join(emojiRoot, "manifest.json"), "utf8"));
@@ -268,17 +280,14 @@ function callSerpAPI(query, num) {
 }
 
 /* ---------- Codex 接入路由 ---------- */
-const createCodexRoutes = require("./codexHarness/index.cjs");
+const {isLocalRequest} = require("./codexHarness/index.cjs");
 const projectAiRoutes = require("./project-ai.cjs")({ sendJson, readBody });
 const titleRoutes = require("./title-service.cjs")({sendJson,readBody,upstreamRequest,getKey:()=>API_KEY});
-const excludeThread = id => projectAiRoutes.ownsThread(id) || workBoard.ownsThread(id);
-const codexRoutes = createCodexRoutes({ sendJson, readBody, corsHeaders, excludeThread });
-const { ChatProjectStore } = require("./codexHarness/chat-project-store.cjs");
-const chatRoutes = createCodexRoutes({ sendJson, readBody, projects: new ChatProjectStore(), prefix: "/codex/chat/", excludeThread });
 const localStore = require("./localStore.cjs")({ sendJson, readBody });
 const workProjects = require("./work-projects.cjs")({sendJson,readBody});
 const workBoard = require("./work-board.cjs")({sendJson,readBody,manager:workProjects.manager});
-const settings = require("./settings.cjs")({sendJson,readBody,busy:()=>[workBoard,projectAiRoutes,codexRoutes,chatRoutes,titleRoutes].some(r=>r.isBusy?.())||!!workProjects.manager.pending});
+const botSessions = require("./bot-sessions.cjs")({sendJson,readBody,desk:workProjects.desk});
+const settings = require("./settings.cjs")({sendJson,readBody,busy:()=>[workBoard,botSessions,projectAiRoutes,titleRoutes].some(r=>r.isBusy?.())||!!workProjects.manager.pending||workProjects.manager.isHandingOff()});
 
 /* ---------- 请求处理 ---------- */
 const server = http.createServer(async (req, res) => {
@@ -292,8 +301,22 @@ const server = http.createServer(async (req, res) => {
 
   const url = new URL(req.url, "http://localhost");
   const pathname = url.pathname;
+  if(pathname==='/a2a-local/open'||pathname==='/a2a-local/revoke'){
+    if(req.method!=='POST'||!isLocalRequest(req)||!req.headers.origin||req.headers['content-type']!=='application/json')
+      return sendJson(res,403,{message:'只允许从本机 Eggist 打开交接'});
+    try{
+      const local=await require('./a2a/bridge.cjs')()
+      if(pathname==='/a2a-local/revoke'){
+        const reply=await fetch(local+'/revoke',{method:'POST',headers:{'Content-Type':'application/json',Origin:local},body:'{}',redirect:'error',signal:AbortSignal.timeout(5000)})
+        if(!reply.ok||(await reply.json()).online!==false)throw Error('撤销失败')
+        return sendJson(res,200,{offline:true})
+      }
+      return sendJson(res,200,{url:local})
+    }
+    catch{return sendJson(res,503,{message:'请检查本机交接服务和 41789 端口'});}
+  }
   if(pathname.startsWith("/media/")){
-    if(!createCodexRoutes.isLocalRequest(req)&&!(req.headers.origin==="null"&&["127.0.0.1","::1","::ffff:127.0.0.1"].includes(req.socket.remoteAddress)&&/^(127\.0\.0\.1|localhost)(:\d+)?$/.test(req.headers.host||""))){sendJson(res,403,{message:"请从本机访问图片"});return;}
+    if(!isLocalRequest(req)&&!(req.headers.origin==="null"&&["127.0.0.1","::1","::ffff:127.0.0.1"].includes(req.socket.remoteAddress)&&/^(127\.0\.0\.1|localhost)(:\d+)?$/.test(req.headers.host||""))){sendJson(res,403,{message:"请从本机访问图片"});return;}
     try{
       const media=new (require("./content-media.cjs").MediaStore)();
       if(pathname==="/media/upload"&&req.method==="POST"){const body=await readBody(req);sendJson(res,200,media.put(body.data,body.name,String(body.owner||"local")));return;}
@@ -306,21 +329,12 @@ const server = http.createServer(async (req, res) => {
   if(pathname.startsWith("/settings/")){await settings.handle(req,res,pathname);return;}
   if(pathname.startsWith("/title/")){await titleRoutes.handle(req,res,pathname);return;}
   if(pathname.startsWith("/work-board/")) {await workBoard.handle(req,res,pathname);return;}
+  if(pathname.startsWith("/bots/")) {await botSessions.handle(req,res,pathname);return;}
   if(pathname==="/work-projects"||pathname.startsWith("/work-projects/")) {await workProjects.handle(req,res,pathname);return;}
 
-  if (pathname.startsWith("/storage/")) {
-    if (["/storage/codex", "/storage/chatgpt"].includes(pathname) && !createCodexRoutes.isLocalRequest(req)) {
-      sendJson(res, 403, { message: "请从本机 Eggist 页面访问 Codex 记录" });
-      return;
-    }
-    const handled = await localStore.handle(req, res, pathname);
-    if (handled) return;
-  }
-
-  if (pathname.startsWith("/codex/")) {
-    const routes = pathname.startsWith("/codex/chat/") ? chatRoutes : codexRoutes;
-    const handled = await routes.handle(req, res, pathname);
-    if (handled) return;
+  if (pathname === "/storage/state") {
+    await localStore.handle(req, res, pathname);
+    return;
   }
 
   if (pathname.startsWith("/workspace/ai/")) {
@@ -329,6 +343,7 @@ const server = http.createServer(async (req, res) => {
   }
 
   if (req.method === "GET" && pathname === "/health") {
+    if(instanceId)res.setHeader("X-Eggist-Instance",instanceId);
     sendJson(res, 200, {
       ok: !!API_KEY,
       model: preferredModel,
@@ -510,9 +525,26 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
-server.listen({ port: PORT, host: HOST }, () => {
-  console.log("[Eggist Proxy] listening on http://" + HOST + ":" + PORT);
+// Let the OS choose a free port atomically if the desktop's preferred one
+// is occupied. Never notify the parent until this server actually owns it.
+let fallback=false;
+server.on('error',error=>{
+  if(desktopService && !fallback && ['EADDRINUSE','EACCES'].includes(error.code)){
+    fallback=true;
+    server.listen({port:0,host:HOST});
+    return;
+  }
+  console.error('[Eggist Proxy] listen failed',error.code);
+  if(process.connected)process.send({type:'eggist-error',code:error.code});
+  process.exitCode=1;
+  setImmediate(()=>process.exit(1));
+});
+server.once('listening',()=>{
+  const port=server.address().port;
+  if(desktopService && process.connected)process.send({type:'eggist-ready',port,instanceId});
+  console.log("[Eggist Proxy] listening on http://" + HOST + ":" + port);
   console.log("[Eggist Proxy] model:", DEFAULT_MODEL);
   console.log("[Eggist Proxy] configured:", !!API_KEY);
   console.log("[Eggist Proxy] data:", localStore.dir);
 });
+server.listen({port:PORT,host:HOST});

@@ -1,6 +1,6 @@
 /* Automatic title pricing and explicit historical backfill. */
 (()=>{
- const base=location.protocol==="file:"?"http://localhost:3001":"";
+ const base=location.protocol==="file:"?"http://localhost:41783":"";
  const esc=s=>ContentUI.esc(s);
  let dialog;
  async function open(){

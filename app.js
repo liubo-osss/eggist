@@ -47,7 +47,7 @@ function uid(prefix) {
   return prefix + "_" + Date.now().toString(36) + Math.random().toString(36).slice(2, 5);
 }
 
-/* Project business integration owns its controls and storage; CodexUI is a frozen test surface. */
+/* Project business integration owns its controls and storage. */
 const businessCatalogs = new Map();
 const composerMotions = new WeakMap();
 let projectPicker, businessPaintFrame;
@@ -379,7 +379,6 @@ function viewLabel() {
   if (S.view === "home") return "首页";
   if (S.view === "results") return "成果库";
   if (S.view === "history") return "聊天记录";
-  if (S.view === "codex") return "ChatGPT";
   return S.mode === "split" ? "双栏" : S.mode === "board" ? "白板" : "对话";
 }
 
@@ -585,7 +584,7 @@ function rememberBoardVisit() {
   if (chat && isConversationCard(chat)) p.lastBoardChatId = chat.id;
   Store.scheduleSave();
 }
-function openProject(id, opts = {}) {
+function activateProject(id) {
   finishWorkspaceMotion();
   if (S.view === "workspace" && id !== S.activeProjectId) rememberBoardVisit();
   openProjects[id] = true;
@@ -607,6 +606,9 @@ function openProject(id, opts = {}) {
     restoreTopicDraft(composerCard());
     Store.clearHistory();
   }
+}
+function openProject(id, opts = {}) {
+  activateProject(id);
   S.view = "workspace";
   if (!opts.keepMode) S.mode = opts.mode || "board";
   if (opts.workProject) {
@@ -692,7 +694,15 @@ const openChatLists = Object.create(null);
 function renderSidebar() {
   $("#app").classList.toggle("sidebar-collapsed", !!S.sidebarCollapsed);
   $("#sidebar").classList.toggle("open", !!S.sidebarOpen);
-  $(".sidebar-open-button").setAttribute("aria-expanded", String(matchMedia("(max-width: 860px)").matches ? S.sidebarOpen : !S.sidebarCollapsed));
+  const expanded = matchMedia("(max-width: 860px)").matches ? S.sidebarOpen : !S.sidebarCollapsed;
+  $(".sidebar-open-button").setAttribute("aria-expanded", String(expanded));
+  if (window.eggistSetup) {
+    const button = $("#desktop-sidebar");
+    const label = expanded ? "收起侧栏" : "展开侧栏";
+    button.setAttribute("aria-expanded", String(expanded));
+    button.setAttribute("aria-label", label);
+    button.title = label + " (Ctrl+B)";
+  }
 
   // 顶部导航
   $$(".side-nav .nav-item").forEach((el) => {
@@ -727,8 +737,8 @@ function renderSidebar() {
     );
   }).join("");
 
-  $("#foot-usage").textContent = "今日 " + S.usage.today.rounds + " 轮 · " + fmtTokens(S.usage.today.tokens) + " tokens";
   $("#nav-badge-chat").textContent = String(active ? (active.chats || []).length : 0);
+  window.AgentDesk?.boards();
 }
 
 function toggleProject(id) {
@@ -738,6 +748,7 @@ function toggleProject(id) {
 }
 
 function toggleSidebar() {
+  if (document.body.classList.contains("is-tiny")) return window.AgentDesk.expand();
   finishWorkspaceMotion();
   if (matchMedia("(max-width: 860px)").matches) {
     S.sidebarOpen = !S.sidebarOpen;
@@ -751,6 +762,68 @@ function toggleSidebar() {
 }
 
 /* ---------------- 顶栏 ---------------- */
+// 只记窗口内的访问位置，不保存内容，也不使用白板的撤销栈。
+const desktopVisits = [];
+let visitIndex = -1;
+function recordDesktopVisit() {
+  const visit = {view:S.view};
+  if (S.view === "workspace") {
+    visit.project = S.activeProjectId;
+    visit.mode = S.mode;
+    if (S.mode !== "board") visit.chat = S.activeChatCardId || null;
+  }
+  const current = desktopVisits[visitIndex];
+  if (current && current.view === visit.view && current.project === visit.project &&
+      current.mode === visit.mode && current.chat === visit.chat) return;
+  desktopVisits.splice(visitIndex + 1, Infinity, visit);
+  if (desktopVisits.length > 100) desktopVisits.shift();
+  visitIndex = desktopVisits.length - 1;
+  updateVisitButtons();
+}
+function updateVisitButtons() {
+  const tinyChat = window.AgentDesk?.inTinyChat?.();
+  $("#desktop-back").disabled = !tinyChat && visitIndex <= 0;
+  $("#desktop-forward").disabled = tinyChat || visitIndex >= desktopVisits.length - 1;
+}
+function navigateDesktop(step) {
+  closePopover();
+  if (window.AgentDesk?.inTinyChat?.()) {
+    if (step < 0) AgentDesk.backToBots();
+    return;
+  }
+  while (desktopVisits[visitIndex + step]) {
+    const target = desktopVisits[visitIndex + step];
+    const project = S.projects.find(p => p.id === target.project);
+    if (target.view === "workspace" && (!project || (target.chat && !project.board.cards.some(c => c.id === target.chat)))) {
+      // 项目或对话可能已被删除。
+      desktopVisits.splice(visitIndex + step, 1);
+      if (step < 0) visitIndex--;
+      continue;
+    }
+    visitIndex += step;
+    S.sidebarOpen = false;
+    S.rightPanel = null;
+    if (target.view === "workspace") {
+      activateProject(target.project);
+      S.mode = target.mode;
+      if (target.mode !== "board") {
+        const card = Store.card(target.chat);
+        S.activeChatCardId = target.chat;
+        S.selectedMessageId = null;
+        setCardSelection(card ? [card.id] : []);
+        if (card && S.inputCardId !== card.id) selectComposerCard(card);
+        if (!card && S.inputCardId) {
+          setComposerTarget("new");
+          restoreTopicDraft(null);
+        }
+      }
+    }
+    setView(target.view);
+    break;
+  }
+  updateVisitButtons();
+}
+
 function renderTopbar() {
   const p = Store.project();
   const isWorkspace = S.view === "workspace";
@@ -767,13 +840,12 @@ function renderTopbar() {
   split.setAttribute("aria-label", label);
   split.querySelector("use").setAttribute("href", S.mode === "board" ? "#i-message" : "#i-grid");
   $('[data-action="exit-split-chat"]').hidden = !isWorkspace || S.mode !== "split";
-  $('[data-action="open-web-preview"]').hidden = !isWorkspace;
 
   const crumb = $("#crumb");
   if (S.view === "home") {
-    crumb.innerHTML = '<span class="brand-cn">Eggist</span><span class="crumb-sep">/</span><span class="crumb-sub">首页</span>';
-  } else if (S.view === "codex") {
-    crumb.innerHTML = '<b>ChatGPT</b><span class="crumb-sep">/</span><span class="crumb-sub">' + (window.CodexUI?.mode() || "Codex") + '</span>';
+    crumb.innerHTML = window.eggistSetup ? "" : '<span class="brand-cn">Eggist</span><span class="crumb-sep">/</span><span class="crumb-sub">首页</span>';
+  } else if (S.view === "bots") {
+    crumb.textContent = "工作台 / Bots";
   } else if (S.view === "work-projects") {
     crumb.textContent = "工作台 / WORK 项目";
   } else {
@@ -821,14 +893,14 @@ function renderAll({ keepChat = false } = {}) {
   renderSidebar();
   renderTopbar();
   $("#view-home").classList.toggle("active", S.view === "home");
+  $("#view-bots")?.classList.toggle("active", S.view === "bots");
+  if(S.view==="bots")window.BotRoom?.resume();
   $("#view-results").classList.toggle("active", S.view === "results");
   $("#view-history").classList.toggle("active", S.view === "history");
-  $("#view-codex").classList.toggle("active", S.view === "codex");
   $("#view-work-projects").classList.toggle("active", S.view === "work-projects");
   if(S.view === "work-projects") window.WorkProjectsUI?.open();
   $("#view-workspace").classList.toggle("active", S.view === "workspace");
   renderWorkspace(keepChat);
-  if (S.view === "codex") window.CodexUI?.render();
   renderDock(selection);
   WorkBoard.afterPaint();
   renderRightPanel();
@@ -836,6 +908,8 @@ function renderAll({ keepChat = false } = {}) {
   restoreChatPosition(chatEndingPosition);
   if (S.view === "home") renderHome();
   if (S.view === "history") renderHistory();
+  // 一次点击可能先切项目再打开对话，只记录最终位置。
+  if (window.eggistSetup) queueMicrotask(recordDesktopVisit);
 }
 
 const summaryJobs = new Map();
@@ -991,7 +1065,7 @@ function scheduleReplySummary(p, card, message) {
   };
   message.summarySourceVersion=version;Store.save();paint();
   if(TitleRules.local(prompt).source==="prompt")return Promise.resolve();
-  const job=fetch((location.protocol==="file:"?"http://localhost:3001":"")+"/title/summary",{
+  const job=fetch((location.protocol==="file:"?"http://localhost:41783":"")+"/title/summary",{
     method:"POST",headers:{"Content-Type":"application/json"},signal:AbortSignal.timeout(24000),
     body:JSON.stringify({provider:message.projectAI||card.aiBinding?"chatgpt":"deepseek",prompt,reply:text})
   }).then(async r=>{if(!r.ok)throw Error("标题生成暂不可用");return r.json()})
@@ -2160,18 +2234,9 @@ function renderRightPanel() {
   const panel = $("#right-panel");
   const kind = S.rightPanel;
   panel.classList.toggle("open", !!kind);
-  panel.classList.toggle("web-preview", kind === "web-preview");
   panel.setAttribute("aria-hidden", kind ? "false" : "true");
   panel.inert = !kind;
-  $('[data-action="open-web-preview"]').setAttribute("aria-expanded", String(kind === "web-preview"));
   if (!kind) return;
-
-  if (kind === "web-preview") {
-    $("#right-head").innerHTML = '<span class="rh-title">' + icon("i-globe") + '联网预览</span>' +
-      '<button class="icon-btn tiny" data-action="close-right" aria-label="关闭">' + icon("i-x") + "</button>";
-    $("#right-body").textContent = "链接网络模型";
-    return;
-  }
 
   if (kind === "web") {
     $("#right-head").innerHTML =
@@ -2237,53 +2302,7 @@ function coverStyle(cover) {
 }
 
 function renderHome() {
-  const u = S.usage;
-  const t = u.today;
-  const maxRounds = Math.max(...u.week.map((w) => w.rounds), 1);
-  const hour = new Date().getHours();
-  const greet = hour < 6 ? "夜深了，还在想问题" : hour < 11 ? "早上好，林深" : hour < 14 ? "中午好，林深" : hour < 19 ? "下午好，林深" : "晚上好，林深";
-  const dateStr = new Date().toLocaleDateString("zh-CN", { year: "numeric", month: "long", day: "numeric", weekday: "long" });
-
-  const stat = (ico, num, unit, label, delta) =>
-    '<div class="stat-card"><span class="s-ico">' + icon(ico) + "</span>" +
-    (delta ? '<span class="s-delta">' + delta + "</span>" : "") +
-    '<div class="s-num">' + num + "<small>" + unit + "</small></div>" +
-    '<div class="s-label">' + label + "</div></div>";
-
-  $("#home-inner").innerHTML =
-    '<div class="home-greet"><div><h1>' + greet + "</h1><p>这些是你最近在 Eggist 里留下的思路与工作。</p></div>" +
-      '<span class="date-pill">' + icon("i-calendar") + dateStr + "</span></div>" +
-    '<div class="stat-grid">' +
-      stat("i-message", t.rounds, "轮", "今日对话轮次", "+" + u.delta.rounds + "%") +
-      stat("i-bolt", S.projects.reduce((n,p)=>n+p.board.cards.filter(c=>c.type==="work").length,0), "个", "Work 话题", "") +
-      stat("i-coins", fmtTokens(t.tokens), "", "消耗 Token", "+" + u.delta.tokens + "%") +
-      stat("i-flame", t.streak, "天", "连续调研", "保持") +
-    "</div>" +
-    '<div class="home-cols">' +
-      '<div class="panel">' +
-        '<div class="panel-head"><span class="panel-title">' + icon("i-chart") + "本周调研节奏</span><span class=\"panel-note\">按对话轮次统计</span></div>" +
-        '<div class="chart">' +
-          u.week.map((w) => {
-            const h = Math.max(6, Math.round((w.rounds / maxRounds) * 100));
-            return '<div class="chart-col"><div class="chart-bar-wrap"><div class="chart-bar ' + (w.day === "今天" ? "" : "muted") + '" style="height:' + h + '%" data-tip="' + w.rounds + " 轮 · " + w.results + ' 份成果"></div></div><span class="chart-day ' + (w.day === "今天" ? "today" : "") + '">' + w.label + "</span></div>";
-          }).join("") +
-        "</div>" +
-        '<div class="legend"><span><i style="background:#F0AC0C"></i>对话轮次</span><span><i style="background:#E0DBCB"></i>其他日期</span><span style="margin-left:auto">本周合计 ' + u.week.reduce((a, b) => a + b.rounds, 0) + " 轮</span></div>" +
-      "</div>" +
-      '<div class="panel">' +
-        '<div class="panel-head"><span class="panel-title">' + icon("i-clock") + "最近动态</span><span class=\"panel-note\">本地记录</span></div>" +
-        '<div class="activity">' +
-          u.activities.map((a) =>
-            '<div class="activity-row"><span class="act-ico ' + a.tone + '">' + icon(a.icon) + "</span>" +
-            '<span class="act-main"><b>' + esc(a.title) + "</b><i>" + esc(a.sub) + "</i></span>" +
-            '<span class="act-time">' + esc(a.time) + "</span></div>"
-          ).join("") +
-        "</div>" +
-        '<div class="profile-card"><span class="profile-avatar">' + esc(DB.user.avatarText) + "</span>" +
-          '<span class="profile-main"><b>' + esc(DB.user.name) + "</b><i>" + esc(DB.user.role) + " · " + esc(DB.user.plan) + "</i></span>" +
-          '<span class="profile-tag">LOCAL</span></div>' +
-      "</div>" +
-    "</div>";
+  window.AgentDesk.home();
 }
 
 /* ---------------- 聊天记录 ---------------- */
@@ -4000,11 +4019,15 @@ function handleAction(el, event) {
       WhiteboardObjects.beginEdit(id);
       break;
     /* 侧栏与导航 */
+    case "desktop-back":
+    case "desktop-forward":
+      navigateDesktop(action === "desktop-back" ? -1 : 1);
+      break;
     case "toggle-sidebar":
       toggleSidebar();
       break;
     case "new-project":
-      openNewProjectModal();
+      window.AgentDesk.importProjects();
       break;
     case "new-chat": {
       rememberBusinessSelection({...businessSelection(),kind:"chat"});
@@ -4034,6 +4057,9 @@ function handleAction(el, event) {
     case "open-updates":
       openUpdatesModal();
       break;
+    case "refresh-quota":
+      void refreshCodexQuota();
+      break;
     case "open-settings":
       openSettingsModal();
       break;
@@ -4060,11 +4086,6 @@ function handleAction(el, event) {
       break;
     case "exit-split-chat":
       setMode("chat");
-      break;
-    case "open-web-preview":
-      closePopover();
-      S.rightPanel = S.rightPanel === "web-preview" ? null : "web-preview";
-      renderRightPanel();
       break;
     case "open-web":
       closePopover();
@@ -4516,6 +4537,7 @@ function onInput(e) {
 }
 
 function onKeyDown(e) {
+  if(document.querySelector('#desk-dialog[open]'))return;
   if(document.querySelector(".egg-settings[open]"))return;
   if (e.target.closest?.('.project-model-picker')) return;
   if (e.defaultPrevented) return;
@@ -4535,6 +4557,11 @@ function onKeyDown(e) {
     }
     if ($("#search-overlay").classList.contains("open")) { closeSearch(); return; }
     if ($("#modal-root").classList.contains("open")) { closeModal(); return; }
+    if (window.AgentDesk?.inTinyChat?.() && !e.isComposing && !document.querySelector("dialog[open],:popover-open")) {
+      e.preventDefault();
+      AgentDesk.backToBots();
+      return;
+    }
       if (["node-mode", "reaction-message"].includes(popoverAnchor?.dataset.action)) { closePopover(true); return; }
     closePopover();
     if (S.selectedCardIds.length || S.selectedMessageRefs?.length) {
@@ -4608,8 +4635,106 @@ function onKeyDown(e) {
   else if (key === "t") setTool("text");
 }
 
+function bindSplitDivider() {
+  const bar = $("#split-divider");
+  const main = $("#main");
+  const chat = $("#chat-pane");
+  const board = $("#board-pane");
+  const key = "eggist.split.chatRatio";
+  let ratio = null, drag = null;
+  try {
+    const saved = Number(localStorage.getItem(key));
+    if (saved > 0 && saved < 1) ratio = saved;
+  } catch { /* 本地存储不可用时仍可在窗口内调整。 */ }
+
+  // 只限制当前窗口的实际宽度，窗口变宽后仍使用原来的比例。
+  function limits(width) {
+    return [Math.min(360, width * .5), width - Math.min(310, width * .35)];
+  }
+  function layout() {
+    const width = main.clientWidth;
+    if (!width) return;
+    const [min, max] = limits(width);
+    if (ratio === null) main.style.removeProperty("--board-width");
+    else {
+      const left = Math.max(min, Math.min(max, width * ratio));
+      main.style.setProperty("--board-width", (100 - left / width * 100) + "%");
+    }
+    bar.setAttribute("aria-valuemin", Math.round(min / width * 100));
+    bar.setAttribute("aria-valuemax", Math.round(max / width * 100));
+  }
+  layout();
+  new ResizeObserver(layout).observe(main);
+  new ResizeObserver(() => {
+    if (S.mode === "split" && chat.clientWidth)
+      bar.setAttribute("aria-valuenow", Math.round(chat.clientWidth / main.clientWidth * 100));
+  }).observe(chat);
+
+  function resize(left, position) {
+    const width = main.clientWidth;
+    const [min, max] = limits(width);
+    const before = board.getBoundingClientRect().width;
+    ratio = left === null ? null : Math.max(min, Math.min(max, left)) / width;
+    layout();
+    // 与切换双栏时一致，仅移动视口，保留白板中心和对话阅读位置。
+    const view = Store.project()?.board.view;
+    if (view) {
+      view.x += (board.getBoundingClientRect().width - before) / 2;
+      applyBoardTransform();
+    }
+    restoreChatPosition(position);
+  }
+  function commit() {
+    try {
+      if (ratio === null) localStorage.removeItem(key);
+      else localStorage.setItem(key, String(ratio));
+    } catch { /* 仅保留当前窗口的设置。 */ }
+    if (S.mode === "split") correctBoardView(false, $(".board-draft"));
+    Store.scheduleSave();
+  }
+  function begin() {
+    finishWorkspaceMotion();
+    boardFocusAnimation?.cancel();
+    return chatEndingPosition || readChatPosition();
+  }
+  bar.addEventListener("pointerdown", e => {
+    if (e.button !== 0 || drag) return;
+    const position = begin();
+    drag = {id:e.pointerId, offset:e.clientX - chat.getBoundingClientRect().right, position, moved:false};
+    bar.setPointerCapture(e.pointerId);
+    bar.classList.add("dragging");
+  });
+  bar.addEventListener("pointermove", e => {
+    if (drag?.id !== e.pointerId || S.mode !== "split") return;
+    drag.moved = true;
+    resize(e.clientX - main.getBoundingClientRect().left - drag.offset, drag.position);
+  });
+  function finish() {
+    if (!drag) return;
+    const {moved} = drag;
+    drag = null;
+    bar.classList.remove("dragging");
+    if (moved) commit();
+  }
+  bar.addEventListener("lostpointercapture", finish);
+  window.addEventListener("blur", finish);
+  bar.addEventListener("dblclick", () => { resize(null, begin()); commit(); });
+  bar.addEventListener("keydown", e => {
+    if (!["ArrowLeft", "ArrowRight", "Home", "End", "Enter"].includes(e.key)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const position = begin();
+    const step = e.shiftKey ? 48 : 12;
+    const targets = {ArrowLeft:chat.clientWidth-step, ArrowRight:chat.clientWidth+step,
+      Home:0, End:main.clientWidth, Enter:null};
+    resize(targets[e.key], position);
+    commit();
+  });
+}
+
 /* ---------------- 启动 ---------------- */
 function bindEvents() {
+  bindSplitDivider();
   document.addEventListener("click", onClick);
   document.addEventListener("dblclick", e => {
     const tab = e.target.closest(".mode-btn.active");
@@ -4691,6 +4816,7 @@ function bindEvents() {
 
   window.addEventListener("resize", () => {
     requestAnimationFrame(() => {
+      if (document.body.classList.contains("is-tiny")) return;
       finishWorkspaceMotion();
       if (S.mode === "split") correctBoardView(false, $(".board-draft"));
       updateLinks();
@@ -4705,11 +4831,86 @@ function bindEvents() {
 }
 
 window.addEventListener("eggist-preferences",()=>{if(!composerCard()&&AppPreferences.get().defaultChatModel)rememberBusinessSelection(AppPreferences.defaultChatSelection(businessSelection()));});
+let lastQuotaRead=0,quotaSample=null,onlineQuota=null;
+function updateQuotaSample(sample){
+  quotaSample=sample||null;
+  renderCodexQuota();
+}
+function renderCodexQuota(){
+  const reading=$("#codex-quota"),output=$("#quota-percent"),now=Date.now();
+  const english=AppPreferences.language()==="en";
+  const recent=quotaSample&&quotaSample.resetAt>now&&now-quotaSample.at<86400000&&quotaSample.at<=now+60000;
+  const sample=recent&&(!onlineQuota||quotaSample.at>onlineQuota.at)?quotaSample:onlineQuota;
+  if(!sample||!Number.isInteger(sample.usedPercent)||sample.usedPercent<0||sample.usedPercent>100){
+    output.textContent="—";
+    delete reading.dataset.source;
+    reading.title=english?"No recent Codex usage. Check the connection and refresh.":"暂无有效用量记录，请检查 Codex 连接后刷新";
+    return;
+  }
+  const {usedPercent,windowMinutes}=sample;
+  const local=sample===quotaSample;
+  reading.dataset.source=local?"session":"online";
+  output.textContent=usedPercent+"%";
+  const unit=windowMinutes%1440===0?1440:windowMinutes%60===0?60:1;
+  const suffix=english?({1440:"d",60:"h",1:"min"})[unit]:({1440:" 天",60:" 小时",1:" 分钟"})[unit];
+  const source=local?(english?"Session record":"会话记录"):(english?"Online":"在线查询");
+  reading.title="Codex"+(windowMinutes?" · "+windowMinutes/unit+suffix:"")+" · "+
+    (english?"Used ":"已用 ")+output.textContent+" · "+source+" "+new Date(sample.at).toLocaleString();
+}
+async function refreshCodexQuota() {
+  const button=$("#refresh-quota"),reading=$("#codex-quota");
+  if(button.disabled)return;
+  button.disabled=true;
+  reading.setAttribute("aria-busy","true");
+  try {
+    const base=location.protocol==="file:"?"http://localhost:41783":"";
+    const response=await fetch(base+"/work-projects/quota",{cache:"no-store",signal:AbortSignal.timeout(16000)});
+    if(!response.ok)throw Error();
+    const {usedPercent,windowMinutes}=await response.json();
+    if(!Number.isInteger(usedPercent)||usedPercent<0||usedPercent>100)throw Error();
+    onlineQuota={usedPercent,windowMinutes,at:Date.now()};
+  } catch {
+    onlineQuota=null;
+  } finally {
+    renderCodexQuota();
+    lastQuotaRead=Date.now();
+    reading.removeAttribute("aria-busy");
+    button.disabled=false;
+  }
+}
+
+const refreshKey = "eggist.desktop.refresh";
+async function prepareDesktopRefresh() {
+  if (Store.migrationBlocked()) return "请先导出旧数据备份，再刷新。";
+  if (S.readingAttachments || chatTurns.size || chatQueues.size || composerBusy())
+    return "正在处理附件或生成回复，请等完成后再刷新。";
+  if (document.activeElement?.isContentEditable) document.activeElement.blur();
+  await Store.flush();
+  if (S.view === "workspace") {
+    sessionStorage.setItem(refreshKey, JSON.stringify({
+      project:S.activeProjectId, mode:S.mode, chat:S.activeChatCardId,
+      input:S.inputCardId, inputMode:S.inputMode, selected:S.selectedCardIds
+    }));
+  } else sessionStorage.removeItem(refreshKey);
+}
+function restoreRefreshContext() {
+  const raw = sessionStorage.getItem(refreshKey);
+  if (!raw) return;
+  sessionStorage.removeItem(refreshKey);
+  const context = JSON.parse(raw);
+  if (context.project !== S.activeProjectId || !["board","chat","split"].includes(context.mode)) return;
+  S.mode = context.mode;
+  if (Store.card(context.chat)) S.activeChatCardId = context.chat;
+  if (Store.card(context.input)) setComposerTarget(context.inputMode, context.input);
+  S.selectedCardIds = context.selected.filter(id => Store.card(id));
+}
 async function boot() {
   await AppPreferences.hydrate();
   // 优先读取用户本地文件（~/.eggist/state.jsonl），失败时回退 localStorage。
   try { await Store.hydrateFromDisk(); } catch (error) { console.warn("[Eggist] 本地文件读取失败", error); }
   window.addEventListener("eggist-reset", () => {
+    desktopVisits.length = 0;
+    visitIndex = -1;
     businessAI?.clear();
     const tasks = [...chatTurns.values(), ...[...chatQueues.values()].flat(), ];
     chatTurns.clear(); chatQueues.clear();
@@ -4722,16 +4923,30 @@ async function boot() {
   S.generating = false;
   bindEvents();
   WhiteboardObjects.init();
+  if (window.eggistSetup) {
+    const logo = new Image();
+    logo.alt = "";
+    logo.draggable = false;
+    logo.src = "./assets/brand/eggist-logo@4x.png";
+    $(".sidebar-head .brand-mark").replaceChildren(logo);
+    try { restoreRefreshContext(); } catch (error) { console.warn("无法恢复刷新前的视图", error); }
+  }
   selectionToolbarResizeObserver = new ResizeObserver(scheduleSelectionToolbar);
   selectionToolbarViewportObserver = new ResizeObserver(scheduleSelectionToolbar);
   selectionToolbarViewportObserver.observe($("#board-pane"));selectionToolbarViewportObserver.observe($("#board-canvas"));
   new MutationObserver(scheduleSelectionToolbar).observe($("#cards-layer"), {subtree:true,childList:true,attributes:true,characterData:true});
   window.addEventListener("resize",scheduleSelectionToolbar);
+  window.AgentDesk.init();
   $("#board-pane .board-controls").addEventListener('scroll',scheduleSelectionToolbar,{passive:true});
   renderAll();
   refreshAvailableModels();
+  void refreshCodexQuota();
+  const checkQuota=()=>{if(!document.hidden && Date.now()-lastQuotaRead>=300000)void refreshCodexQuota();};
+  window.addEventListener("focus",checkQuota);
+  setInterval(checkQuota,300000);
   window.EggistFirstRun?.autoOpen();
   WorkBoard.restore();
+  if (window.eggistSetup) window.prepareEggistRefresh = prepareDesktopRefresh;
   for (const p of S.projects) for (const card of p.board.cards) if (card.aiBinding?.threadId || card.aiBinding?.runId) businessAI.sync(card,p).catch(()=>{});
   setInterval(() => {
     updateBusinessTimes();
@@ -4753,7 +4968,8 @@ async function boot() {
     });
   }
   setTimeout(() => {
-    toast("提示：选中卡片即可创建 Work，Ctrl+F 随时找回 IDEA", "i-sparkles");
+    if (S.view === "workspace" && S.mode === "board" && !document.body.classList.contains("is-tiny"))
+      toast("提示：选中卡片即可创建 Work，Ctrl+F 随时找回 IDEA", "i-sparkles");
   }, 800);
 }
 

@@ -2,7 +2,7 @@
  "use strict";
  const KEY="eggist.preferences.v1",defaults={language:"system",defaultChatModel:"",defaultAgent:"chatgpt"};
  let value={...defaults};try{value={...defaults,...JSON.parse(localStorage.getItem(KEY)||"{}")};}catch{}
- const base=location.protocol==="file:"?"http://localhost:3001":"";
+ const base=location.protocol==="file:"?"http://localhost:41783":"";
  const request=async(route,body,method=body?"POST":"GET")=>{
   const r=await fetch(base+"/settings/"+route,{method,headers:body?{"Content-Type":"application/json"}:{},body:body?JSON.stringify(body):undefined,cache:"no-store",signal:AbortSignal.timeout(30000)});
   const d=await r.json();if(!r.ok)throw Object.assign(Error(errorText(d.message||"请求失败")),{httpStatus:r.status});return d;
@@ -41,7 +41,7 @@
   clear:["清空本机数据","Clear local data"],clearButton:["清空…","Clear…"],clearHint:["删除全部项目和用量记录，偏好设置保留","Deletes all projects and usage records. Preferences are kept."],
   footer:["先有蛋 Eggist · v0.9.4 · 本地优先","Eggist · v0.9.4 · Local-first"],done:["完成","Done"],cancel:["取消","Cancel"],back:["返回","Back"],close:["关闭","Close"],
   checking:["正在检测…","Checking…"],refresh:["重新检测","Recheck"],unselected:["未选择","Not selected"],
-  offline:["无法连接本机代理","Cannot connect to the local proxy"],offlineHint:["启动 Eggist 代理（端口 3001）后，再点“重新检测”。","Start the Eggist proxy on port 3001, then choose Recheck."],
+  offline:["无法连接本机代理","Cannot connect to the local proxy"],offlineHint:["启动 Eggist 代理（端口 41783）后，再点“重新检测”。","Start the Eggist proxy on port 41783, then choose Recheck."],
   noAgent:["未检测到可用平台","No agent platform detected"],noModels:["未检测到可用模型","No models available"],needsLogin:["需要登录","Sign in required"],ready:["已就绪","Ready"],
   exported:["存档已导出","Save exported"],exportError:["导出失败，请稍后重试","Export failed. Please try again."],
   native:["Codex 原生会话","Native Codex session"],nativeHint:["单条 JSONL，可含命令、路径和私密内容，分享前请检查","One JSONL file. Review commands, paths and sensitive data before sharing."],
@@ -66,7 +66,7 @@
  let dialog=null,screen="main",menu=null,models=[],health=null,storage=null,preview=null,fileInfo=null,busy=false,notice="",lastFocus=null,checking=false;
  let probeVersion=0,translatePending=false,observer=null;
  const originals=new WeakMap();
- const staticUI={"首页":"Home","项目":"Projects","白板":"Board","对话":"Chat","成果库":"Results","工作区":"Workspace","双栏":"Split view","设置":"Settings","本地工作空间":"Local workspace","已保存到本机":"Saved locally","已保存到本地":"Saved locally","新建项目":"New project","新建对话":"New chat","发送 (Enter)":"Send (Enter)","收起侧栏":"Collapse sidebar","展开侧栏":"Expand sidebar","查找 IDEA":"Find an idea","查找 IDEA ⌘F":"Find an idea ⌘F","选择":"Select","抓手":"Pan","放大":"Zoom in","缩小":"Zoom out","撤销":"Undo","重做":"Redo","今天我们要调研些什么？":"What would you like to explore?","描述这项工作…":"Describe this task…","开始工作":"Start work","项目内修改":"Project changes","只读":"Read only","选择工作项目":"Choose a work project","工作内容":"Work prompt","暂无项目":"No projects","今天，想探索什么？":"What would you like to explore today?"};
+ const staticUI={"首页":"Home","项目":"Projects","白板":"Board","对话":"Chat","成果库":"Results","工作区":"Workspace","双栏":"Split view","设置":"Settings","已用":"Used","刷新 Codex 额度":"Refresh Codex usage","已保存到本机":"Saved locally","已保存到本地":"Saved locally","新建项目":"New project","新建对话":"New chat","发送 (Enter)":"Send (Enter)","收起侧栏":"Collapse sidebar","展开侧栏":"Expand sidebar","查找 IDEA":"Find an idea","查找 IDEA ⌘F":"Find an idea ⌘F","选择":"Select","抓手":"Pan","放大":"Zoom in","缩小":"Zoom out","撤销":"Undo","重做":"Redo","今天我们要调研些什么？":"What would you like to explore?","描述这项工作…":"Describe this task…","开始工作":"Start work","项目内修改":"Project changes","只读":"Read only","选择工作项目":"Choose a work project","工作内容":"Work prompt","暂无项目":"No projects","今天，想探索什么？":"What would you like to explore today?"};
  function translateApp(){
   if(!root.document)return;
   document.documentElement.lang=language();
@@ -118,6 +118,33 @@
   const selected=kind==="language"?value.language:kind==="model"?(value.defaultChatModel||Store.state.modelId||models[0]?.id):value.defaultAgent;
   return '<div class="es-options" role="menu" aria-label="'+esc(tr(kind))+'">'+choices.map(([id,label,disabled])=>'<button type="button" role="menuitemradio" aria-checked="'+(selected===id)+'" data-setting-choice="'+kind+'" data-value="'+esc(id)+'"'+(disabled?" disabled":"")+'>'+esc(label)+(selected===id?ico("check"):disabled?'<small>'+esc(tr("needsLogin"))+'</small>':"")+'</button>').join("")+(kind!=="language"?'<div class="es-menu-line"></div>'+button(tr("refresh"),"recheck","","refresh"):"")+'</div>';
  }
+ let chatGPTChannel=null,chatGPTMessage="",chatGPTError=false,channelVersion=0;
+ function chatGPTField(){
+  if(!root.eggistDesk?.chatGPTTarget)return "";
+  const en=language()==="en",title=en?"Open ChatGPT with":"ChatGPT 打开方式";
+  const choices=[["stable",en?"Stable":"正式版"],["beta",en?"Beta":"Beta 版"]];
+  const buttons=choices.map(([key,label])=>'<button type="button" data-setting-action="target-'+key+'" aria-pressed="'+(chatGPTChannel===key)+'"'+(busy?' disabled':'')+'>'+label+'</button>').join("");
+  const test='<button type="button" data-setting-action="target-test"'+(busy||!chatGPTChannel?' disabled':'')+'>'+(en?'Test opening':'测试打开')+'</button>';
+  const hint=en?"Applies to new and existing chats.":"新建和打开对话时使用。";
+  const detail='<small class="es-sub">'+hint+' '+test+'</small>'+(chatGPTMessage?'<small role="status" class="es-sub '+(chatGPTError?'is-offline':'is-ready')+'">'+esc(chatGPTMessage)+'</small>':'');
+  return field(title,detail,'<div class="es-chatgpt-choice" role="group" aria-label="'+title+'">'+buttons+'</div>',"es-chatgpt");
+ }
+ async function selectChatGPT(name){
+  if(busy)return;
+  busy=true;menu=null;chatGPTMessage="";chatGPTError=false;++channelVersion;render();
+  try{
+   if(name==="target-test"){
+    await root.eggistDesk.open("codex://threads/new");
+    chatGPTMessage=language()==="en"?"Requested a blank chat.":"已请求打开空白对话。";
+   }else{
+    chatGPTChannel=await root.eggistDesk.chatGPTTarget(name.slice(7));
+    chatGPTMessage=language()==="en"?"Saved for this computer.":"已保存，下次打开对话时生效。";
+   }
+  }catch(e){
+   chatGPTError=true;
+   chatGPTMessage=name==="target-test"?e.message.replace(/^.*?Error: /,""):(language()==="en"?"Could not save this choice.":"未能保存，请重试。");
+  }finally{busy=false;render();}
+ }
  function main(){
   const chosen=models.find(m=>m.id===value.defaultChatModel);
   const modelName=chosen?.name||chosen?.id||value.defaultChatModel||models[0]?.name||models[0]?.id||tr("unselected");
@@ -126,7 +153,7 @@
   let localBytes=0;try{for(let i=0;i<localStorage.length;i++){const key=localStorage.key(i);if(key.startsWith("eggist"))localBytes+=(key.length+(localStorage.getItem(key)||"").length)*2;}}catch{}
   const nearFull=localBytes>4*1024*1024;
   const localRight='<div class="es-storage-state">'+(!nearFull?'<span class="es-badge '+(storage?.exists?"is-green":"")+'">'+ico("check")+esc(tr(storage?.exists?"saved":"browser"))+'</span>':'')+'<span>'+esc(bytes(nearFull?localBytes:storage?.exists?storage.bytes:new Blob([JSON.stringify(payload())]).size))+(nearFull?" / ~5 MB":"")+'</span></div>';
-  return '<div class="es-groups"><section><p class="es-label">'+esc(tr("general"))+'</p><div class="es-card">'+field(tr("language"),"",dropdown("language",value.language==="system"?tr("system"):value.language==="en"?"English":"简体中文"))+'</div></section>'+
+  return '<div class="es-groups"><section><p class="es-label">'+esc(tr("general"))+'</p><div class="es-card">'+chatGPTField()+field(tr("language"),"",dropdown("language",value.language==="system"?tr("system"):value.language==="en"?"English":"简体中文"))+'</div></section>'+
    '<section><p class="es-label">AI</p><div class="es-card">'+(root.eggistSetup?field(language()==='en'?'AI connections':'AI 连接','',button(language()==='en'?'Configure':'配置','connections')):'')+field(tr("model"),mStatus,dropdown("model",modelName,checking||!models.length))+field(tr("agent"),aStatus,dropdown("agent",health?.connected?(value.defaultAgent==="codex"?"Codex":"ChatGPT"):tr("unselected"),checking||!health?.connected))+'</div><p class="es-note">'+esc(tr("effect"))+'</p></section>'+
    '<section><p class="es-label">'+esc(tr("data"))+'</p><div class="es-card">'+field(tr("local"),nearFull?subtitle(tr("nearFull")):"",localRight)+(nearFull?'<div class="es-meter"><span style="width:'+Math.min(100,localBytes/(5*1024*1024)*100)+'%"></span></div>':'')+
    (storage?.sessions?.length?field(tr("native"),subtitle(tr("nativeHint"))+'<select aria-label="'+esc(tr("native"))+'" id="es-native" style="width:100%;max-width:290px">'+storage.sessions.map(n=>'<option value="'+esc(n)+'">'+esc(n.slice(8,27).replace('T',' ')+' · '+n.slice(-14,-6))+'</option>').join('')+'</select>',button("JSONL","native")):"")+
@@ -181,6 +208,7 @@
   }catch(e){notice=tr("exportError")+" · "+e.message;}finally{busy=false;render();}
  }
  async function action(name){
+  if(name.startsWith("target-"))return selectChatGPT(name);
   if(name==='connections'){dialog.close();root.EggistFirstRun.open();return;}
   if(name==="close"){if(busy)return;dialog.close();return;}
   if(name==="back"){if(busy)return;screen="main";menu=null;notice="";render();return;}
@@ -220,7 +248,13 @@
     if(e.key==="ArrowDown"||e.key==="ArrowUp"){const options=[...dialog.querySelectorAll('.es-options button:not(:disabled)')];if(options.length){e.preventDefault();const i=options.indexOf(document.activeElement),offset=e.key==="ArrowDown"?1:-1;options[(i+offset+options.length)%options.length].focus();}}
    });
   }
-  screen="main";menu=null;notice="";dialog.showModal();render();probe();
+  screen="main";menu=null;notice="";chatGPTMessage="";chatGPTError=false;
+  if(root.eggistDesk?.chatGPTTarget){
+   const n=++channelVersion;
+   root.eggistDesk.chatGPTTarget().then(v=>{if(n===channelVersion){chatGPTChannel=v;render();}})
+    .catch(()=>{if(n===channelVersion){chatGPTError=true;chatGPTMessage=language()==="en"?"Choose a version to repair this setting.":"请选择版本以修复打开方式。";render();}});
+  }
+  dialog.showModal();render();dialog.querySelector(".es-body").scrollTop=0;probe();
  }
  root.AppPreferences={get,set,language,tr,defaultChatSelection,hydrate,translateApp};
  root.AppSettings={open,probe};

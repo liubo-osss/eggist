@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Momo · 本机交接</title><link rel="stylesheet" href="/style.css">
+<header><b>Eggist · 仅本机</b><span id="state">正在连接</span></header>
+<main>
+ <section class="welcome"><img src="/momo.svg" width="56" alt=""><h1>Momo 对外答疑</h1><p id="engine"></p>
+ <div class="help" id="modelStatus"></div><button id="startModel" hidden>启动本机模型服务</button></section>
+ <section id="sharing" hidden>
+  <p id="expiry"></p>
+  <p id="rotation" hidden></p>
+  <input readonly id="link" aria-label="邀请链接">
+  <div class="row"><button id="copy">复制邀请链接</button><button id="revoke">立即下线</button></div>
+ </section>
+ <div id="msg" role="status"></div>
+ <details id="tasks" hidden><summary>临时协作任务</summary>
+  <p class="help">所有受邀人和其 Agent 均可查看。下线后清空。任务和结果由参与者提交，请核实。</p>
+  <p id="items"></p>
+  <input id="task" maxlength="600" placeholder="交给已接入的 Agent" aria-label="协作任务">
+  <button id="createTask">发布任务</button>
+ </details>
+ <details id="import"><summary>从本机项目和 Codex 生成草稿</summary>
+  <p class="help">仅读取所选目录的项目说明和对应的近期助手回复。仅在本机预览，不会自动公开。重新生成会替换当前草稿。</p>
+  <input id="folder" placeholder="项目目录完整路径，留空使用启动时的项目" aria-label="本机项目目录">
+  <button id="draft">生成草稿</button>
+ </details>
+ <label>项目名<input id="name" maxlength="64" placeholder="项目名称"></label>
+ <label>允许分享的内容<textarea id="content" rows="9" maxlength="6000" placeholder="粘贴或编辑同学可以看到的资料"></textarea></label>
+ <div class="row"><label>权限 <select id="mode"><option value="read">只读</option><option value="operate">可操作</option></select></label>
+ <label id="network">公网中转 <select id="provider"><option value="localhost.run">localhost.run</option><option value="cloudflare">Cloudflare</option></select></label></div>
+ <p class="help">持链接者可阅读以上全部内容并提问。原文件、私聊和桌面操作权限不开放。临时中转方可见流量，地址可能提前失效。</p>
+ <div class="row"><button id="local">仅本机试用</button><button id="goPublic" hidden>转为公网上线</button><button class="primary" id="publish">确认公网上线</button></div>
+ <button id="shutdown">退出单机服务</button>
+</main>
+<dialog><h2 id="title">让 Momo 开启在线模式？</h2><p id="confirmText"></p><div class="row"><button id="cancel">取消</button><button class="primary" id="go">确认</button></div></dialog>
+<script src="/client.js"></script></html>

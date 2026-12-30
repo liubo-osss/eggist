@@ -76,6 +76,10 @@ class SettingsStore{
  }
  validate(out){
   validateState(clean(out.state));
+  if(out.agentDesk!=null)require('./agent-desk.cjs').validate(out.agentDesk);
+  if(out.botSessions!=null)require('./bot-sessions.cjs').validateArchive(out.botSessions);
+  if(out.botPatrol!=null)require('./bot-patrol.cjs').validate(out.botPatrol);
+  if(out.botWatch!=null)require('./bot-watch.cjs').validate(out.botWatch);
   for(const key of ["workProjects","workBoard","projectAI"])if(out[key]!==null&&(!out[key]||typeof out[key]!=="object"||out[key].version!==1||!Array.isArray(out[key].projects)))throw bad("WORK 或 AI 存档结构无效");
   for(const key of ["workBoard","projectAI"])if(out[key]!==null&&(!out[key].threads||typeof out[key].threads!=="object"||Array.isArray(out[key].threads)))throw bad("工作会话索引无效");
   for(const key of ["codex","chatgpt"])if(out[key]!==null&&(typeof out[key]!=="object"||Array.isArray(out[key])))throw bad("会话存档结构无效");
@@ -118,8 +122,19 @@ class SettingsStore{
   const next=new SettingsStore({dir:stage}),epoch=randomUUID();
   const state={...emptyState(),...next.readStore("state"),storageEpoch:epoch,savedAt:new Date().toISOString()};
   next.writeStore("state",state);
+  // A restored backup cannot grant permission to start new Codex turns.
+  const patrol=next.readStore("botPatrol");
+  if(patrol){
+   for(const row of patrol.entries){row.config.schedule=false;row.config.night=false;row.rev=randomUUID();}
+   next.writeStore("botPatrol",patrol);
+  }
+  const watch=next.readStore("botWatch");
+  if(watch){
+   for(const group of watch.groups){group.paused=true;group.auto=false;group.revision=randomUUID();}
+   next.writeStore("botWatch",watch);
+  }
   for(const key of ["codex","chatgpt"])next.writeStore(key,{...next.readStore(key),storageEpoch:epoch});
-  for(const key of ["workBoard","projectAI"]){
+  for(const key of ["workBoard","projectAI","botSessions"]){
    const threads=next.readStore(key)?.threads||{};
    const dir=path.join(stage,path.dirname(files[key]),"thread-owners");
    fs.mkdirSync(dir,{recursive:true});

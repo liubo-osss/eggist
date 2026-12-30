@@ -1,0 +1,28 @@
+<?xml version='1.0' encoding='utf-8'?>
+<svg xmlns="http://www.w3.org/2000/svg" width="2048" height="2048" viewBox="0 0 2048 2048">
+  <title>阿德利企鹅</title>
+  <rect id="background" width="2048" height="2048" fill="none" />
+  <g id="portrait" stroke-linecap="round" stroke-linejoin="round">
+    <defs>
+      <clipPath id="09-adelie-penguin-silhouette">
+        <path d="M 683 693 Q 714 583 789 527 C 863 459 906 468 1014 432 Q 1082 412 1216 420 C 1329 423 1433 509 1477 578 Q 1531 672 1535 728 C 1554 885 1547 1023 1612 1196 C 1697 1294 1816 1491 1880 1673 Q 1954 1877 1964 2121 L 586 2121 C 532 1986 495 1716 563 1504 Q 621 1322 744 1185 C 694 1067 638 865 683 693 Z" />
+      </clipPath>
+    </defs>
+    <g id="plumage" clip-path="url(#09-adelie-penguin-silhouette)">
+      <rect id="base" width="2048" height="2048" fill="#1D2140" />
+      <path id="belly" fill="#FFFDEF" d="M 427 1167 C 648 1344 969 1312 1153 1275 C 1300 1240 1363 1400 1375 1629 Q 1417 1921 1236 2204 L 422 2184 Z" />
+      <path id="eye-ring" fill="#FFFDEF" d="M 903 632 Q 915 542 990 515 C 1096 466 1204 548 1197 659 C 1192 773 1118 827 1016 805 C 932 794 880 725 903 632 Z" />
+      <path id="wing" fill="#404477" d="M 1427 2123 C 1432 1886 1512 1593 1672 1509 Q 1764 1454 1906 1471 L 2150 2170 L 390 2170 Z" stroke="#000000" stroke-width="18" />
+    </g>
+    <path id="body" fill="none" d="M 683 693 Q 714 583 789 527 C 863 459 906 468 1014 432 Q 1082 412 1216 420 C 1329 423 1433 509 1477 578 Q 1531 672 1535 728 C 1554 885 1547 1023 1612 1196 C 1697 1294 1816 1491 1880 1673 Q 1954 1877 1964 2121 L 586 2121 C 532 1986 495 1716 563 1504 Q 621 1322 744 1185 C 694 1067 638 865 683 693 Z" stroke="#000000" stroke-width="18" />
+    <path id="shoulder" fill="none" d="M 744 1185 L 756 1170 M 1612 1196 Q 1623 1223 1623 1258" stroke="#000000" stroke-width="18" />
+    <g id="bill">
+      <path id="beak" fill="#DC4932" d="M 700 677 C 614 676 423 722 356 795 Q 344 806 363 810 C 440 791 561 882 654 870 Q 739 846 789 788 L 691 750 Z" stroke="#000000" stroke-width="18" />
+      <path id="bill-cap" fill="#27243A" d="M 357 799 Q 468 709 695 683 L 688 753 Q 547 749 357 799 Z" />
+    </g>
+    <g id="eye" transform="translate(1043 660)">
+      <path id="white" fill="#ffffff" d="M 0 -107 C -17 -108 -52 -93 -68 -71 C -89 -54 -105 -11 -102 17 C -103 52 -80 85 -50 99 Q -23 116 18 105 C 73 91 104 45 104 -6 C 102 -53 73 -94 35 -103 Q 23 -110 0 -107 Z" stroke="#000000" stroke-width="18" />
+      <path id="pupil" fill="#000000" d="M -51 -19 C -48 -47 -22 -66 -4 -39 Q 4 -28 3 -7 C 7 26 -9 42 -27 42 C -51 45 -58 21 -54 -8 Z" />
+    </g>
+  </g>
+</svg>

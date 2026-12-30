@@ -6,8 +6,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
 <title>先有蛋 Eggist · 快速发散，快速验证，快速找回</title>
 <meta name="description" content="Eggist 先有蛋 —— 面向项目前期调研的 AI 对话 + 无限白板工作台。" />
-<link rel="stylesheet" href="./styles.css?v=20261214-composer-scale2" />
-<link rel="stylesheet" href="./codex.css?v=20261208appserver" />
+<link rel="stylesheet" href="./styles.css?v=20261229-caption" />
 <link rel="stylesheet" href="./project-ai.css?v=20261210" />
 <link rel="stylesheet" href="./settings.css?v=20261213-settings" />
 <link rel="stylesheet" href="./work-board.css?v=20261213-work-followup" />
@@ -44,6 +43,8 @@ SOFTWARE.
 <!-- ============ Eggist 图标精灵（内联，离线可用） ============ -->
 <svg class="sprite" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
   <symbol id="i-project-solid" viewBox="0 0 24 24"><path d="M5 4h4l3 3h7a2 2 0 0 1 2 2v8a2 2 0 0 1 -2 2h-14a2 2 0 0 1 -2 -2v-11a2 2 0 0 1 2 -2z" fill="currentColor" stroke="none" /></symbol>
+<symbol id="i-arrows-diagonal" viewBox="0 0 24 24"><path d="M16 4l4 0l0 4" /><path d="M14 10l6 -6" /><path d="M8 20l-4 0l0 -4" /><path d="M4 20l6 -6" /></symbol>
+<symbol id="i-arrows-diagonal-minimize-2" viewBox="0 0 24 24"><path d="M18 10h-4v-4" /><path d="M20 4l-6 6" /><path d="M6 14h4v4" /><path d="M10 14l-6 6" /></symbol>
 <symbol id="i-home-solid" viewBox="0 0 24 24"><path d="M19 8.71l-5.333 -4.148a2.666 2.666 0 0 0 -3.274 0l-5.334 4.148a2.665 2.665 0 0 0 -1.029 2.105v7.2a2 2 0 0 0 2 2h12a2 2 0 0 0 2 -2v-7.2c0 -.823 -.38 -1.6 -1.03 -2.105z" fill="currentColor" stroke="none" /><path d="M16 15c-2.21 1.333 -5.792 1.333 -8 0" fill="none" stroke="#fff" stroke-width="1.8" stroke-linecap="round" /></symbol>
 <symbol id="i-search" viewBox="0 0 24 24"><path d="M3 10a7 7 0 1 0 14 0a7 7 0 1 0 -14 0"/><path d="M21 21l-6 -6"/></symbol>
   <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5l0 14"/><path d="M5 12l14 0"/></symbol>
@@ -125,7 +126,6 @@ SOFTWARE.
   <symbol id="i-eye" viewBox="0 0 24 24"><path d="M10 12a2 2 0 1 0 4 0a2 2 0 0 0 -4 0"/><path d="M21 12c-2.4 4 -5.4 6 -9 6c-3.6 0 -6.6 -2 -9 -6c2.4 -4 5.4 -6 9 -6c3.6 0 6.6 2 9 6"/></symbol>
   <symbol id="i-send" viewBox="0 0 24 24"><path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/></symbol>
   <symbol id="i-telescope" viewBox="0 0 24 24"><path d="m10.1 9.9 8.9-8.9"/><path d="M2 12 9.5 4.5"/><path d="m11 10-9 11 9-2"/><circle cx="17" cy="7" r="3"/></symbol>
-  <symbol id="i-terminal" viewBox="0 0 24 24"><path d="M5 7l5 5l-5 5"/><path d="M12 19l7 0"/></symbol>
 
   <symbol id="i-bold" viewBox="0 0 24 24"><path d="M7 5h6a3.5 3.5 0 0 1 0 7h-6l0 -7" />
   <path d="M13 12h1a3.5 3.5 0 0 1 0 7h-7v-7" /></symbol>
@@ -136,8 +136,23 @@ SOFTWARE.
   <path d="M16 6.5a4 2 0 0 0 -4 -1.5h-1a3.5 3.5 0 0 0 0 7h2a3.5 3.5 0 0 1 0 7h-1.5a4 2 0 0 1 -4 -1.5" /></symbol>
 </svg>
 
+<header id="desktop-titlebar" hidden>
+  <button id="desktop-sidebar" class="caption-nav" data-action="toggle-sidebar" aria-controls="sidebar" aria-expanded="true" aria-label="收起侧栏" title="收起侧栏 (Ctrl+B)">
+    <svg aria-hidden="true"><use href="#i-panel-left"/></svg>
+  </button>
+  <button id="desktop-back" class="caption-nav" data-action="desktop-back" title="后退" aria-label="后退" disabled>
+    <svg aria-hidden="true"><use href="#i-chevron-right"/></svg>
+  </button>
+  <button id="desktop-forward" class="caption-nav" data-action="desktop-forward" title="前进" aria-label="前进" disabled>
+    <svg aria-hidden="true"><use href="#i-chevron-right"/></svg>
+  </button>
+  <button id="desktop-edit" popovertarget="desktop-edit-menu" aria-haspopup="menu" aria-expanded="false">编辑</button>
+  <div id="desktop-edit-menu" popover role="menu" aria-labelledby="desktop-edit">
+    <button id="desktop-refresh" role="menuitem" autofocus>刷新<kbd>Ctrl+R</kbd></button>
+  </div>
+</header>
 <div class="app" id="app">
-  <!-- ============ 左侧项目栏 ============ -->
+  <!-- ============ 工作侧栏 ============ -->
   <aside class="sidebar" id="sidebar">
     <div class="sidebar-head">
       <a class="brand" href="#" data-nav="workspace" title="Eggist">
@@ -150,11 +165,12 @@ SOFTWARE.
           <span class="brand-cn">Eggist</span>
         </span>
       </a>
-      <button class="icon-btn ghost sidebar-collapse" data-action="toggle-sidebar" title="收起项目栏 (Ctrl+B)">
+      <button class="icon-btn ghost sidebar-collapse" data-action="toggle-sidebar" title="收起侧栏 (Ctrl+B)">
         <svg><use href="#i-panel-left"/></svg>
       </button>
     </div>
 
+    <div id="desk-tools"></div>
     <nav class="side-nav">
       <button class="nav-item" data-nav="home">
         <svg><use href="#i-home-solid"/></svg><span>首页</span>
@@ -167,24 +183,34 @@ SOFTWARE.
         <span class="nav-badge" id="nav-badge-chat" style="display:none">3</span>
         <span class="nav-plus" data-action="new-project" role="button" tabindex="0" title="新建项目"><svg><use href="#i-plus"/></svg></span>
       </button>
-      <button class="nav-item" data-nav="codex">
-        <svg><use href="#i-terminal"/></svg><span>ChatGPT</span>
-      </button>
     </nav>
 
-    <div class="side-section">
-      <div class="project-list" id="project-list"></div>
+    <div id="desk-sections">
+      <section id="desk-bots" aria-label="Bots"></section>
+      <div id="desk-divider" role="separator" tabindex="0" aria-label="调整 Bots 和工作列表高度"
+        aria-controls="desk-bots desk-projects" aria-orientation="horizontal" aria-valuemin="18" aria-valuemax="75" aria-valuenow="30"
+        title="上下拖动调整高度，双击恢复 3:7"></div>
+      <section id="desk-projects" aria-label="工作列表">
+        <div id="desk-focus"></div>
+        <div id="desk-directory" hidden>
+          <div id="desk-list"></div>
+          <details id="desk-legacy"><summary>本地白板与对话</summary>
+            <div class="project-list" id="project-list"></div>
+          </details>
+        </div>
+      </section>
     </div>
+    <section id="desk-messages" hidden aria-label="消息"></section>
 
     <div class="sidebar-foot">
-      <button class="foot-status" data-action="open-usage">
-        <span class="save-dot"></span><span>已保存到本机</span>
-        <svg class="foot-dl"><use href="#i-download"/></svg>
-      </button>
-      <div class="user-row">
-        <span class="avatar avatar-user">林</span>
-        <span class="user-meta"><b>本地工作空间</b><i id="foot-usage">今日 18 轮 · 128.4K tokens</i></span>
-        <button class="icon-btn tiny" data-action="open-settings" title="设置"><svg><use href="#i-settings"/></svg></button>
+      <div class="quota-row">
+        <span class="quota-reading" id="codex-quota" role="status" aria-live="polite" aria-atomic="true">
+          <span class="quota-label">已用</span>
+          <img src="./assets/models/openai.svg" alt="Codex" width="23" height="23">
+          <span id="quota-percent">—</span>
+        </span>
+        <button type="button" class="icon-btn tiny" id="refresh-quota" data-action="refresh-quota" aria-label="刷新 Codex 额度" title="刷新 Codex 额度"><svg aria-hidden="true"><use href="#i-refresh"/></svg></button>
+        <button type="button" class="icon-btn tiny" data-action="open-settings" title="设置" aria-label="设置"><svg><use href="#i-settings"/></svg></button>
       </div>
     </div>
   </aside>
@@ -193,7 +219,7 @@ SOFTWARE.
   <main class="main" id="main">
     <header class="topbar" id="topbar">
       <div class="topbar-left">
-        <button class="icon-btn ghost only-mobile sidebar-open-button" data-action="toggle-sidebar" title="项目栏" aria-expanded="false"><svg><use href="#i-panel-left"/></svg></button>
+        <button class="icon-btn ghost only-mobile sidebar-open-button" data-action="toggle-sidebar" title="侧栏" aria-expanded="false"><svg><use href="#i-panel-left"/></svg></button>
         <div class="crumb" id="crumb"></div>
       </div>
       <div class="mode-switch" id="mode-switch" role="tablist" aria-label="视图切换">
@@ -206,9 +232,6 @@ SOFTWARE.
           <span>查找 IDEA</span>
           <kbd>⌘F</kbd>
         </button>
-        <button class="icon-btn ghost" data-action="open-web-preview" title="联网预览" aria-label="联网预览" aria-expanded="false" aria-controls="right-panel">
-          <svg><use href="#i-globe"/></svg>
-        </button>
         <button class="icon-btn ghost" data-action="toggle-split" title="打开双栏" aria-label="打开双栏" aria-controls="view-workspace">
           <svg><use href="#i-chevron-left-pipe"/></svg>
         </button>
@@ -219,6 +242,9 @@ SOFTWARE.
     </header>
 
     <section class="view view-workspace active" id="view-workspace">
+      <div id="split-divider" role="separator" tabindex="0" aria-orientation="vertical"
+           aria-label="对话栏宽度" aria-controls="chat-pane board-pane" aria-valuenow="55"
+           title="左右拖动调整比例，双击恢复默认"></div>
       <!-- 白板 -->
       <div class="board-pane" id="board-pane">
         <div class="board-canvas" id="board-canvas">
@@ -295,6 +321,7 @@ SOFTWARE.
       <div class="page-scroll"><div class="page-inner" id="home-inner"></div></div>
     </section>
 
+    <section class="view" id="view-bots" aria-label="Bot 工作台"></section>
     <!-- 成果库 -->
     <section class="view view-results" id="view-results">
       <div class="page-scroll"><div class="page-inner" id="results-inner"></div></div>
@@ -305,8 +332,6 @@ SOFTWARE.
       <div class="page-scroll"><div class="page-inner" id="history-inner"></div></div>
     </section>
 
-    <!-- Codex 工作区 -->
-    <section class="view view-codex" id="view-codex"></section>
     <section class="view" id="view-work-projects" aria-label="WORK 项目管理"></section>
     <aside class="right-panel" id="right-panel" aria-hidden="true" inert>
       <div class="right-head" id="right-head"></div>
@@ -881,9 +906,17 @@ const WhiteboardObjects = (() => {
 <link rel="stylesheet" href="./first-run.css">
 <script src="./first-run.js"></script>
 <script src="./settings.js?v=20261213-settings"></script>
-<script src="./app.js?v=20261214-retry-link"></script>
+<link rel="stylesheet" href="./agent-desk.css?v=2">
+<script src="./agent-desk.js?v=2"></script>
+<script src="./a2a.js"></script>
+<link rel="stylesheet" href="./bot-room.css">
+<link rel="stylesheet" href="./bot-tools.css">
+<link rel="stylesheet" href="./bot-patrol.css">
+<script src="./bot-patrol.js"></script>
+<script src="./bot-watch.js"></script>
+<script src="./bot-tools.js"></script>
+<script src="./bot-room.js?v=3"></script>
+<script src="./app.js?v=20261229-caption"></script>
 <script src="./title-settings.js?v=20261214"></script>
-<script src="./codex-renderer.js?v=20261208appserver"></script>
-<script src="./codex.js?v=20261213-settings"></script>
 </body>
 </html>
