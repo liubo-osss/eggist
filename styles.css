@@ -2171,31 +2171,28 @@ button.project-row{width:100%;text-align:left;color:inherit}
 /* One business composer, at the original application scale. */
 #view-workspace{--composer-w:584px;--empty-composer-w:704px}
 #view-workspace .dock-wrap{width:min(584px,calc(100% - 32px))}
-#view-workspace .unified-composer{
-  container-type:inline-size;position:relative;min-height:79px;padding:10px 14px 8px;
+#view-workspace .unified-composer{container-type:inline-size;position:relative}
+#view-workspace .unified-composer,#view-bots .br-compose{
+  min-height:79px;padding:10px 14px 8px;
   background:#fff;border:1px solid #ebebeb;border-radius:16px;box-shadow:0 2px 8px #00000014;
   backdrop-filter:none;text-align:left;
 }
-#view-workspace .unified-composer:focus-within{border-color:#dedbe9;box-shadow:0 2px 8px #2820380b}
-#view-workspace .unified-composer .dock-input{font-size:13px;line-height:18px;min-height:27px;max-height:145px;padding:3px 0;color:#303038}
-#view-workspace .unified-composer .dock-input::placeholder{color:#b5b5b8}
+#view-workspace .unified-composer:focus-within,#view-bots .br-compose:focus-within{border-color:#dedbe9;box-shadow:0 2px 8px #2820380b}
+#view-workspace .unified-composer .dock-input,#view-bots .br-compose .br-input{font-size:13px;line-height:18px;min-height:27px;max-height:145px;padding:3px 0;color:#303038}
+#view-workspace .unified-composer .dock-input::placeholder,#view-bots .br-input::placeholder{color:#b5b5b8}
 #view-workspace .unified-composer .dock-bottom{min-height:24px;gap:9px;margin-top:5px;flex-wrap:nowrap}
-#view-workspace .unified-composer .dock-attach{width:20px;height:24px;flex-basis:20px;border:0;margin:0;padding:0;border-radius:7px;color:#292932}
-#view-workspace .unified-composer .dock-attach svg{width:15px;height:15px;stroke-width:1.55}
-#view-workspace .unified-composer .node-chip{max-width:180px;height:24px;gap:8px;padding:0 2px;font-size:12px;border-radius:7px}
-#view-workspace .unified-composer .mode-dot{width:8px;height:8px;flex-basis:8px}
-#view-workspace .unified-composer .node-chip svg{width:12px;height:12px;flex-basis:12px}
+#view-workspace .unified-composer .dock-attach,#view-bots .br-more{width:20px;height:24px;flex-basis:20px;border:0;margin:0;padding:0;border-radius:7px;color:#292932}
+#view-workspace .unified-composer .dock-attach svg,#view-bots .br-more svg{width:15px;height:15px;stroke-width:1.55}
+.composer-options>[role=group]{border-top:1px solid var(--line);padding-top:4px;margin-top:4px}
+.composer-options>.popover-item svg{width:16px;height:16px}
+.composer-options>.popover-item{font-size:13px}
 #view-workspace .unified-composer .project-picker-host{min-width:0;flex:0 1 auto}
 #view-workspace .unified-composer .project-model-picker-trigger{min-height:24px;padding:3px 5px;font-size:13px;gap:5px}
 #view-workspace .unified-composer .project-model-picker-trigger-effort{font-size:12px;color:#74717d}
 #view-workspace .unified-composer .project-model-picker-trigger svg{width:12px;height:12px}
-#view-workspace .unified-composer .dock-kind{height:24px;font-size:12px;gap:5px;padding:4px;color:#99979c;border-radius:7px;flex-shrink:0}
-#view-workspace .unified-composer .dock-kind svg{width:13px;height:13px;color:#00bd7c}
-#view-workspace .unified-composer .dock-kind[data-kind=work]{color:#827a92}
-#view-workspace .unified-composer .dock-kind[data-kind=work] svg{color:#8a7ac2}
-#view-workspace .unified-composer .send-btn{width:24px;height:24px;flex-basis:24px;padding:0;margin-left:0;background:#554bff;color:#fff;border-radius:50%}
-#view-workspace .unified-composer .send-btn svg{width:14px;height:14px;stroke-width:1.7}
-#view-workspace .unified-composer .send-btn:disabled{background:#c4beff;opacity:1}
+#view-workspace .unified-composer .send-btn,#view-bots .br-send .br-submit{width:24px;height:24px;flex-basis:24px;padding:0;margin-left:0;background:#554bff;color:#fff;border-radius:50%}
+#view-workspace .unified-composer .send-btn svg,#view-bots .br-submit svg{width:14px;height:14px;stroke-width:1.7}
+#view-workspace .unified-composer .send-btn:disabled,#view-bots .br-send .br-submit:disabled,#view-bots .br-compose:has(.br-input:placeholder-shown) .br-submit{background:#c4beff;opacity:1}
 #view-workspace .unified-composer .dock-work-footer{
   display:flex;align-items:center;gap:7px;min-height:32px;margin:5px -14px -8px;padding:4px 15px 5px;
   border-top:1px solid #f0eef4;border-radius:0 0 15px 15px;background:#fcfbfd;
@@ -2220,8 +2217,7 @@ body.wb-detail-active #view-workspace .dock,body.wb-detail-active #view-workspac
 body.wb-detail-active #chat-scroll{padding-bottom:180px}
 @container(max-width:420px){
   #view-workspace .unified-composer .dock-bottom{flex-wrap:wrap;gap:5px}
-  #view-workspace .unified-composer[data-business-kind=chat] .dock-bottom>.spacer{flex-basis:100%;height:0}
-  #view-workspace .unified-composer[data-business-kind=chat] .project-picker-host{margin-left:auto}
+  #view-workspace .unified-composer .dock-bottom>.spacer{flex:1 1 0}
   #view-workspace .unified-composer .project-model-picker-trigger-model{max-width:125px}
   #view-workspace .unified-composer .dock-work-footer{gap:5px}
 }

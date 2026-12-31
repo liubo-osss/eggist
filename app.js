@@ -163,7 +163,7 @@ function playComposerMotion(before) {
   if(Math.abs(height-before.height)<1)return;
   const overflow=dock.style.overflow;dock.style.overflow='hidden';
   const transition=dock.animate([{height:before.height+'px'},{height:height+'px'}],{duration:260,easing:'cubic-bezier(.22,1,.36,1)'});
-  const motion={height:transition,overflow,ghost:null,interrupt:event=>{if(!event.target.closest('.dock-kind'))finishComposerMotion(dock);}};
+  const motion={height:transition,overflow,ghost:null,interrupt:()=>finishComposerMotion(dock)};
   composerMotions.set(dock,motion);
   const footer=dock.querySelector('.dock-work-footer');
   if(footer&&!footer.hidden)footer.animate([{opacity:0,transform:'translateY(4px)'},{opacity:1,transform:'translateY(0)'}],{duration:190,delay:45,easing:'ease-out',fill:'backwards'});
@@ -174,29 +174,24 @@ function playComposerMotion(before) {
     ghost.dataset.composerExit='';dock.append(ghost);motion.ghost=ghost;
     ghost.animate([{opacity:1,transform:'translateY(0)'},{opacity:0,transform:'translateY(3px)'}],{duration:120,easing:'ease-out',fill:'forwards'});
   }
-  dock.querySelector('.dock-kind')?.animate([{opacity:.4},{opacity:1}],{duration:180,easing:'ease-out'});
-  const chip=dock.querySelector('.node-chip');if(chip&&!chip.hidden)chip.animate([{opacity:0},{opacity:1}],{duration:160,delay:35,fill:'backwards'});
   dock.addEventListener('pointerdown',motion.interrupt,true);dock.addEventListener('focusin',motion.interrupt,true);
   transition.onfinish=()=>{if(composerMotions.get(dock)===motion)finishComposerMotion(dock);};
 }
 function switchBusinessKind(kind) {
   const p=Store.project(),current=businessSelection();if(!p)return;
   const before=current.kind!==kind?captureComposerMotion():null;
-  const focusMode=!!document.activeElement?.closest('.dock-kind');
   if(current.kind!==kind)(p.composerSelections ||= {})[current.kind]={...current};
   const cfg=WorkBoard.composerConfig(p),models=businessCatalog(p,kind)?.models||{data:[]};
   const selection=kind==="work"?{kind,provider:"chatgpt",modelId:cfg.modelId||"",effort:cfg.effort||null}:
     p.composerSelections?.chat||{kind:"chat",provider:"deepseek",modelId:S.modelId,effort:null};
   rememberBusinessSelection(ProjectModelPicker.normalizeSelection(selection,models,S.availableModels));
   renderDock();playComposerMotion(before);
-  if(focusMode)document.querySelector('#view-workspace .unified-composer .dock-kind')?.focus({preventScroll:true});
   refreshBusinessModels(p,kind);
 }
 function updateBusinessPermission() {
   const select=$("#project-ai-permission");if(!select)return;
   const work=businessSelection().kind==="work",dock=select.closest('.unified-composer'),cfg=WorkBoard.composerConfig(),catalog=businessCatalog();
   if(dock)dock.dataset.businessKind=work?'work':'chat';
-  const mode=dock?.querySelector('.node-chip');if(mode)mode.hidden=work;
   const footer=dock?.querySelector('.dock-work-footer');if(footer)footer.hidden=!work;
   const modes=catalog?.health?.allowedSandboxModes || ["read-only"];
   const html=modes.map(mode=>'<option value="'+esc(mode)+'">'+(mode==="workspace-write"?'项目内修改':'只读')+'</option>').join('');
@@ -206,9 +201,6 @@ function updateBusinessPermission() {
   const project=dock?.querySelector('.dock-project');
   if(project){project.querySelector('span').textContent=cfg.name||catalog?.project?.name||"选择项目";project.title=cfg.cwd||catalog?.project?.cwd||"选择已导入的工作项目";}
   const input=dock?.querySelector('.dock-input');if(input)input.placeholder=work?"描述这项工作…":composerCard()?"继续追问，或换一个模型验证…":"今天我们要调研些什么？";
-  const kind=dock?.querySelector('.dock-kind');
-  if(kind){kind.dataset.kind=work?'work':'chat';kind.innerHTML=icon(work?'i-bolt':'i-message')+'<span>'+(work?'WORK':'CHAT')+'</span>';
-    kind.setAttribute('aria-label',work?'当前 Work，切换到 Chat':'当前 Chat，切换到 Work');kind.title=work?'切换到 Chat':'切换到 Work';}
   const error=dock?.querySelector('.pa-model-error');if(error){error.textContent=catalog?.error||'';error.hidden=!catalog?.error;}
 }
 function createWorkCard(opts = {}) {
@@ -1605,12 +1597,68 @@ function ensureBoardView(silent) {
   }
 }
 
+// The project whiteboard and the work board share gestures, never a saved view.
+const BoardViewport = {
+  apply(world, v) {
+    world.style.transform = "translate(" + v.x + "px," + v.y + "px) scale(" + v.scale + ")";
+  },
+  pan(e, canvas, v, draw, finish) {
+    e.preventDefault();
+    const {clientX, clientY, pointerId} = e;
+    const ox = v.x, oy = v.y;
+    let moved = false;
+    const move = ev => {
+      if (ev.pointerId !== pointerId) return;
+      moved = true;
+      v.x = ox + ev.clientX - clientX;
+      v.y = oy + ev.clientY - clientY;
+      draw();
+    };
+    const up = ev => {
+      if (ev?.pointerId != null && ev.pointerId !== pointerId) return;
+      document.removeEventListener("pointermove", move);
+      document.removeEventListener("pointerup", up);
+      document.removeEventListener("pointercancel", up);
+      canvas.removeEventListener("lostpointercapture", up);
+      window.removeEventListener("blur", up);
+      if (canvas.hasPointerCapture(pointerId)) canvas.releasePointerCapture(pointerId);
+      canvas.classList.remove("dragging");
+      finish(moved);
+    };
+    canvas.classList.add("dragging");
+    try { canvas.setPointerCapture(pointerId); } catch {}
+    document.addEventListener("pointermove", move);
+    document.addEventListener("pointerup", up);
+    document.addEventListener("pointercancel", up);
+    canvas.addEventListener("lostpointercapture", up);
+    window.addEventListener("blur", up);
+    return up;
+  },
+  zoom(canvas, v, clientX, clientY, factor) {
+    const rect = canvas.getBoundingClientRect();
+    const cx = clientX - rect.left, cy = clientY - rect.top;
+    const wx = (cx - v.x) / v.scale, wy = (cy - v.y) / v.scale;
+    v.scale = Math.round(Math.min(2.2, Math.max(0.25, v.scale * factor)) * 100) / 100;
+    v.x = cx - wx * v.scale;
+    v.y = cy - wy * v.scale;
+  },
+  wheel(e, canvas, v) {
+    e.preventDefault();
+    if (e.ctrlKey || e.metaKey) {
+      this.zoom(canvas, v, e.clientX, e.clientY, Math.exp(-e.deltaY * 0.0016));
+    } else {
+      v.x -= e.deltaX;
+      v.y -= e.deltaY;
+    }
+  }
+};
+
 function applyBoardTransform() {
   scheduleSelectionToolbar();
   const p = Store.project();
   if (!p || !p.board.view) return;
   const v = p.board.view;
-  $("#board-world").style.transform = "translate(" + v.x + "px," + v.y + "px) scale(" + v.scale + ")";
+  BoardViewport.apply($("#board-world"), v);
   $("#board-world").style.setProperty('--wb-inverse-scale',1/v.scale);
   const pct = Math.round(v.scale * 100);
   const zv = $(".zoom-value");
@@ -1971,7 +2019,7 @@ function renderSelectionBar() {
 /* ---------------- 底部输入区 ---------------- */
 function renderDock(selection) {
   S.generating = composerBusy();
-  const modeHadFocus = document.activeElement?.closest('.node-chip, .composer-mode-option');
+  const modeHadFocus = document.activeElement?.closest('.dock-attach, .composer-mode-option');
   if (popoverAnchor?.dataset.action === "node-mode") closePopover();
   const dockWrap = $("#dock-wrap");
   const emptySlot = S.view === "workspace" && S.mode !== "board" ? $("#empty-composer") : null;
@@ -1992,7 +2040,6 @@ function renderDock(selection) {
   const selected = Store.selectedCards();
   const chatCard = S.mode !== "board" && S.activeChatCardId ? Store.card(S.activeChatCardId) : null;
   const nodeCard = composerCard();
-  const modeLabel = INPUT_MODE_LABELS[S.inputMode];
 
   const attachHTML = S.attachments.length
     ? '<div class="attach-row">' + S.attachments.map((a, i) =>
@@ -2015,14 +2062,10 @@ function renderDock(selection) {
         '"></textarea>' +
     "</div>" +
     '<div class="dock-bottom">' +
-      '<button class="dock-attach" data-action="attach" title="添加图片或文件" aria-label="添加图片或文件">' + icon("i-plus") + "</button>" +
-      '<button class="node-chip" data-action="node-mode" data-input-mode="' + S.inputMode +
-        '"' + (businessSelection().kind === "work" ? ' hidden' : '') +
-        ' aria-expanded="false" aria-controls="popover-root">' +
-        '<span class="mode-dot" aria-hidden="true"></span><span class="nc-text">' + modeLabel + "</span>" + icon("i-chevron-down") + "</button>" +
+      '<button type="button" class="dock-attach" data-action="node-mode" data-input-mode="' + S.inputMode +
+        '" title="附件与发送选项" aria-label="附件与发送选项" aria-expanded="false" aria-controls="popover-root">' + icon('i-plus') + '</button>' +
       '<span class="spacer"></span>' +
       '<span class="project-picker-host" id="project-model-picker"></span>' +
-      '<button type="button" class="dock-kind" data-action="switch-business-kind" data-kind="' + esc(businessSelection().kind) + '" aria-label="' + (businessSelection().kind === 'work' ? '当前 Work，切换到 Chat' : '当前 Chat，切换到 Work') + '" title="' + (businessSelection().kind === 'work' ? '切换到 Chat' : '切换到 Work') + '">' + icon(businessSelection().kind === 'work' ? 'i-bolt' : 'i-message') + '<span>' + (businessSelection().kind === 'work' ? 'WORK' : 'CHAT') + '</span></button>' +
       '<button class="send-btn ' + (S.generating ? "generating" : "") + '" data-action="send" title="' +
         (S.generating ? "停止生成" : "发送 (Enter)") + '"' +
         (composerCanSend() ? "" : " disabled") + ">" +
@@ -2055,7 +2098,7 @@ function renderDock(selection) {
       input.setSelectionRange(...selection);
     }
   }
-  if (modeHadFocus && S.view === "workspace") $(".node-chip", dock).focus({ preventScroll: true });
+  if (modeHadFocus && S.view === "workspace") $(".dock-attach", dock).focus({ preventScroll: true });
   updateSendAvailability();
 }
 
@@ -3431,25 +3474,9 @@ function startMessageDrag(e, message, el) {
 function startPan(e) {
   const p = Store.project();
   const v = p.board.view || { x: 0, y: 0, scale: 1 };
-  const startX = e.clientX, startY = e.clientY;
-  const ox = v.x, oy = v.y;
-  const canvas = $("#board-canvas");
-  canvas.classList.add("dragging");
-  let moved = false;
-  const move = (ev) => {
-    moved = true;
-    v.x = ox + (ev.clientX - startX);
-    v.y = oy + (ev.clientY - startY);
-    applyBoardTransform();
-  };
-  const up = () => {
-    document.removeEventListener("pointermove", move);
-    document.removeEventListener("pointerup", up);
-    canvas.classList.remove("dragging");
+  BoardViewport.pan(e, $("#board-canvas"), v, applyBoardTransform, moved => {
     if (moved) Store.scheduleSave();
-  };
-  document.addEventListener("pointermove", move);
-  document.addEventListener("pointerup", up);
+  });
 }
 
 function startMarquee(e) {
@@ -3560,16 +3587,7 @@ function startLinkDrag(fromId, e) {
 function zoomAt(clientX, clientY, factor) {
   const p = Store.project();
   if (!p || !p.board.view) return;
-  const v = p.board.view;
-  const rect = $("#board-canvas").getBoundingClientRect();
-  const cx = clientX - rect.left;
-  const cy = clientY - rect.top;
-  const ns = Math.min(2.2, Math.max(0.25, v.scale * factor));
-  const wx = (cx - v.x) / v.scale;
-  const wy = (cy - v.y) / v.scale;
-  v.scale = Math.round(ns * 100) / 100;
-  v.x = cx - wx * v.scale;
-  v.y = cy - wy * v.scale;
+  BoardViewport.zoom($("#board-canvas"), p.board.view, clientX, clientY, factor);
   applyBoardTransform();
   Store.scheduleSave();
 }
@@ -3593,16 +3611,9 @@ function onWheel(e) {
   if (!p || !p.board.view) return;
   finishWorkspaceMotion();
   boardFocusAnimation?.cancel();
-  e.preventDefault();
-  if (e.ctrlKey || e.metaKey) {
-    zoomAt(e.clientX, e.clientY, Math.exp(-e.deltaY * 0.0016));
-  } else {
-    const v = p.board.view;
-    v.x -= e.deltaX;
-    v.y -= e.deltaY;
-    applyBoardTransform();
-    Store.scheduleSave();
-  }
+  BoardViewport.wheel(e, $("#board-canvas"), p.board.view);
+  applyBoardTransform();
+  Store.scheduleSave();
 }
 
 /* ---------------- 弹层：卡片 / 模型 / Agent / 节点 ---------------- */
@@ -3714,9 +3725,14 @@ function openNodeModePopover(anchor) {
     '" aria-pressed="' + (S.inputMode === mode) + '"' + (enabled ? "" : " disabled") + '>' +
     '<span class="mode-dot" aria-hidden="true"></span><span class="pi-main"><b>' + INPUT_MODE_LABELS[mode] +
     '</b><i>' + esc(description) + '</i></span></button>').join("");
-  showPopover(anchor, '<div role="group" aria-label="发送方式">' + items + '</div>', 254);
+  const work = businessSelection().kind === 'work';
+  const attach = '<button type="button" class="popover-item" data-action="attach">' + icon('i-file') + '添加图片或文件</button>';
+  const toggle = '<button type="button" class="popover-item" data-action="switch-business-kind">' +
+    (work ? icon('i-message') + '切换到对话模式' : icon('i-bolt') + '切换到工作模式') + '</button>';
+  showPopover(anchor, '<div class="composer-options">' + attach + toggle +
+    (work ? '' : '<div role="group" aria-label="发送方式">' + items + '</div>') + '</div>', 254);
   anchor.setAttribute("aria-expanded", "true");
-  $('#popover-root [aria-pressed="true"]')?.focus({ preventScroll: true });
+  $('#popover-root [data-action="attach"]')?.focus({ preventScroll: true });
 }
 
 /* ---------------- 卡片聚焦 / 对比 ---------------- */
@@ -3999,7 +4015,7 @@ function handleAction(el, event) {
 
   switch (action) {
     case "switch-business-kind": {
-      closePopover();
+      closePopover(true);
       switchBusinessKind(businessSelection().kind==='work'?'chat':'work');
       break;
     }
@@ -4058,7 +4074,7 @@ function handleAction(el, event) {
       openUpdatesModal();
       break;
     case "refresh-quota":
-      void refreshCodexQuota();
+      void refreshCodexQuota({withRecords:true});
       break;
     case "open-settings":
       openSettingsModal();
@@ -4329,6 +4345,7 @@ function handleAction(el, event) {
       break;
     }
     case "attach":
+      closePopover(true);
       $("#file-input").click();
       break;
     case "remove-attach": {
@@ -4857,10 +4874,18 @@ function renderCodexQuota(){
   reading.title="Codex"+(windowMinutes?" · "+windowMinutes/unit+suffix:"")+" · "+
     (english?"Used ":"已用 ")+output.textContent+" · "+source+" "+new Date(sample.at).toLocaleString();
 }
-async function refreshCodexQuota() {
-  const button=$("#refresh-quota"),reading=$("#codex-quota");
+async function refreshCodexQuota({withRecords=false}={}) {
+  const button=$("#refresh-quota");
   if(button.disabled)return;
   button.disabled=true;
+  try {
+    await Promise.all([readCodexQuota(),withRecords && window.AgentDesk.refreshRecords()]);
+  } finally {
+    button.disabled=false;
+  }
+}
+async function readCodexQuota() {
+  const reading=$("#codex-quota");
   reading.setAttribute("aria-busy","true");
   try {
     const base=location.protocol==="file:"?"http://localhost:41783":"";
@@ -4875,7 +4900,6 @@ async function refreshCodexQuota() {
     renderCodexQuota();
     lastQuotaRead=Date.now();
     reading.removeAttribute("aria-busy");
-    button.disabled=false;
   }
 }
 
@@ -4968,7 +4992,8 @@ async function boot() {
     });
   }
   setTimeout(() => {
-    if (S.view === "workspace" && S.mode === "board" && !document.body.classList.contains("is-tiny"))
+    if (S.view === "workspace" && S.mode === "board" && !document.body.classList.contains("is-tiny") &&
+        !S.draft && !document.querySelector(".unified-composer:focus-within") && !popoverAnchor)
       toast("提示：选中卡片即可创建 Work，Ctrl+F 随时找回 IDEA", "i-sparkles");
   }, 800);
 }

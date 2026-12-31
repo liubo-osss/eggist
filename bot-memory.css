@@ -1,0 +1,51 @@
+#desk-dialog:has(.bm-page){width:min(415px,100vw - 16px);left:min(var(--drawer-x),max(8px,100vw - 423px));scrollbar-width:thin}
+#desk-dialog:has(.bm-page)>.ad-body{display:none}
+#desk-dialog:has(.bm-page)>header{gap:8px;align-items:center;padding:10px 0}
+#desk-dialog:has(.bm-page)>header strong{flex:1;font-size:15px}
+#desk-dialog .bm-back{transform:rotate(180deg);padding:6px}
+.bp-panel .bp-group>button:is([data-bp=memory],[data-bp=maintenance]){display:block;background:transparent;margin:0;width:100%;padding:0;border:0;border-top:1px solid var(--line);border-radius:0;text-align:left;font:inherit}
+.bm-page,.bm-back{font:400 14px/1.55 var(--font-sans);color:var(--ink);overflow-wrap:anywhere}
+.bm-page button,.bm-back{display:inline-flex;align-items:center;justify-content:center;gap:5px;min-height:30px;border:0;background:none;border-radius:9px;font:inherit;font-size:13px;color:inherit;padding:4px 9px;cursor:pointer}
+.bm-page button:hover,.bm-back:hover{background:#00000009}
+.bm-page svg,.bm-back svg{width:17px;height:17px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;flex:none}
+.bm-page .bm-tabs{display:flex;padding:3px;background:#f3f3f3;border-radius:12px;margin:14px 0 12px;gap:4px}
+.bm-tabs button{color:#676767;flex:1;min-width:0}
+.bm-tabs button.bm-on{color:var(--ink);font-weight:600;background:white;box-shadow:0 1px 4px #0002}
+.bm-tabs em{border-radius:18px;background:#ececec;color:#666;padding:0 6px;font:500 12px/19px var(--font-sans)}
+.bm-page button.bm-add,.bm-page button.bm-topic{width:100%;justify-content:flex-start;font-size:14px;min-height:43px;color:#696969;border:1px solid var(--line);border-radius:13px;box-shadow:0 2px 5px #00000006;padding:8px 12px;margin-bottom:8px}
+.bm-file,.bm-line,.bm-plan summary,.bm-plan label{display:flex;align-items:center;gap:6px}
+.bm-file{margin:6px 5px 6px 0}
+.bm-file button{font:600 12px/1.5 monospace;color:#666;padding-right:2px}
+.bm-file svg,.bm-plan summary svg:last-child,.bm-topic svg:last-child{width:13px;color:#777}
+.bm-file meter{width:17%;height:8px}
+.bm-page small,.bm-page .bm-hint,.bm-plan-body p,.bm-empty p{font-size:12px;color:#767676}
+.bm-file small,.bm-line small,.bm-plan summary small,.bm-topic svg:last-child{margin-left:auto;flex:none}
+.bm-group,.bm-plan{background:#f6f6f6;border-radius:14px;padding:0 13px;margin-bottom:12px}
+.bm-group article{padding:12px 0}
+.bm-group article+article{border-top:1px solid #00000010}
+.bm-group .bm-line{align-items:flex-start;justify-content:space-between}
+.bm-line>div{flex:1;min-width:0}
+.bm-line button[data-bm=menu]{min-height:26px;padding:3px 5px;margin-top:-1px;color:#777}
+.bm-page p{margin:5px 0}
+.bm-page .bm-removed{color:#777;text-decoration:line-through}
+.bm-page .bm-link{padding:0 2px;color:#3456ad;font-size:12px}
+.bm-page .bm-actions{display:flex;justify-content:flex-end;gap:5px}
+.bm-actions button,.bm-plan-body button{background:white;border:1px solid #e4e4e4}
+.bm-plan summary{list-style:none;cursor:pointer;min-height:43px;font-weight:500}
+.bm-plan[open] summary svg:last-child{transform:rotate(90deg)}
+.bm-plan-body{padding:3px 0 12px;font-size:13px}
+.bm-plan label{justify-content:space-between}
+.bm-plan input{appearance:none;width:30px;height:18px;border-radius:12px;background:#c9c9c9;cursor:pointer;margin:0;flex:none}
+.bm-plan input::before{display:block;content:"";margin:2px;width:14px;height:14px;border-radius:100%;background:white}
+.bm-plan input:checked{background:#171717}
+.bm-plan input:checked::before{transform:translateX(12px)}
+.bm-page .bm-red,.bm-page .bm-error{color:#bc3128}
+.bm-page .bm-clear{margin:0 0 12px}
+.bm-page .bm-primary{background:var(--ink);color:white;border:0}
+.bm-page button.bm-primary:hover{background:#383838}
+.bm-empty{padding:28px 10px;text-align:center}
+.bm-confirm{padding:9px 10px;border:1px solid var(--line);background:white;border-radius:12px;font-size:13px;margin:8px 0}
+.bm-form textarea{font:inherit;background:white;width:100%;border-radius:12px;padding:10px;border:1px solid var(--line);resize:vertical}
+.bm-form>div{display:flex;gap:6px;justify-content:flex-end;margin-top:5px}
+.bm-page pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#f7f7f7;border-radius:12px;font-size:12px;line-height:1.65;padding:12px}
+body.is-tiny #desk-dialog:has(.bm-page){left:8px;top:44px;width:calc(100vw - 16px);max-height:calc(100vh - 52px)}

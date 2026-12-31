@@ -115,6 +115,11 @@ function createCodexRoutes({sendJson,readBody,client=new AppServerClient(),proje
   }
   function publish(run,event) {
     if(!run || run.finished)return;
+    if(run.localTurn){
+      run.startedAtMs??=Date.now();
+      run.observed=Date.now();
+      if(event.item)run.activityKind=event.type==='item.completed'?'reasoning':event.item.kind||event.item.type;
+    }
     const res=run.res;
     if(res && !res.destroyed && !res.writableEnded) {
       if(res.writableLength>1024*1024)res.end();
@@ -379,7 +384,7 @@ function createCodexRoutes({sendJson,readBody,client=new AppServerClient(),proje
         run.history=await business.history(project,run.threadId);
         run.localTurn={id:run.id,status:"inProgress",items:[{type:"userMessage",id:run.id,content:[{type:"text",text:body.prompt},...images.map(url=>({type:"image",url}))]}]};
         result=await client.call("thread/start",{cwd:project.cwd,model:selected,sandbox,approvalPolicy,
-          ...business.threadOptions(project),ephemeral:true});
+          ...business.threadOptions(project,body.prompt),ephemeral:true});
         const t=result.thread;
         if(!validId(t?.id)||t.ephemeral!==true||t.path||normalized(t.cwd)!==normalized(project.cwd))
           throw bad("当前 Codex 无法确认临时会话，消息尚未发送",409);
@@ -388,10 +393,10 @@ function createCodexRoutes({sendJson,readBody,client=new AppServerClient(),proje
       }else if(run.threadId) {
         const owned=await verifiedThread(project.id,run.threadId);
         if(!["idle","notLoaded"].includes(owned.thread.status?.type))throw bad("这条聊天正在被其他客户端使用，草稿已保留",409);
-        result=await client.call("thread/resume",{threadId:run.threadId,excludeTurns:true,model:selected,sandbox,approvalPolicy});
+        result=await client.call("thread/resume",{threadId:run.threadId,excludeTurns:true,model:selected,sandbox,approvalPolicy,...business?.resumeOptions?.(project,body.prompt)});
       } else {
         result=await client.call("thread/start",{cwd:project.cwd,model:selected,sandbox,approvalPolicy,ephemeral:false,...(project.sourceId?{projectId:project.sourceId}:{}),
-          ...business?.threadOptions?.(project)});run.threadId=result.thread?.id;
+          ...business?.threadOptions?.(project,body.prompt)});run.threadId=result.thread?.id;
       }
       if(!run.localTurn){
         if(!validId(run.threadId) || result.thread?.id!==run.threadId || normalized(result.cwd || result.thread.cwd)!==normalized(project.cwd) || result.thread.ephemeral===true)throw Error("无法确认持久会话与工作目录，消息尚未提交");
@@ -554,6 +559,10 @@ function createCodexRoutes({sendJson,readBody,client=new AppServerClient(),proje
     return true;
   }
   return {handle,health,isBusy:()=>runs.size>0,close:()=>client.close(),client,
+    activity(threadId,runId){
+      const r=byThread.get(threadId);
+      if(r?.id===runId&&r?.localTurn)return {started:r.startedAtMs,observed:r.observed,activityKind:r.activityKind};
+    },
     startBackground:body=>startTurn(null,null,body)};
 }
 module.exports=createCodexRoutes;

@@ -163,7 +163,22 @@ async function createWindow(){
   installMenu(win);
   tinyWindow=require('./tiny.cjs').install(win,screen,saved);
   const contents=win.webContents;
+  let micUntil=0;
+  ipcMain.handle('eggist-bot-mic',event=>{
+    validateSender(event);
+    if(!win.isVisible()||!win.isFocused())throw Error('请先切回 Eggist 窗口');
+    micUntil=Date.now()+5000;
+  });
+  contents.once('destroyed',()=>ipcMain.removeHandler('eggist-bot-mic'));
   contents.session.setPermissionRequestHandler((wc,permission,callback,details)=>{
+    if(permission==='media'){
+      const allowed=wc===contents&&!wc.isDestroyed()&&wc.getURL()===base+'/index.html'&&
+        details.isMainFrame&&details.requestingUrl===base+'/index.html'&&
+        details.mediaTypes?.length===1&&details.mediaTypes[0]==='audio'&&
+        Date.now()<micUntil&&win.isFocused();
+      micUntil=0;
+      return callback(!!allowed);
+    }
     const localNotification=permission==='notifications'&&wc===contents&&!wc.isDestroyed()&&
       wc.getURL().startsWith(base+'/')&&details.requestingUrl?.startsWith(base+'/')&&details.isMainFrame!==false;
     callback(!!localNotification||['clipboard-sanitized-write','fullscreen'].includes(permission));

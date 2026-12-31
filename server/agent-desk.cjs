@@ -6,6 +6,7 @@ const {promisify} = require('node:util');
 const execFile = promisify(require('node:child_process').execFile);
 const codec = require('./jsonl.cjs');
 const avatars = require('../assets/birds/catalog.js');
+const {workLog}=require('./agent-plan.cjs');
 const {normalized} = require('./codexHarness/project-store.cjs');
 const {resolveRuntime,command} = require('./codexHarness/runtime.cjs');
 
@@ -21,6 +22,16 @@ const digest = s => createHash('sha256').update(s).digest('hex');
 const clip = (s,n) => typeof s==='string' ? s.trim().slice(0,n) : '';
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 
+function accountProfile(input){
+  const {name='',salutation='',photo='',avatar=''}=input;
+  check(typeof name==='string'&&name.length<=64&&!/[\p{Cc}\p{Cf}]/u.test(name),'请填写不超过 64 个字符的单行名称');
+  check(typeof salutation==='string'&&/^[\p{L}\p{N}\p{M} .·_'-]{0,24}$/u.test(salutation),'称呼仅支持中英文、数字、空格和常用姓名符号，最多 24 个字符');
+  check(typeof avatar==='string'&&(!avatar||avatars.birds.some(b=>b.id===avatar)),'请选择有效头像');
+  check(typeof photo==='string'&&(!photo||(!avatar&&photo.length<=65536&&
+    /^data:image\/jpeg;base64,\/9j\/[A-Za-z0-9+/]+=*$/.test(photo)&&
+    Buffer.from(photo.split(',')[1],'base64').readUInt16BE(0)===0xffd8)),'头像格式或大小无效，请重新选择');
+  return {name:name.trim(),salutation:salutation.trim(),avatar,photo};
+}
 function record(mark,kind,bot,detail=''){
   mark.history=[...(Array.isArray(mark.history)?mark.history:[]),{at:Date.now(),kind,bot,detail:clip(detail,260)}];
 }
@@ -66,7 +77,7 @@ function summarize(t,p) {
   const text=clip(result?.text||last?.text||last?.error,200);
   const stamp=digest(JSON.stringify([t.updatedAt,turn?.id,turn?.status,state,last?.id,text]));
   return {id:t.id,key:digest(JSON.stringify([p.host,p.account,t.id])),title:clip(t.title,140)||'未命名对话',
-    updatedAt:t.updatedAt,state,text,stamp,requestedBot,requestId,
+    updatedAt:t.updatedAt,state,text,stamp,requestedBot,requestId,workLog:workLog(t),
     attention:needs,progress:progress||undefined,startedAt:turn?.status==='inProgress' ? turn.startedAt : undefined,
     result:!!result && turn?.status==='completed',failed:turn?.status==='failed'};
 }
@@ -100,6 +111,9 @@ class AgentDesk {
     if(sourceKey){
       mark.sourceKey=sourceKey;
       const source=d.marks[sourceKey]??={};
+      // Capture the sender before takeover replaces the source's current owner.
+      mark.sourceBot=source.bot||'';
+      if(source.receiver===bot)delete source.receiver;
       if(mode==='assist'){
         source.participants=[...new Set([...(source.participants||[]),bot])];
         record(source,'assist',bot,title);
@@ -135,7 +149,7 @@ class AgentDesk {
     const rev=this.manager.revision();
     if(this.cache?.rev!==rev){
       const projects=(this.manager.index?.()||this.manager.read().projects).map(p=>({
-        id:p.id,name:p.name,cwd:p.primaryRoot||p.cwd,error:p.error,
+        id:p.id,name:p.name,sourceId:p.sourceId,cwd:p.primaryRoot||p.cwd,error:p.error,
         connected:!!p.connected && p.host===this.manager.hostIdentity(),
         works:Object.values(p.threads||{}).filter(t=>!t.archived).map(t=>this.manager.index?t.summary:summarize(t,p))
           .sort((a,b)=>b.updatedAt-a.updatedAt)
@@ -148,7 +162,9 @@ class AgentDesk {
     const data=this.read(), projects=this.projects();
     const revision=this.cache.rev+'-'+data.revision;
     if(known===revision)return {unchanged:true};
-    return {...data,revision,projects,birdAvatars:avatars.birds};
+    const computerName=require('node:os').hostname()||'我的电脑';
+    const account={...accountProfile(data.account||{}),computerName};
+    return {...data,account,autoLink:data.autoLink!==false,revision,projects,birdAvatars:avatars.birds};
   }
   async verify(project,work,queue=false) {
     const {manager}=this;
@@ -178,7 +194,31 @@ class AgentDesk {
       return {id:w?.id,cwd:p.cwd};
     }
     check(b.revision===this.cache.rev+'-'+d.revision,'工作区已更新，请刷新后重试',409);
-    if(b.action==='bot'){
+    if(b.action==='account'){
+      check(b.account&&typeof b.account==='object'&&!Array.isArray(b.account),'账号资料无效');
+      d.account=accountProfile(b.account);
+    } else if(b.action==='auto-link'){
+      check(typeof b.enabled==='boolean','自动关联设置无效');
+      d.autoLink=b.enabled;
+    } else if(b.action==='receiver'){
+      check(b.receiver===''||b.receiver==='human:me'||d.bots.some(x=>x.id===b.receiver),'下一位接手人无效');
+      const task=d.plans?.find(plan=>plan.project===b.project)?.tasks.find(t=>t.id===b.task);
+      if(b.live){
+        // This local routing preference has no permission to submit a turn.
+        check(typeof b.live==='string'&&uuid.test(b.live)&&!b.key&&!b.task,'实时工作标识无效');
+        const pending=d.liveReceivers??={};
+        if(b.receiver)pending[b.live]=b.receiver;
+        else delete pending[b.live];
+      }else{
+        check(b.key?w&&!b.task:task&&!task.work,'找不到这项工作');
+        const target=w?(d.marks[w.key]??={}):task;
+        if(w&&d.liveReceivers)delete d.liveReceivers[w.id];
+        if(b.receiver)target.receiver=b.receiver;
+        else delete target.receiver;
+      }
+    } else if(b.action==='plan'){
+      require('./agent-plan.cjs').updatePlan(d,p,b);
+    } else if(b.action==='bot'){
       check(!b.bot||bot,'找不到 Bot');
       const name=clip(b.name,24),brief=clip(b.brief,1800);
       check(name && !d.bots.some(x=>x!==bot && x.name.toLowerCase()===name.toLowerCase()),'请输入不重复的 Bot 名称');
@@ -200,12 +240,16 @@ class AgentDesk {
       check(!this.sending.has(w.key),'正在提交交接，请稍候',409);
       if(b.action==='assign'){
         check(bot||b.bot==='','找不到 Bot');
+        if(mark.receiver===b.bot)delete mark.receiver;
+        if(d.liveReceivers?.[w.id]===b.bot)delete d.liveReceivers[w.id];
         mark.bot=b.bot;
         mark.requestId=w.requestId;
         record(mark,'assign',b.bot);
       } else if(b.action==='state'){
         check(['needs','waiting','done','auto'].includes(b.state),'请选择工作状态');
         mark.state=b.state;
+        if(b.state==='done')delete mark.receiver;
+        if(b.state==='done'&&d.liveReceivers)delete d.liveReceivers[w.id];
         mark.stamp=w.stamp;
         mark.reason=clip(b.reason,160);
         record(mark,b.state,mark.bot,mark.reason);
@@ -233,6 +277,7 @@ class AgentDesk {
           const current=next.marks[w.key];
           check(current?.pending?.requestId===requestId,'请到原对话核实排队结果',409);
           delete current.pending;
+          if(current.receiver===bot.id)delete current.receiver;
           Object.assign(current,{bot:bot.id,requestId:w.requestId,ticket,queuedId,queuedStamp:w.stamp});
           record(current,'queue',bot.id,message);
           next.revision++;

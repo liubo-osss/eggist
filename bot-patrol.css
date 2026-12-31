@@ -25,6 +25,12 @@
 .bp-panel input[role=switch]::before{content:"";display:block;width:14px;height:14px;border-radius:100%;background:white;margin:2px;box-shadow:0 1px 2px #0002}
 .bp-panel input[role=switch]:checked::before{transform:translateX(12px)}
 .bp-split{position:relative}
+.bp-split>details{scroll-margin-top:60px}
+.bp-about{padding:8px 11px;margin:2px 0 6px;background:var(--surface,#fff);border-radius:10px}
+.bp-panel .bp-about .bp-hint{color:var(--ink-2,#525252);padding:2px 0;line-height:1.6}
+.bp-panel .bp-about .bp-hint:first-child{color:var(--ink);font-size:13px;padding-bottom:5px}
+.bp-rate{border-top:1px solid #e7e7e7;margin-top:8px;padding-top:12px}
+.bp-rate select{max-width:100%}
 .bp-split>details>summary{padding-right:38px}
 .bp-split>details>summary svg:last-child{display:none}
 .bp-split>.bp-row{position:absolute;top:0;right:0}

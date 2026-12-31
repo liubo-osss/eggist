@@ -134,7 +134,7 @@ function observe(g,w,info,baseline,now){
   w.files=w.files.filter(f=>f.at>=now-windowMs).slice(-128);
   if(baseline||!fresh)return false;
   const messages={failed:'执行失败，请检查报错',interrupted:'已停止',approval:'等待你确认',completed:'本轮已回复，待验收'};
-  if(messages[state])note(g,state,[w.key],'「'+w.title+'」'+messages[state],last.id);
+  if(messages[state]&&!(state==='completed'&&g.risksOnly))note(g,state,[w.key],'「'+w.title+'」'+messages[state],last.id);
   return state==='completed'&&g.auto&&w.reviewTurn!==last.id;
 }
 
@@ -251,7 +251,8 @@ class BotWatch{
       new Set(body.keys).size===body.keys.length,'请选择 1 到 20 项工作',400);
     this.store.patrol?.require(account,bot);
     const projects=this.manager.read().projects.filter(p=>p.connected&&p.account===account&&p.host===this.manager.hostIdentity());
-    const g={scope,bot,auto:body.auto===true,paused:false,works:[],alerts:[],since:Date.now()};
+    const g={scope,bot,auto:body.auto===true,paused:false,works:[],alerts:[],since:Date.now(),
+      risksOnly:body.risksOnly===true};
     const reviewIds=new Set(this.store.rooms(account,projects).filter(r=>r.mode==='assist').map(r=>r.key));
     for(const key of body.keys){
       check(!reviewIds.has(key),'复核对话不能再次自动监控');

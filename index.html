@@ -80,6 +80,7 @@ SOFTWARE.
   <symbol id="i-settings" viewBox="0 0 24 24"><path d="M10.325 4.317c.426 -1.756 2.924 -1.756 3.35 0a1.724 1.724 0 0 0 2.573 1.066c1.543 -.94 3.31 .826 2.37 2.37a1.724 1.724 0 0 0 1.065 2.572c1.756 .426 1.756 2.924 0 3.35a1.724 1.724 0 0 0 -1.066 2.573c.94 1.543 -.826 3.31 -2.37 2.37a1.724 1.724 0 0 0 -2.572 1.065c-.426 1.756 -2.924 1.756 -3.35 0a1.724 1.724 0 0 0 -2.573 -1.066c-1.543 .94 -3.31 -.826 -2.37 -2.37a1.724 1.724 0 0 0 -1.065 -2.572c-1.756 -.426 -1.756 -2.924 0 -3.35a1.724 1.724 0 0 0 1.066 -2.573c-.94 -1.543 .826 -3.31 2.37 -2.37c1 .608 2.296 .07 2.572 -1.065"/><path d="M9 12a3 3 0 1 0 6 0a3 3 0 0 0 -6 0"/></symbol>
   <symbol id="i-paperclip" viewBox="0 0 24 24"><path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/></symbol>
   <symbol id="i-arrow-up" viewBox="0 0 24 24"><path d="M12 5l0 14"/><path d="M18 11l-6 -6"/><path d="M6 11l6 -6"/></symbol>
+  <symbol id="i-microphone" viewBox="0 0 24 24"><path d="M9 5a3 3 0 0 1 3 -3a3 3 0 0 1 3 3v5a3 3 0 0 1 -3 3a3 3 0 0 1 -3 -3l0 -5"/><path d="M5 10a7 7 0 0 0 14 0"/><path d="M8 21l8 0"/><path d="M12 17l0 4"/></symbol>
   <symbol id="i-sparkles" viewBox="0 0 24 24"><path d="M16 18a2 2 0 0 1 2 2a2 2 0 0 1 2 -2a2 2 0 0 1 -2 -2a2 2 0 0 1 -2 2m0 -12a2 2 0 0 1 2 2a2 2 0 0 1 2 -2a2 2 0 0 1 -2 -2a2 2 0 0 1 -2 2m-7 12a6 6 0 0 1 6 -6a6 6 0 0 1 -6 -6a6 6 0 0 1 -6 6a6 6 0 0 1 6 6"/></symbol>
   <symbol id="i-file" viewBox="0 0 24 24"><path d="M14 3v4a1 1 0 0 0 1 1h4"/><path d="M17 21h-10a2 2 0 0 1 -2 -2v-14a2 2 0 0 1 2 -2h7l5 5v11a2 2 0 0 1 -2 2"/><path d="M9 9l1 0"/><path d="M9 13l6 0"/><path d="M9 17l6 0"/></symbol>
   <symbol id="i-egg-cracked" viewBox="0 0 24 24"><path d="M19 14.083c0 4.154 -2.966 6.74 -7 6.917c-4.2 0 -7 -2.763 -7 -6.917c0 -5.538 3.5 -11.09 7 -11.083c3.5 .007 7 5.545 7 11.083"/><path d="M12 3l-1.5 5l3.5 2.5l-2 3.5"/></symbol>
@@ -209,7 +210,7 @@ SOFTWARE.
           <img src="./assets/models/openai.svg" alt="Codex" width="23" height="23">
           <span id="quota-percent">—</span>
         </span>
-        <button type="button" class="icon-btn tiny" id="refresh-quota" data-action="refresh-quota" aria-label="刷新 Codex 额度" title="刷新 Codex 额度"><svg aria-hidden="true"><use href="#i-refresh"/></svg></button>
+        <button type="button" class="icon-btn tiny" id="refresh-quota" data-action="refresh-quota" aria-label="刷新 Codex 额度和工作记录" title="刷新 Codex 额度和工作记录"><svg aria-hidden="true"><use href="#i-refresh"/></svg></button>
         <button type="button" class="icon-btn tiny" data-action="open-settings" title="设置" aria-label="设置"><svg><use href="#i-settings"/></svg></button>
       </div>
     </div>
@@ -907,15 +908,22 @@ const WhiteboardObjects = (() => {
 <script src="./first-run.js"></script>
 <script src="./settings.js?v=20261213-settings"></script>
 <link rel="stylesheet" href="./agent-desk.css?v=2">
-<script src="./agent-desk.js?v=2"></script>
+<link rel="stylesheet" href="./agent-plan.css?v=1">
+<script src="./agent-plan.js?v=1"></script>
+<script src="./agent-desk.js?v=3"></script>
 <script src="./a2a.js"></script>
-<link rel="stylesheet" href="./bot-room.css">
+<link rel="stylesheet" href="./bot-room.css?v=4">
 <link rel="stylesheet" href="./bot-tools.css">
 <link rel="stylesheet" href="./bot-patrol.css">
+<link rel="stylesheet" href="./bot-memory.css">
+<script src="./bot-memory.js"></script>
 <script src="./bot-patrol.js"></script>
 <script src="./bot-watch.js"></script>
 <script src="./bot-tools.js"></script>
-<script src="./bot-room.js?v=3"></script>
+<script src="./bot-voice.js"></script>
+<script src="./bot-room.js?v=4"></script>
+<link rel="stylesheet" href="./bot-team.css?v=1">
+<script src="./bot-team.js?v=1"></script>
 <script src="./app.js?v=20261229-caption"></script>
 <script src="./title-settings.js?v=20261214"></script>
 </body>

@@ -10,23 +10,29 @@ const starts=new Set(['task_started','turn_started']);
 const stops=new Set(['task_complete','task_failed','turn_aborted','turn_completed','turn_cancelled','thread_rolled_back']);
 const minute=60000;
 const clean=value=>typeof value==='string'?value.trim().slice(0,140):'';
+// Restored Codex rows can use extended drive paths while new rows use C:\…
+// Compare like forms without changing the path used for long-path file I/O.
+function sessionPath(value){
+  return process.platform==='win32'?value.replace(/^\\\\\?\\(?=[a-z]:\\)/i,''):value;
+}
 function directory(value){
   if(typeof value!=='string'||!path.isAbsolute(value))return '';
   const name=path.resolve(value);
   return process.platform==='win32'?name.replace(/^\\\\\?\\/,'').toLowerCase():name;
 }
 
-function projectLabel(t,projects,workspace=[]){
+function projectLabel(t,projects,workspace=[],includeId=false){
+  const label=(p,basis)=>({group:clean(p.name),basis,...(includeId?{sourceId:p.id}:{})});
   const exact=t.projectId&&projects.find(p=>p.id===t.projectId);
-  if(exact)return {group:clean(exact.name),basis:'project'};
+  if(exact)return label(exact,'project');
   const cwd=directory(t.cwd);
   const matches=!t.projectId&&cwd?projects.filter(p=>p.roots.some(r=>directory(r)===cwd)):[];
-  if(matches.length===1)return {group:clean(matches[0].name),basis:'directory'};
+  if(matches.length===1)return label(matches[0],'directory');
   const roots=new Set(workspace.map(directory).filter(Boolean));
   if(roots.size&&roots.has(cwd)&&matches.length>1){
     const complete=matches.filter(p=>p.roots.length===roots.size&&
       new Set(p.roots.map(directory)).size===roots.size&&p.roots.every(r=>roots.has(directory(r))));
-    if(complete.length===1)return {group:clean(complete[0].name),basis:'directory'};
+    if(complete.length===1)return label(complete[0],'directory');
   }
   return {group:clean(cwd&&path.basename(t.cwd))||'未归属项目',basis:'unknown',
     candidates:matches.slice(0,5).map(p=>clean(p.name))};
@@ -60,19 +66,35 @@ function quotaSample(payload,at){
 const eventHeader=/^\s*\{\s*"timestamp"\s*:\s*"([^"]+)"\s*,\s*"type"\s*:\s*"event_msg"\s*,\s*"payload"\s*:\s*\{\s*"type"\s*:\s*"([a-z_]+)"/;
 // Scan backwards. A tool acknowledgement only means the question was delivered.
 // Match the user's structured reply by call and question index, never by prose.
-function inspectQuestion(line,closed){
-  if(!line.includes('request_user_input_async')&&!line.includes('send_user_message_question_reply')&&!line.includes('accepted'))return;
+function inspectQuestion(line,scan){
+  const head=line.subarray(0,256);
+  if(!head.includes('"message"')&&!head.includes('"function_call"')&&!head.includes('"custom_tool_call"')&&
+     !line.includes('request_user_input_async')&&!line.includes('send_user_message_question_reply')&&!line.includes('accepted'))return;
+  const {closed}=scan;
   try{
     const {type,payload:p,timestamp}=JSON.parse(line.toString('utf8'));
     if(type!=='response_item')return;
-    if(p.type==='message'&&p.role==='user'){
+    // In reverse order, look for execution after an assistant response to
+    // a later user message. Time, read receipts and tool activity alone do not count.
+    if(p.type==='custom_tool_call'||(p.type==='function_call'&&
+       !['request_user_input_async','send_message_to_user_async'].includes(p.name))){
+      scan.work=true;
+    }else if(p.type==='message'&&p.role==='assistant'&&scan.work){
+      if(p.content?.some(part=>part.type==='output_text'&&part.text?.trim()))scan.responded=true;
+    }else if(p.type==='message'&&p.role==='user'){
       for(const part of p.content){
         if(part.type!=='input_text')continue;
         const match=part.text.trim().match(/^<send_user_message_question_reply>\s*([\s\S]+?)\s*<\/send_user_message_question_reply>$/);
-        if(!match)continue;
+        if(!match){
+          const text=part.text.trim();
+          if(scan.responded&&text&&!text.startsWith('<')&&!text.startsWith('# AGENTS.md'))scan.followUp=true;
+          continue;
+        }
         for(const reply of JSON.parse(match[1])){
           const [name,id,index]=JSON.parse(reply.questionItemId);
-          if(name==='request_user_input_async'&&typeof id==='string'&&Number.isInteger(index))closed.set(id+':'+index,Date.parse(timestamp));
+          if(name!=='request_user_input_async'||typeof id!=='string'||!Number.isInteger(index))continue;
+          const key=id+':'+index,at=Date.parse(timestamp);
+          if(!closed.has(key)&&Number.isFinite(at))closed.set(key,{at,followUp:scan.followUp});
         }
       }
     }else if(p.type==='function_call_output'){
@@ -80,8 +102,13 @@ function inspectQuestion(line,closed){
     }else if(p.type==='function_call'&&p.name==='request_user_input_async'&&typeof p.call_id==='string'&&!closed.has(p.call_id)){
       const at=Date.parse(timestamp),questions=JSON.parse(p.arguments)?.questions;
       if(Number.isFinite(at)&&Array.isArray(questions)&&questions.length){
-        const answers=questions.map((_,i)=>closed.get(p.call_id+':'+i));
-        return answers.every(Number.isFinite)?{repliedAt:Math.max(...answers)}:{askedAt:at};
+        const answers=questions.map((_,i)=>closed.get(p.call_id+':'+i)).filter(a=>a?.at>=at);
+        const remaining=questions.length-answers.length;
+        if(!remaining)return {repliedAt:Math.max(...answers.map(a=>a.at))};
+        // Retire only a partial group superseded after its latest answer.
+        // Preserve counts in case Codex still explicitly requests input.
+        const resumedAfterInput=answers.length>0&&answers.every(a=>a.followUp);
+        return {askedAt:at,questions:{remaining,total:questions.length},...(resumedAfterInput?{resumedAfterInput}:{})};
       }
     }
   }catch{} // Ignore incomplete records. Do not retain or log questions and answers.
@@ -90,8 +117,8 @@ async function lastTurn(file,size){
   const stream=await fs.open(file,'r');
   try{
     let pos=size,carry=Buffer.alloc(0),last=0,partial=true,turn=null,quota=null;
-    const block=128*1024,closed=new Map();
-    let askedAt,repliedAt;
+    const block=128*1024,scan={closed:new Map(),work:false,responded:false,followUp:false};
+    let pendingQuestion,repliedAt;
     while(pos>0&&size-pos<32*1024*1024){
       const length=Math.min(block,pos);
       pos-=length;
@@ -108,9 +135,9 @@ async function lastTurn(file,size){
         const tail=partial;
         partial=false;
         const prefix=line.subarray(0,180);
-        if(!turn&&!askedAt&&prefix.includes('response_item')){
-          const question=inspectQuestion(line,closed);
-          askedAt=question?.askedAt;
+        if(!turn&&!pendingQuestion&&prefix.includes('response_item')){
+          const question=inspectQuestion(line,scan);
+          if(question?.askedAt)pendingQuestion=question;
           if(question?.repliedAt)repliedAt=Math.max(repliedAt||0,question.repliedAt);
           continue;
         }
@@ -140,7 +167,9 @@ async function lastTurn(file,size){
           turn={state:'ended',at,completed};
         }
         if(starts.has(kind)){
-          turn??={state:'running',at,last,...(askedAt?{askedAt}:repliedAt?{repliedAt}:{})};
+          // Only an actual reply to a newer group can replace a retired one.
+          turn??={state:'running',at,last,...pendingQuestion,
+            ...(repliedAt&&(!pendingQuestion||pendingQuestion.resumedAfterInput)?{repliedAt}:{})};
           return {...turn,quota};
         }
         if(turn&&quota)return {...turn,quota};
@@ -162,7 +191,7 @@ class CodexActivity{
     const file=t.path;
     if(!root||typeof file!=='string'||!path.isAbsolute(file)||
       !path.basename(file).endsWith('-'+t.id+'.jsonl'))return null;
-    const relative=path.relative(this.root,file);
+    const relative=path.relative(sessionPath(this.root),sessionPath(file));
     if(path.isAbsolute(relative)||relative.startsWith('..'))return null;
     const stat=await fs.stat(file);
     if(!stat.isFile()||(!includeOlder&&now-stat.mtimeMs>24*60*minute))return null;
@@ -170,7 +199,7 @@ class CodexActivity{
     const version=[file,stat.ino,stat.size,stat.mtimeMs].join(':');
     if(cached?.version===version)return cached.event;
     const real=await fs.realpath(file);
-    if(!real.startsWith(root+path.sep)||path.basename(real)!==path.basename(file))return null;
+    if(!sessionPath(real).startsWith(sessionPath(root)+path.sep)||path.basename(real)!==path.basename(file))return null;
     const event=await lastTurn(real,stat.size);
     if((event?.state==='running'||event?.completed)&&!t.projectId){
       event.roots=cached?.event?.roots||await workspaceRoots(real,t.id).catch(()=>[]);
@@ -264,10 +293,11 @@ class CodexActivity{
       const sample=event?.quota;
       if(sample&&sample.at<=now+minute&&now-sample.at<24*60*minute&&sample.resetAt>now&&sample.at>(quota?.at||0))quota=sample;
       const flag=t.status?.activeFlags?.find(f=>['waitingOnApproval','waitingOnUserInput'].includes(f));
-      if(flag||event?.askedAt){
+      if(flag||(event?.askedAt&&!event.resumedAfterInput)){
         const at=event?.askedAt||event?.at||t.updatedAt*1000;
-        needs.push({id:t.id,title:clean(t.name)||'未命名对话',...projectLabel(t,this.projects,event?.roots),
-          attention:flag||'waitingOnUserInput',at});
+        needs.push({id:t.id,title:clean(t.name)||'未命名对话',...projectLabel(t,this.projects,event?.roots,true),
+          attention:flag||'waitingOnUserInput',at,
+          ...(event?.questions&&flag!=='waitingOnApproval'?{questions:event.questions}:{})});
         return;
       }
       const direct=t.status?.type==='active';
@@ -276,7 +306,7 @@ class CodexActivity{
       if(!direct&&event?.state==='ended'){
         ended.push({id:t.id,at:event.at});
         if(event.completed&&(includeOlder||now-event.at<24*60*minute)&&event.at<=now+minute){
-          completed.push({id:t.id,title:clean(t.name)||'未命名对话',...projectLabel(t,this.projects,event.roots),at:event.at});
+          completed.push({id:t.id,title:clean(t.name)||'未命名对话',...projectLabel(t,this.projects,event.roots,true),at:event.at});
         }
         return;
       }
@@ -287,8 +317,9 @@ class CodexActivity{
       const start=event?.state==='running'?event.at:undefined;
       const last=start?event.last:now;
       if(!direct&&(now-last>60*minute||last>now+minute))return;
-      const row={id:t.id,title:clean(t.name)||'未命名对话',...projectLabel(t,this.projects,event?.roots),
-        startedAt:start,updatedAt:start?last:t.updatedAt*1000,...(event?.repliedAt?{repliedAt:event.repliedAt}:{})};
+      const row={id:t.id,title:clean(t.name)||'未命名对话',...projectLabel(t,this.projects,event?.roots,true),
+        startedAt:start,updatedAt:start?last:t.updatedAt*1000,...(event?.repliedAt?{repliedAt:event.repliedAt}:
+          event?.resumedAfterInput?{resumedAfterInput:true}:{})};
       if(!direct&&now-last>10*minute)uncertain.push(row);
       else active.push(row);
     };
@@ -298,7 +329,7 @@ class CodexActivity{
     uncertain.sort((a,b)=>a.id.localeCompare(b.id));
     completed.sort((a,b)=>b.at-a.at||a.id.localeCompare(b.id));
     needs.sort((a,b)=>b.at-a.at||a.id.localeCompare(b.id));
-    return {active,needs,uncertain,ended,completed,unreadById,receiptTokens,quota,missing,checked:threads.size};
+    return {activityVersion:4,active,needs,uncertain,ended,completed,unreadById,receiptTokens,quota,missing,checked:threads.size};
   }
   snapshot(){
     if(this.pending)return this.pending;

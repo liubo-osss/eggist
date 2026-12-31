@@ -24,6 +24,11 @@ window.addEventListener('DOMContentLoaded',()=>{
   });
 });
 contextBridge.exposeInMainWorld('eggistDesk',Object.freeze({
+ botMic:()=>{
+   if(!navigator.userActivation.isActive||!document.querySelector('#view-bots.active .br-mic:enabled'))
+     throw Error('请点击 Bot 语音输入按钮');
+   return ipcRenderer.invoke('eggist-bot-mic');
+ },
  ...(process.platform==='win32'?{chatGPTTarget:value=>ipcRenderer.invoke('eggist-chatgpt-target',value)}:{}),
  tiny:value=>ipcRenderer.invoke('eggist-tiny',value),
  activity:()=>ipcRenderer.invoke('eggist-activity'),

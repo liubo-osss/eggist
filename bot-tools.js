@@ -306,7 +306,8 @@ window.BotTools=function(options){
   function menu(){
     const cfg=window.BotPatrol?.get(room()?.bot)?.config;
     const d=show('对话工具','<div class="bt-menu">'+(cfg?.files===false?'':btn('files','本机文件库')+btn('new','新建文档'))+
-      (cfg?.reminders===false?'':btn('reminders','定时提醒'))+btn('history','活动记录')+btn('sources','查看来源')+'</div>');
+      (cfg?.reminders===false?'':btn('reminders','定时提醒'))+btn('history','活动记录')+btn('sources','查看来源')+
+      (window.EggistA2A?'<button type="button" data-a2a="manage" data-bot="'+esc(room().bot)+'">交接与上线</button>':'')+'</div>');
     d.command=act=>{
       if(act==='files'||act==='reminders')return library(act==='reminders');
       if(act==='new')return editor();

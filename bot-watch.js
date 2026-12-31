@@ -110,7 +110,7 @@ window.createBotWatch=({root,desk,work,agent,esc,request,state,openRoom,report})
       if(current.loading||current.unavailable||!scope)throw Error('请先连接 Bot');
       await refresh();
       if(state().current!==current)return;
-      bot=current.bot;edit=!group(bot);
+      bot=key&&agent(key)?key:current.bot;edit=!group(bot);
       dialog=document.createElement('dialog');dialog.className='bw-dialog';dialog.setAttribute('aria-label','工作监控');
       root.append(dialog);dialog.onclose=e=>e.target.remove();draw();dialog.showModal();return;
     }
@@ -152,5 +152,5 @@ window.createBotWatch=({root,desk,work,agent,esc,request,state,openRoom,report})
   setInterval(()=>{if(!document.hidden)void refresh();},7500);
   window.addEventListener('eggist-reset',clear);
   window.addEventListener('focus',()=>void refresh());
-  return {badge,paint,refresh,clear};
+  return {badge,paint,refresh,clear,group};
 };

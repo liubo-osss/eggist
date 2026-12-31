@@ -107,6 +107,7 @@
     root.innerHTML = `
       <button type="button" class="project-model-picker-trigger" aria-haspopup="dialog" aria-expanded="false"
         aria-controls="${id}" aria-label="选择模型和推理强度" data-picker-button="toggle">
+        <img class="project-model-picker-logo" width="16" height="16" alt="" />
         <span class="project-model-picker-trigger-model"></span>
         <span class="project-model-picker-trigger-effort"></span>${icon('i-chevron-down')}
       </button>
@@ -182,6 +183,7 @@
       const label = available ? effortLabel(selection.effort) : (model ? '推理强度不可用' : '模型不可用');
       const kindLabel = selection.kind === 'work' ? 'Work' : 'Chat';
       const showSlider = selection.provider === 'chatgpt' && presets.length > 0;
+      query('.project-model-picker-logo').src = './assets/models/' + (selection.provider === 'deepseek' ? 'deepseek' : 'openai') + '.svg';
       query('.project-model-picker-trigger-model').textContent = name || '选择模型';
       query('.project-model-picker-trigger-effort').textContent = available && !selection.effort ? '' : label;
       trigger.title = [kindLabel, PROVIDERS[selection.provider], name, label].filter(Boolean).join(' · ');

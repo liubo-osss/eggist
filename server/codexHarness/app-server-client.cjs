@@ -87,6 +87,12 @@ class AppServerClient extends EventEmitter {
     return this.request(method,params,timeout);
   }
 
+  // Keep token-bearing responses out of the general RPC method list.
+  async dictationAuth(refreshToken) {
+    await this.connect();
+    return this.request("getAuthStatus",{includeToken:true,refreshToken},10000);
+  }
+
   respond(id,result) {this.write({id,result});}
   reject(id,message="当前客户端不支持这个交互") {this.write({id,error:{code:-32601,message}});}
 

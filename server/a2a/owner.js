@@ -1,6 +1,9 @@
 'use strict'
 const $=s=>document.querySelector(s)
 let online=false,submission,busy=false,revision,loading=false
+const ticket=location.hash.slice(1)
+history.replaceState(null,'',location.pathname)
+let agent='Momo',bot='momo',ready=false
 const msg=s=>$('#msg').textContent=s
 async function api(url,body={}){
  const r=await fetch('/'+url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})
@@ -20,7 +23,7 @@ function render(s,init=false){
  }
  online=s.online
  $('#sharing').hidden=!online
- $('#state').textContent=s.publishing?'正在连接':s.reconnecting?'连接中断 · 正在重连':online?s.public?s.verified?'公网已验证':'隧道已建 · 公网待验证':'仅本机':'未上线'
+ $('#state').textContent=s.publishing?'正在连接':s.reconnecting?'正在重连 '+s.attempt+'/5':online?s.public?s.verified?'公网已验证':'隧道已建 · 公网待验证':'仅本机':'未上线'
  $('#rotation').hidden=!s.rotated
  $('#rotation').textContent=s.verified?'连接已恢复，旧邀请失效，请复制新链接。':'连接中断，旧邀请失效。请等新地址验证完成。'
  $('#engine').textContent=s.engine+(s.tasks?' · 可操作':' · 只读答疑')
@@ -30,7 +33,7 @@ function render(s,init=false){
  $('#items').textContent=s.tasks?.map(t=>({open:'待认领',claimed:'处理中',done:'已完成'})[t.status]+' · '+t.text+(t.result?'\n回复 · '+t.result:'')).join('\n\n')||''
  $('#local').hidden=online
  $('#network').hidden=!!s.public
- $('#publish').disabled=$('#local').disabled=s.publishing
+ $('#publish').disabled=$('#local').disabled=s.publishing||!ready
  $('#copy').disabled=!!s.public&&!s.verified
  $('#link').hidden=$('#copy').disabled
  if(s.provider)$('#provider').value=s.provider
@@ -61,7 +64,8 @@ function confirmAction(what){
  const provider=$('#provider').value
  const mode=$('#mode').value
  submission={action:what,name:$('#name').value,content:$('#content').value,revision,online:update,provider,mode}
- $('#title').textContent=what==='shutdown'?'退出并停止本机服务？':update?'更新当前共享资料？':what==='local'?'在本机试用？':'让 Momo 开启 A2A 在线模式？'
+ if(!ready)return
+ $('#title').textContent=what==='shutdown'?'退出并停止本机服务？':update?'更新当前共享资料？':what==='local'?'在本机试用？':'让 '+agent+' 开启 A2A 在线模式？'
  $('#confirmText').textContent=what==='shutdown'?'邀请也将立即失效。':what==='local'?'不会连接公网。':update?'持链接者可以读取更新后的全部内容。':'通过 '+provider+' 共享 '+$('#name').value+'。中转方可见流量。持邀请链接者可查看全文和提问，最长 8 小时。原试用邀请将失效。'
  if(what!=='shutdown')$('#confirmText').textContent+=mode==='operate'?' 可操作权限允许所有受邀人及其 Agent 查看、发布、认领任务和提交结果。下线后任务清空。':' 仅允许只读答疑。'
  $('dialog').showModal()
@@ -76,7 +80,7 @@ $('#go').onclick=async()=>{
  busy=true
  msg(action==='public'?'正在建立临时 HTTPS 入口…':'正在处理…')
  try{
-  const result=await api(action==='shutdown'?'shutdown':wasOnline?'update':'publish',{name,content,revision:rev,public:action!=='local',provider,mode})
+  const result=await api(action==='shutdown'?'shutdown':wasOnline?'update':'publish',{name,content,agent,bot,revision:rev,public:action!=='local',provider,mode})
   render(result,true)
   msg(action==='shutdown'?'服务已退出。':result.public?'请先核对公网状态。只把链接给受邀同学，转发链接也会转交访问权。':'仅在本机试用。')
  }catch(e){msg(e.message)}
@@ -107,5 +111,15 @@ async function modelStatus(start=false){
 $('#startModel').onclick=()=>modelStatus(true)
 modelStatus()
 setInterval(()=>modelStatus(),30000)
-api('state').then(s=>{render(s,true);if(!s.online&&s.hasProject)$('#draft').click()}).catch(e=>msg(e.message))
+$('#publish').disabled=$('#local').disabled=true
+Promise.all([api('state'),ticket?api('preview',{ticket}):null]).then(([s,d])=>{
+ agent=s.agent||d?.agent||'Momo'
+ bot=s.bot||d?.bot||'momo'
+ document.title=$('h1').textContent=agent+' · 对外答疑'
+ ready=true
+ render(s,true)
+ if(s.online&&d)msg('当前在线的是 '+agent+'。已保留原邀请和共享内容。如需更换，请先下线再从 Eggist 打开。')
+ if(!s.online&&d){$('#name').value=d.name||'';$('#content').value=d.content||'';msg('请核对 Bot 名称及全部资料，确认后才会共享。')}
+ else if(!s.online&&s.hasProject)$('#draft').click()
+}).catch(e=>msg(e.message))
 setInterval(()=>api('state').then(s=>render(s)).catch(()=>{$('#state').textContent='服务未连接';$('#sharing').hidden=true}),12000)

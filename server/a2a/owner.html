@@ -1,9 +1,9 @@
 <!doctype html>
 <html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Momo · 本机交接</title><link rel="stylesheet" href="/style.css">
+<title>Eggist · 本机交接</title><link rel="stylesheet" href="/style.css">
 <header><b>Eggist · 仅本机</b><span id="state">正在连接</span></header>
 <main>
- <section class="welcome"><img src="/momo.svg" width="56" alt=""><h1>Momo 对外答疑</h1><p id="engine"></p>
+ <section class="welcome"><img src="/momo.svg" width="56" alt=""><h1>交接助手</h1><p id="engine"></p>
  <div class="help" id="modelStatus"></div><button id="startModel" hidden>启动本机模型服务</button></section>
  <section id="sharing" hidden>
   <p id="expiry"></p>
@@ -31,5 +31,5 @@
  <div class="row"><button id="local">仅本机试用</button><button id="goPublic" hidden>转为公网上线</button><button class="primary" id="publish">确认公网上线</button></div>
  <button id="shutdown">退出单机服务</button>
 </main>
-<dialog><h2 id="title">让 Momo 开启在线模式？</h2><p id="confirmText"></p><div class="row"><button id="cancel">取消</button><button class="primary" id="go">确认</button></div></dialog>
+<dialog><h2 id="title">开启在线模式？</h2><p id="confirmText"></p><div class="row"><button id="cancel">取消</button><button class="primary" id="go">确认</button></div></dialog>
 <script src="/client.js"></script></html>

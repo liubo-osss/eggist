@@ -30,7 +30,50 @@ window.AgentDesk = (() => {
   const isOpen=(key,fallback)=>prefs['fold:'+key]??fallback;
   let data={projects:[],bots:[],marks:{},homes:{}}, all=[],items=[],error='',messages=false,unreadOnly=false;
   let dialog,tiny=false,serial=0,initialized=false,filter='',busy=false,directory=false;
-  let activity=null,activityBusy=false,activityWarning='',legacyService=false;
+  let planning=false,previousView='home';
+  function changeTab(key){
+    if(key==='plan'&&(!window.AgentPlan||!getComputedStyle(document.documentElement).getPropertyValue('--eggist-planner'))){
+      toast('工作区资源尚未就绪，请更新完整客户端后重试','i-message');return;
+    }
+    const leaving=planning;
+    planning=key==='plan';
+    messages=key==='1';
+    if(planning&&!leaving){
+      previousView=Store.state.view;
+      Store.state.sidebarOpen=false;
+      setView('home');
+    }else if(!planning&&leaving&&Store.state.view==='home'&&previousView!=='home'){
+      setView(previousView);
+    }
+    paint();
+  }
+  function syncPlan(){
+    if(planning&&Store.state.view!=='home')planning=false;
+    $('#sidebar').classList.toggle('ad-planning',planning);
+    $('#view-home').classList.toggle('ad-planning',planning);
+    if(data.revision&&!prefs.reviewSince){prefs.reviewSince=Date.now();persist()}
+    const extra=[...visiting,...waiting];
+    // Acceptance belongs to the workspace. Reading a message never accepts it.
+    const reviews=new Map();
+    if(planning&&data.revision){
+      const running=new Set(extra.map(w=>w.id));
+      for(const w of completedRows()){
+        if(w.at<prefs.reviewSince||running.has(w.id)||prefs['accepted:'+w.id]>=w.at)continue;
+        const mark=data.marks[w.key]||{};
+        if(mark.state==='done'&&mark.stamp===w.stamp)continue;
+        const receiver=mark.receiver||data.liveReceivers?.[w.id];
+        if(receiver&&receiver!=='human:me')continue;
+        const plan=data.plans?.find(p=>p.project===w.project);
+        const task=plan?.tasks.find(t=>t.work===w.key);
+        if(!receiver&&task&&plan.tasks.some(t=>t.deps.includes(task.id)&&t.state!==2))continue;
+        const review={...w,state:'needs',reviewAt:w.at,attention:'acceptance'};
+        if(w.external)extra.push(review);
+        else reviews.set(w.key,review);
+      }
+    }
+    window.AgentPlan?.sync(planning,tiny,data,all,error||activityWarning,extra,reviews);
+  }
+  let activity=null,activityRequest=null,activityWarning='',legacyService=false;
   let visiting=[],waiting=[],awayClicks=0,autoFolded=false,showHistory=false;
   let selectedKey='',readingDone=false;
   const settling=new Map();
@@ -49,7 +92,16 @@ window.AgentDesk = (() => {
   const readStamp=w=>w.attentionAt?w.attention+':'+w.attentionAt:w.stamp+w.state;
   const pendingWorks=()=>[...waiting,...all.filter(w=>w.state==='needs')].sort((a,b)=>
     (b.attentionAt||0)-(a.attentionAt||0)||b.updatedAt-a.updatedAt);
+  // An open receipt is not an answer. A reply belongs only to the current
+  // question or the continuing turn which received it.
+  function replied(w){
+    if(!Number.isFinite(w.repliedAt)||w.repliedAt<=0)return false;
+    if(w.state==='needs')return w.attention==='waitingOnUserInput'&&w.repliedAt>=w.attentionAt;
+    const start=w.startedAt<1e11?w.startedAt*1000:w.startedAt;
+    return w.state==='running'&&(!start||w.repliedAt>=start);
+  }
   function unread(w){
+    if(replied(w))return false;
     if(w.state==='done'||(w.state==='idle'&&w.result)){
       const receipt=activity?.unreadById?.[w.id];
       if(typeof receipt==='boolean')return receipt;
@@ -67,22 +119,24 @@ window.AgentDesk = (() => {
     const space=Math.max(0,needsLimit-requests.length-unseen.length);
     // Keep the most recent clicks in the available slots, with the last click at the bottom.
     const visible=space?recent.slice(-space):[];
-    const rows=[...requests,...unseen,...rest.slice(0,space-visible.length),...visible];
-    return {rows:rows.slice(0,needsLimit),count:fresh.length,total:pending.length,all:[...requests,...unseen,...seen]};
+    // The board and the full list start with the exact order shown in Messages.
+    const first=[...rest.slice(0,space-visible.length),...visible];
+    const ordered=[...requests,...unseen,...first,...seen.filter(w=>!first.includes(w))];
+    return {rows:ordered.slice(0,needsLimit),count:fresh.length,total:pending.length,all:ordered};
   }
   // Delay only a confirmed transition back to running. A new prompt or a
   // terminal event cancels the transition, even during the grace period.
   function settleRequests(next){
     const running=new Map(next.active.map(t=>[t.id,t]));
     for(const [id,entry] of settling){
-      if(!running.has(id)||next.needs?.some(t=>t.id===id)){
+      if(!running.has(id)||running.get(id).resumedAfterInput||next.needs?.some(t=>t.id===id)){
         clearTimeout(entry.timer);
         settling.delete(id);
       }
     }
     for(const request of activity?.needs||[]){
       const current=running.get(request.id);
-      if(!current||settling.has(request.id))continue;
+      if(!current||current.resumedAfterInput||settling.has(request.id)||next.needs?.some(t=>t.id===request.id))continue;
       const elapsed=current.repliedAt>=request.at?Math.max(0,Date.now()-current.repliedAt):0;
       if(elapsed>=1500)continue;
       const timer=setTimeout(()=>{
@@ -98,9 +152,9 @@ window.AgentDesk = (() => {
     const unique=new Map();
     const active=new Map(activity?.active.map(t=>[t.id,t]));
     const requests=new Map((activity?.needs||[]).map(t=>[t.id,t]));
-    for(const [id,entry] of settling)requests.set(id,entry.request);
+    for(const [id,entry] of settling)requests.set(id,{...entry.request,repliedAt:active.get(id)?.repliedAt});
     for(const id of requests.keys())active.delete(id);
-    const pending=t=>({live:true,state:'needs',attention:t.attention,attentionAt:t.at,
+    const pending=t=>({live:true,state:'needs',attention:t.attention,attentionAt:t.at,repliedAt:t.repliedAt,questions:t.questions,
       updatedAt:Math.floor(t.at/1000),failed:false,result:false,text:'',reason:'',progress:''});
     const ended=new Map(activity?.ended.map(t=>[t.id,t.at]));
     const finished=new Map((activity?.completed||[]).map(t=>[t.id,t]));
@@ -126,8 +180,9 @@ window.AgentDesk = (() => {
             Object.assign(w,pending(request),{title:request.title||t.title});
           }else if(current){
             active.delete(t.id);
-            if(newer||state==='running'||(state==='idle'&&!t.attention)||(t.attention&&current.repliedAt)){
-              Object.assign(w,{live:true,state:'running',startedAt:current.startedAt||t.startedAt,
+            const resumed=t.attention==='waitingOnUserInput'&&current.resumedAfterInput;
+            if(newer||state==='running'||(state==='idle'&&!t.attention)||(t.attention&&current.repliedAt)||resumed){
+              Object.assign(w,{live:true,state:'running',startedAt:current.startedAt||t.startedAt,repliedAt:current.repliedAt,
                 updatedAt:Math.floor(current.updatedAt/1000),failed:false,result:false,text:'',reason:'',
                 progress:newer?'':t.progress,title:current.title||t.title});
             }
@@ -155,9 +210,15 @@ window.AgentDesk = (() => {
     if(reopen)slide($('#desk-focus .ad-lane.needs .ad-fold-body'),true);
     if(arrived&&!directory&&!messages)$('#desk-projects').scrollTo({top:0,behavior:reducedMotion()?'instant':'smooth'});
   }
-  async function refreshActivity(){
-    if(activityBusy||readingDone||(document.hidden&&!window.eggistDesk))return;
-    activityBusy=true;
+  function refreshRecords(){
+    return Promise.all([refresh(),refreshActivity()]);
+  }
+  function refreshActivity(){
+    if(readingDone||(document.hidden&&!window.eggistDesk))return;
+    // A manual refresh can overlap the activity poll. Wait for that same snapshot.
+    return activityRequest??=loadActivity().finally(()=>{activityRequest=null;});
+  }
+  async function loadActivity(){
     let next=null,warning='';
     try{
       if(!legacyService){
@@ -166,15 +227,18 @@ window.AgentDesk = (() => {
         else if(!response.ok)throw Error();
         else {
           next=await response.json();
-          if((!Array.isArray(next.needs)||!Array.isArray(next.completed)||!next.unreadById||!next.receiptTokens)&&window.eggistDesk?.activity)legacyService=true;
+          // The running service can predate superseded prompts. Use the packaged
+          // activity worker while existing Bot tasks stay on that service.
+          if(window.eggistDesk?.activity&&((next.activityVersion??1)<4||!Array.isArray(next.needs)||
+             !Array.isArray(next.completed)||!next.unreadById||!next.receiptTokens))legacyService=true;
         }
       }
       if(legacyService)next=await window.eggistDesk.activity();
       if(!Array.isArray(next?.active)||!Array.isArray(next.ended)||!Array.isArray(next.uncertain))throw Error();
     }catch{
       next=activity;
-      warning=legacyService&&!window.eggistDesk?.activity?'请重启 Eggist 加载运行检测':'Codex 状态暂不可用，点击重试';
-    }finally{activityBusy=false;}
+      warning=legacyService&&!window.eggistDesk?.activity?'请重启 Eggist 加载运行检测':'Codex 状态暂不可用';
+    }
     const signature=value=>JSON.stringify(value,(key,v)=>key==='updatedAt'?undefined:v);
     if(readingDone||(warning===activityWarning&&signature(activity)===signature(next)))return;
     const positions=completionPositions();
@@ -247,11 +311,14 @@ window.AgentDesk = (() => {
   }
   function controls(){
     const count=items.filter(unread).length;
-    $('#desk-tools').innerHTML='<div class="ad-tabs">'+['工作区','消息'].map((t,i)=>
-      btn('tab',i,t+(i&&count?'<i aria-label="'+count+' 条未读"></i>':''),'','','aria-pressed="'+(messages===!!i)+'"')).join('')+
-      '</div>'+tool('search','','search','搜索 Bot、项目与对话')+tool('tiny','',tiny?'arrows-diagonal':'arrows-diagonal-minimize-2',tiny?'展开窗口':'切换到 Tiny');
+    $('#desk-tools').innerHTML=(data.account?btn('account','',myAvatar(data.account),'ad-self','我的账号 · '+(data.account.name||data.account.computerName)):'')+'<div class="ad-tabs">'+
+      btn('tab','0','消息'+(count?'<i aria-label="'+count+' 条未读"></i>':''),'','','aria-pressed="'+!planning+'"')+
+      btn('tab','plan','工作区','','','aria-pressed="'+planning+'"')+
+      '</div>'+btn('tab','1',icon('bell'),'ad-icon',messages?'返回消息':'收件箱','aria-pressed="'+messages+'"')+
+      tool('search','','search','搜索 Bot、项目与对话')+tool('tiny','',tiny?'arrows-diagonal':'arrows-diagonal-minimize-2',tiny?'展开窗口':'切换到 Tiny');
     $('#sidebar').classList.toggle('ad-inbox',messages);
     $('#desk-messages').hidden=!messages;
+    syncPlan();
   }
   function workRow(w,side=false,botId=''){
     const main=!side&&data.homes[w.project]===w.key;
@@ -273,12 +340,14 @@ window.AgentDesk = (() => {
     const hasWorks=main||list.length||chats.length;
     const extra=chats.map(c=>btn('botchat',c.projectId,status(c)+'<span class="ad-title">'+esc(c.name)+'</span><small>'+age(c.at)+'</small>',
       'ad-thread',c.name,'data-bot="'+esc(b.id)+'"'+(c.selected?' aria-current="page"':''))).join('');
-    const chat=main?btn('botwork',main.key,status(main)+'原主对话<small>'+age(main.updatedAt)+'</small>','ad-thread','','data-bot="'+esc(b.id)+'"'):'';
+    const chat=main?btn('botwork',main.key,status(main)+'关联的原对话<small>'+age(main.updatedAt)+'</small>','ad-thread','','data-bot="'+esc(b.id)+'"'):'';
     return '<div class="ad-group" id="group-'+esc(b.id)+'"><div class="ad-head">'+
-      btn(window.BotRoom?'bot':'profile',b.id,bird(b)+'<strong>'+esc(b.name)+'</strong>','ad-toggle ad-bot-open',(window.BotRoom?'打开主对话 · ':'设置 ')+b.name)+
+      btn(window.BotRoom?'bot':'profile',b.id,bird(b)+'<span class="ad-bot-identity"><strong>'+esc(b.name)+'</strong>'+(window.BotRoom?'<span>主对话'+(window.BotTeam?.primary()===b.id?' · 主智能体':'')+'</span>':'')+'</span>','ad-toggle ad-bot-open',(window.BotRoom?'打开主对话 · ':'设置 ')+b.name)+
       (hasWorks?btn('fold',b.id,icon('chevron-right'),'ad-toggle ad-bot-fold','展开或收起 '+b.name+' 的工作','aria-expanded="'+open+'"'):'')+
-      '<small class="'+(count||notice?.state==='needs'?'ad-orange':'')+'">'+(count?count+' 项等你确认':notice?.text||(list.some(w=>w.state==='running')?'工作中':''))+'</small>'+
+      (!count&&notice?.patrol?btn('patrol',b.id,esc(notice.text),'ad-patrol-alert','查看 '+b.name+' 的巡场提醒 · '+notice.text):
+        '<small class="'+(count||notice?.state==='needs'?'ad-orange':'')+'">'+(count?count+' 项等你确认':notice?.text||(list.some(w=>w.state==='running')?'工作中':''))+'</small>')+
       tool('profile',b.id,'more','设置 '+b.name)+tool('botnew',b.id,'plus','与 '+b.name+' 新建对话')+'</div>'+
+      (window.EggistA2A?.sidebar(b.id)||'')+
       (hasWorks&&open?'<div class="ad-indent ad-fold-body">'+extra+chat+
         list.filter(w=>w!==main).map(w=>workRow(w,true,b.id)).join('')+'</div>':'')+'</div>';
   }
@@ -305,29 +374,53 @@ window.AgentDesk = (() => {
     const pad=n=>String(n).padStart(2,'0');
     return (seconds>=3600?Math.floor(seconds/3600)+':':'')+pad(Math.floor(seconds/60)%60)+':'+pad(seconds%60);
   }
-  function activityRow(w){
+  function requestLabel(w){
+    if(w.attention==='waitingOnApproval')return '等待授权';
+    if(w.attention!=='waitingOnUserInput')return '';
+    const {remaining,total}=w.questions||{};
+    if(Number.isInteger(remaining)&&Number.isInteger(total)&&remaining>0&&remaining<total)
+      return '待回复 '+remaining+'/'+total;
+    return '等待回复';
+  }
+  function activityRow(w,layout){
+    const card=layout==='board';
     const p=project(w.project),stale=w.uncertain||(!w.live&&(error||!p?.connected||p.error));
     const running=w.state==='running';
     const done=w.state==='done';
-    const read=done?completionRead(w):w.state==='needs'&&!unread(w);
+    const answered=replied(w);
+    const read=done?completionRead(w):answered||(w.state==='needs'&&!unread(w));
+    const reviewed=w.state==='needs'&&w.failed&&read;
+    const acknowledged=answered||reviewed;
     const start=w.startedAt<1e11?w.startedAt*1000:w.startedAt;
     const clock=running&&!stale&&Number.isFinite(start)&&start>0&&start<=Date.now();
-    const action=w.failed?'执行失败':w.attention==='waitingOnApproval'?'等待授权':w.attention==='waitingOnUserInput'?'等待回复':'待确认';
-    const detail=done?'':w.reason||(!running&&!w.failed?w.text:'');
-    const updated=age(w.updatedAt);
-    const info=[stale&&!done?'状态待核实':running?w.progress:'',w.group,w.owner?.name,
+    const request=requestLabel(w);
+    const action=reviewed?'已查阅':answered?'已回复':w.failed?'执行失败':request||'待确认';
+    const detail=done?(card?w.text:''):w.reason||(!running&&!w.failed?w.text:'');
+    const ageLabel=!done&&!clock?age(w.updatedAt):'';
+    const updated=/分钟|小时/.test(ageLabel)?ageLabel+'前':ageLabel;
+    const progress=stale&&!done?'状态待核实':running?w.progress:'';
+    const info=[!card&&progress,w.group,w.owner?.name,
       w.basis==='directory'?'按目录匹配':w.basis==='unknown'?'归属待确认':'',
-      !done&&!clock&&updated?updated+(/分钟|小时/.test(updated)?'前更新':'更新'):''].filter(Boolean).join(' · ');
+      !card&&updated?updated+'更新':''].filter(Boolean).join(' · ');
     const when=done?new Date(w.updatedAt*1000):null;
     const finished=done?(when.toDateString()===new Date().toDateString()
       ?when.toLocaleTimeString('zh-CN',{hour:'2-digit',minute:'2-digit'})
       :when.toLocaleDateString('zh-CN',{month:'numeric',day:'numeric',...(when.getFullYear()!==new Date().getFullYear()?{year:'numeric'}:{})})):'';
-    const time=clock?'<time data-start="'+start+'" aria-label="本轮运行时长">'+duration(start)+'</time>':'';
-    return '<div class="ad-activity '+w.state+(stale?' stale':'')+(read?' ad-seen':'')+'" '+(w.external?'data-live':'data-work')+'="'+esc(w.key)+'">'+
+    const label=reviewed?'执行失败 · 已查阅':(answered||card&&w.state==='needs')?action:'';
+    const receipt=acknowledged?'':read?'已读':done?'未读':'';
+    const kind=request&&!acknowledged?' class="ad-awaiting"':'';
+    const badge=done?(!read?'<span class="ad-new">未读</span>':''):running&&!answered?'':'<small'+kind+'>'+action+'</small>';
+    const date=done?finished:card?updated:'';
+    const time=clock?'<time data-start="'+start+'" aria-label="本轮运行时长">'+duration(start)+'</time>':date?'<time>'+date+'</time>':'';
+    const summary=[card&&progress,detail].filter(Boolean).join(' · ');
+    const note=summary?'<span class="ad-note">'+esc(summary)+'</span>':'';
+    const meta='<span class="ad-meta">'+(card&&w.owner?bird(w.owner):'')+esc(info)+'</span>';
+    return '<div class="ad-activity '+w.state+(stale?' stale':'')+(read?' ad-seen':'')+(acknowledged?' ad-acknowledged':'')+'" '+(w.external?'data-live':'data-work')+'="'+esc(w.key)+'">'+
       btn(w.external?'live': 'open',w.key,(done&&read?icon('check'):'')+'<span class="ad-line"><strong>'+esc(w.title)+'</strong>'+
-        (done?(!read?'<span class="ad-new">未读</span>':'')+'<time>'+finished+'</time>':running?time:'<small>'+action+'</small>')+'</span>'+
-        (detail?'<span class="ad-note">'+esc(detail)+'</span>':'')+
-        '<span class="ad-meta">'+esc(info)+'</span>','ad-jump',[w.title,read?'已读':done?'未读':'',done?when.toLocaleString():'',detail,info,w.candidates?.join(' / ')].filter(Boolean).join(' · '),w.key===selectedKey?'aria-current="true"':'')+
+        (card?'':badge)+time+'</span>'+
+        (card?'<span class="ad-line ad-context">'+badge+note+'</span>':note)+meta,'ad-jump',
+        [w.title,label,receipt,done?when.toLocaleString():card&&updated?updated+'更新':'',
+          summary,info,w.candidates?.join(' / ')].filter(Boolean).join(' · '),w.key===selectedKey?'aria-current="true"':'')+
       (w.external?'':tool('manage',w.key,'more','管理工作 · '+w.title))+'</div>';
   }
   function lane(key,title,rows,extra='',count=rows.length){
@@ -341,15 +434,30 @@ window.AgentDesk = (() => {
     return lane('needs','等我处理',rows.map(activityRow),
       total>needsLimit?btn('needs-all','','全部 '+total+' 条','ad-link'):'',count);
   }
-  function runningLane(){
+  function runningQueue(){
     const tasks=[...all.filter(w=>w.state==='running'),...visiting].sort((a,b)=>b.updatedAt-a.updatedAt);
     const extra=activity?.uncertain||[];
-    const rows=tasks.map(activityRow);
-    for(const t of extra)rows.push(activityRow({...t,key:t.id,state:'running',external:true,uncertain:true}));
-    if(activityWarning)rows.push(btn('retry-activity','',esc(activityWarning),'ad-link'));
-    else if(activity?.missing)rows.push(empty(activity.missing+' 条近期对话暂时无法核实状态'));
-    const count=runningCount(tasks.length);
-    return lane('running','正在工作',rows,'',count);
+    const rows=tasks.concat(extra.map(t=>({...t,key:t.id,state:'running',external:true,uncertain:true})));
+    const notice=activityWarning?btn('retry-activity','',esc(activityWarning)+' · 重试','ad-link'):
+      activity?.missing?empty(activity.missing+' 条近期对话暂时无法核实状态'):'';
+    return {rows,notice,count:runningCount(tasks.length)};
+  }
+  function runningLane(){
+    const {rows,notice,count}=runningQueue();
+    return lane('running','正在工作',rows.map(activityRow).concat(notice),'',count);
+  }
+  // Show the full message queues. Reading a result and accepting it are independent.
+  function kanban(limits){
+    const running=runningQueue();
+    return [
+      ['needs','等我处理',needsQueue().all],
+      ['running','正在工作',running.rows,running.notice],
+      ['done','已结束',completionQueue().rows]
+    ].map(([id,title,rows,notice])=>{
+      const visible=rows.slice(0,limits[id]);
+      return {id,title,notice,total:rows.length,more:rows.length-visible.length,
+        cards:visible.map(w=>activityRow(w,'board')).join('')};
+    });
   }
   function runningCount(n){
     return n||(!activity||activity.uncertain.length||activity.missing?'—':0);
@@ -441,7 +549,7 @@ window.AgentDesk = (() => {
     for(const t of recent.values()){
       rows.push({...t,key:t.id,live:true,external:true,state:'done',updatedAt:Math.floor(t.at/1000)});
     }
-    return rows.sort((a,b)=>b.updatedAt-a.updatedAt);
+    return rows.sort((a,b)=>b.at-a.at);
   }
   function completionRead(w){
     const receipt=activity?.unreadById?.[w.id];
@@ -449,12 +557,13 @@ window.AgentDesk = (() => {
     return w.messageRead||prefs['done:'+w.id]===w.at;
   }
   function completionQueue(){
-    const rows=completedRows();
+    // Keep completion order for all unread rows, even when Codex marks one unread again.
+    const fresh=[],seen=[];
+    for(const w of completedRows())(completionRead(w)?seen:fresh).push(w);
     const recent=new Map((prefs.openedDone||[]).map((id,index)=>[id,index]));
-    // Explicit opens define the order. Bulk and background reads never reorder it.
     const rank=w=>prefs['done:'+w.id]===w.at?(recent.get(w.id)??Infinity):Infinity;
-    rows.sort((a,b)=>rank(a)-rank(b)||Number(completionRead(a))-Number(completionRead(b))||b.at-a.at);
-    return {rows,count:rows.filter(w=>!completionRead(w)).length};
+    seen.sort((a,b)=>rank(a)-rank(b)||b.at-a.at);
+    return {rows:fresh.concat(seen),count:fresh.length};
   }
   const doneSelector='#desk-focus .ad-lane.done .ad-activity';
   function completionPositions(){
@@ -540,6 +649,7 @@ window.AgentDesk = (() => {
   }
   function boards(){
     if(!initialized)return;
+    if(planning&&Store.state.view!=='home')controls();
     $('#desk-focus').hidden=directory;
     $('#desk-directory').hidden=!directory;
     $('#desk-legacy').hidden=!Store.state.projects.length;
@@ -550,7 +660,8 @@ window.AgentDesk = (() => {
       return;
     }
     $('#desk-list').replaceChildren();
-    $('#desk-focus').innerHTML=warning+needsLane()+
+    $('#desk-focus').innerHTML='<header class="ad-focus-head">工作动态'+
+      btn('kanban','',icon('grid')+'看板','ad-link','打开工作看板')+'</header>'+warning+needsLane()+
       runningLane()+
       completedLane()+
       (!data.projects.length&&!error&&data.revision?row('import','','folder','从 Codex 导入项目'):'');
@@ -558,13 +669,14 @@ window.AgentDesk = (() => {
   function paint(){
     window.BotRoom?.sync();
     controls();
-    $('#desk-bots').innerHTML='<header>Bots'+tool('profile','','plus','添加 Bot')+'</header>'+data.bots.filter(b=>!window.BotPatrol?.get(b.id)?.deleted).map(botGroup).join('');
+    $('#desk-bots').innerHTML='<header>Bots'+(window.BotTeam?.entry()||'')+tool('profile','','plus','添加 Bot')+'</header>'+data.bots.filter(b=>!window.BotPatrol?.get(b.id)?.deleted).map(botGroup).join('');
     boards();
     $('#desk-messages').innerHTML='<header>'+btn('filter','',unreadOnly?'仅未读':'全部消息','ad-link')+
       btn('read','','全部已读','ad-link')+'</header>'+(items.filter(w=>!unreadOnly||unread(w)).map(message).join('')||empty('暂无'+(unreadOnly?'未读':'')+'消息'));
     if(Store.state.view==='home')home();
   }
   function home(){
+    if(planning)return;
     const done=completedRows().filter(w=>Date.now()-w.at<=86400000),doneKeys=new Set(done.map(t=>t.key));
     const overview=[...waiting,...visiting,...done,...all.filter(t=>!doneKeys.has(t.key)&&t.state!=='done')].sort((a,b)=>b.updatedAt-a.updatedAt);
     const rows=overview.filter(w=>filter?w.state===filter:w.state!=='idle'||w.result);
@@ -630,13 +742,70 @@ window.AgentDesk = (() => {
     });
     group.querySelector('.ad-reset-color').onclick=()=>preview(true);
   }
+  function myAvatar(a){
+    if(a?.photo)return '<img class="ad-photo" alt="" src="'+esc(a.photo)+'">';
+    if(a?.avatar)return bird(a);
+    return '<span class="ep-human">'+icon('user')+'</span>';
+  }
+  async function photoFromFile(file){
+    if(!['image/jpeg','image/png','image/webp'].includes(file.type)||file.size>10485760)
+      throw Error('请选择不超过 10 MB 的 JPG、PNG 或 WebP 图片');
+    const image=await createImageBitmap(file);
+    try{
+      const size=Math.min(image.width,image.height),canvas=document.createElement('canvas');
+      canvas.width=canvas.height=160;
+      const ctx=canvas.getContext('2d');
+      ctx.fillStyle='#fff';ctx.fillRect(0,0,160,160);
+      ctx.drawImage(image,(image.width-size)/2,(image.height-size)/2,size,size,0,0,160,160);
+      return canvas.toDataURL('image/jpeg',.86);
+    }finally{image.close()}
+  }
+  function account(){
+    if(!data.account){fail(Error('请更新本机服务后再编辑账号'));return}
+    const initial=data.account,revision=data.revision;
+    const chosen={photo:initial.photo,avatar:initial.avatar};
+    show('我的账号','<div class="ad-account"><div class="ad-me-head"><button type="button" class="ad-portrait" aria-label="更换头像"></button>'+
+      '<div><strong>本机个人账号</strong><div><button type="button" class="ad-pick">上传头像</button>'+
+      '<button type="button" class="ad-clear">恢复默认</button></div></div></div>'+
+      '<input type="file" accept="image/jpeg,image/png,image/webp" id="ad-photo-file" hidden>'+
+      '<div class="ad-me-birds">'+avatars.birds.map(b=>'<button type="button" aria-label="'+esc(b.name)+'" data-bird="'+esc(b.id)+'">'+bird({avatar:b.id})+'</button>').join('')+'</div>'+
+      field('my-name','显示名称',initial.name,64)+
+      field('salutation','Agent 对我的称呼',initial.salutation,24)+
+      '<p class="ad-me-note">显示名称留空时使用电脑名。只有填写的称呼会用于后续 Agent 对话。</p>'+
+      '<div class="ad-me-actions">'+(planning?btn('my-work','','我的任务','ad-link'):'')+btn('close','','取消','ad-link')+btn('save-account','','保存','ad-primary')+'</div></div>');
+    const panel=dialog.querySelector('.ad-account'),file=panel.querySelector('#ad-photo-file');
+    const saveButton=panel.querySelector('.ad-primary'),portrait=panel.querySelector('.ad-portrait');
+    $('#ad-my-name').placeholder=initial.computerName;
+    $('#ad-salutation').placeholder='填写你希望 Agent 使用的称呼';
+    const warning=dialog.querySelector('.ad-warning');
+    let version=0;
+    function update(avatar,photo){
+      version++;Object.assign(chosen,{avatar,photo});warning.textContent='';
+      saveButton.disabled=false;portrait.innerHTML=myAvatar(chosen);
+      for(const b of panel.querySelectorAll('[data-bird]'))b.setAttribute('aria-pressed',String(b.dataset.bird===avatar));
+    }
+    update(chosen.avatar,chosen.photo);
+    for(const b of panel.querySelectorAll('[data-bird]'))b.onclick=()=>update(b.dataset.bird,'');
+    panel.querySelector('.ad-clear').onclick=()=>update('','');
+    portrait.onclick=panel.querySelector('.ad-pick').onclick=()=>file.click();
+    file.onchange=async()=>{
+      const image=file.files[0];if(!image)return;
+      file.value='';const token=++version;saveButton.disabled=true;
+      try{const photo=await photoFromFile(image);if(version===token)update('',photo)}
+      catch(e){if(version===token){saveButton.disabled=false;warning.textContent=e.message||'无法读取图片，请重试'}}
+    };
+    saveButton.saveProfile=async()=>{
+      await save({action:'account',revision,account:{...chosen,name:val('my-name'),salutation:val('salutation')}});
+      toast('个人资料已保存','i-user');
+    };
+  }
   function profile(b,patrol=false){
     const settings=b&&window.BotPatrol;
-    show(b?'设置 '+b.name:'添加 Bot',(settings?'<details class="bp-identity"><summary>'+bird(b)+'<strong>'+esc(b.name)+'</strong><span>编辑资料</span></summary>':'')+field('name','名称',b?.name,24)+
-      (b?.id==='momo'&&window.EggistA2A?'<button type="button" class="ad-link" data-a2a="manage">对外答疑 · 上线与管理</button>':'')+
+    show(b?(patrol?b.name+' · 巡场提醒':'设置 '+b.name):'添加 Bot',(settings?'<details class="bp-identity"><summary>'+bird(b)+'<strong>'+esc(b.name)+'</strong><span>编辑资料</span></summary>':'')+field('name','名称',b?.name,24)+
+      (b?.id&&window.EggistA2A?'<button type="button" class="ad-link" data-a2a="manage" data-bot="'+esc(b.id)+'">对外答疑 · 上线与管理</button>':'')+
       avatarPicker(b)+
       select('home','关联的 Codex 原对话（可选）',all.map(w=>[w.key,w.group+' / '+w.title]),b?.home,'不关联')+
-      field('brief','职责与工作习惯',b?.brief,1800,5)+empty('Bot 有独立的主聊天。新职责用于新会话和后续交接，已创建的线程保留原说明。')+
+      field('brief','职责与工作习惯',b?.brief,1800,5)+empty('点 Bot 的头像或名字回到主对话，点「＋」另开对话。新职责用于新会话和后续交接，已创建的线程保留原说明。')+
       btn('savebot',b?.id||'','保存','ad-primary')+(settings?'</details><div class="bp-panel"></div>':window.BotPatrol?.recycle(data.bots)||''));
     bindAvatarPicker();
     dialog.scrollTop=0;
@@ -772,6 +941,7 @@ window.AgentDesk = (() => {
   }
   function reveal(id){
     dialog.close();
+    planning=false;
     messages=false;
     if(project(id))switchList(true);
     if(!tiny){
@@ -816,9 +986,13 @@ window.AgentDesk = (() => {
     const p=project(k),w=work(k),b=bot(k);
     const owner=action=>({action,project:w.project,key:k,bot:id||''});
     switch(a){
-      case 'tab': messages=k==='1';paint();break;
+      case 'account':account();break;
+      case 'my-work':dialog.close();window.AgentPlan.myWork();break;
+      case 'kanban':window.AgentPlan?.openBoard();changeTab('plan');break;
+      case 'save-account':await el.saveProfile();break;
+      case 'tab': changeTab(k==='1'&&messages?'0':k);break;
       case 'inbox':
-        messages=true;unreadOnly=false;
+        planning=false;messages=true;unreadOnly=false;
         Store.state.sidebarOpen=true;Store.state.sidebarCollapsed=false;renderSidebar();paint();break;
       case 'filter':unreadOnly=!unreadOnly;paint();break;
       case 'read':items.forEach(w=>prefs['read:'+w.key]=readStamp(w));
@@ -827,7 +1001,7 @@ window.AgentDesk = (() => {
       case 'needs-all':show('全部待处理',needsQueue().all.map(activityRow).join(''));break;
       case 'summary':filter=k===filter?'':k;home();break;
       case 'directory':
-        dialog.close();messages=false;controls();switchList(!directory);
+        dialog.close();planning=false;messages=false;controls();switchList(!directory);
         $(directory?'#desk-list [data-desk=directory]':'#desk-focus .ad-label')?.focus({preventScroll:true});break;
       case 'lane':case 'fold':toggleSection(el);break;
       case 'history':{
@@ -860,8 +1034,9 @@ window.AgentDesk = (() => {
         const completion=completedRows().find(row=>row.external&&row.id===k);
         if(window.eggistDesk)await window.eggistDesk.open(url);
         else location.href=url;
-        if(request){markOpened(request,waiting.find(t=>t.id===k));controls();}
+        if(request)markOpened(request,waiting.find(t=>t.id===k));
         readCompletion(completion);
+        if(request||completion)controls();
         if(dialog.open)dialog.close();
         break;
       }
@@ -955,6 +1130,29 @@ window.AgentDesk = (() => {
   }
   function init(){
     initialized=true;
+    window.AgentPlan?.init({
+      bird,save,refresh,refreshRecords,profile,importProjects,account,myAvatar,kanban,
+      async accept(w,revision){
+        if(!w.reviewAt||!completedRows().some(v=>v.id===w.id&&v.at===w.reviewAt))
+          throw Error('工作状态已变化，请刷新后再验收');
+        if(!w.external)await save({action:'state',revision,project:w.project,key:w.key,state:'done',reason:'本人已验收'});
+        prefs['accepted:'+w.id]=w.reviewAt;persist();syncPlan();
+      },
+      live(key){return act({dataset:{desk:'live',key}}).catch(fail)},
+      message(id,text,projectId){
+        changeTab('0');Store.state.sidebarOpen=false;
+        if(!text)return window.BotRoom.open(id);
+        const linked=project(projectId)?.connected;
+        window.BotRoom.open(id,null,linked?'work':'chat',linked?{workProjectId:projectId}:undefined);
+        const field=$('#view-bots .br-input');
+        if(field&&!field.value){
+          field.value=text;field.dispatchEvent(new Event('input',{bubbles:true}));field.focus();
+        }
+        const picker=$('#view-bots .br-project');
+        if(picker&&Array.from(picker.options).some(o=>o.value===projectId))picker.value=projectId;
+      },
+      inspect(key){const w=work(key);if(w)manage(w);else toast('对话已变化，请刷新','i-message');}
+    });
     installDivider();
     $('#view-bots').insertAdjacentHTML('beforebegin','<nav id="tiny-bot-nav" aria-label="小窗对话">'+
       tool('bot-back','','chevron-right','返回上一页')+'<strong id="tiny-bot-name"></strong>'+
@@ -1001,8 +1199,7 @@ window.AgentDesk = (() => {
       window.eggistDesk.onTiny(applyTiny);
       window.eggistDesk.tiny().then(applyTiny).catch(fail);
     }
-    refresh();
-    refreshActivity();
+    void refreshRecords();
     let lastCheck=0;
     setInterval(()=>{
       if(!activity?.needs?.length&&Date.now()-lastCheck<4900)return;
@@ -1012,8 +1209,9 @@ window.AgentDesk = (() => {
     const poll=()=>{if(!document.hidden&&!busy&&!dialog.open)void refresh();};
     setInterval(poll,12000);
     setInterval(()=>{
-      if(document.hidden||messages||directory)return;
-      for(const time of document.querySelectorAll('#desk-focus time[data-start]'))time.textContent=duration(Number(time.dataset.start));
+      if(document.hidden||messages||(!planning&&directory))return;
+      const root=planning?'#ep-pane .ep-canvas':'#desk-focus';
+      for(const time of document.querySelectorAll(root+' time[data-start]'))time.textContent=duration(Number(time.dataset.start));
     },1000);
     let focusTimer;
     window.addEventListener('focus',()=>{
@@ -1026,9 +1224,9 @@ window.AgentDesk = (() => {
       prefs={};persist();void refresh();
     });
   }
-  return {init,refresh,bird,profile,avatars,home,boards,locate,expand,importProjects,inTinyChat,showTinyChat,backToBots,
+  return {init,refresh,refreshRecords,bird,profile,avatars,home,boards,locate,expand,importProjects,inTinyChat,showTinyChat,backToBots,
     inspect:(w,b)=>b?handoff(w,b):manage(w),
     roomData:()=>({bots:data.bots,projects:data.projects,marks:data.marks,all,statuses}),paintBots:()=>{
-      $('#desk-bots').innerHTML='<header>Bots'+tool('profile','','plus','添加 Bot')+'</header>'+data.bots.filter(b=>!window.BotPatrol?.get(b.id)?.deleted).map(botGroup).join('');
+      $('#desk-bots').innerHTML='<header>Bots'+(window.BotTeam?.entry()||'')+tool('profile','','plus','添加 Bot')+'</header>'+data.bots.filter(b=>!window.BotPatrol?.get(b.id)?.deleted).map(botGroup).join('');
     }};
 })();

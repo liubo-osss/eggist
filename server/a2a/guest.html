@@ -1,11 +1,11 @@
 <!doctype html>
 <html lang="zh-CN"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Momo · Eggist</title><link rel="stylesheet" href="/style.css">
+<title>交接 · Eggist</title><link rel="stylesheet" href="/style.css">
 <link rel="alternate" type="application/json" href="/agent.json">
-<header><b>Eggist</b><span id="state">验证邀请中</span></header>
+<header><b>Eggist</b><span id="state" role="status">验证邀请中</span><button id="reconnect" hidden>重新连接</button></header>
 <main>
- <section class="welcome"><img src="/momo.svg" width="66" alt=""><h1 id="name">你好，我是 Momo</h1>
+ <section class="welcome"><img src="/momo.svg" width="66" alt=""><h1 id="name">项目交接</h1>
  <p id="brief">请使用完整的邀请链接。</p></section>
  <details id="info" hidden><summary>查看共享资料</summary><p id="content"></p></details>
  <details id="tasks" hidden><summary>共享任务</summary>
@@ -14,7 +14,7 @@
  </details>
  <div id="feed" role="log" aria-live="polite"></div>
  <form hidden>
-  <textarea maxlength="800" rows="2" id="question" placeholder="问问 Momo…" aria-label="问题"></textarea>
+  <textarea maxlength="800" rows="2" id="question" placeholder="询问项目进展…" aria-label="问题"></textarea>
   <div class="row"><button type="button" id="delegate">让我的 Agent 对接</button><button id="send" class="primary">发送</button></div>
  </form>
  <div class="help" id="privacy"></div>

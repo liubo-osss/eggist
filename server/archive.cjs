@@ -79,7 +79,7 @@ async function receive(req,stage){
   }finally{close();}
 }
 // Keep workspaces, credentials and preferences out of replacement transactions.
-const slots=[...known].filter(k=>k!==files.media).concat(["media","sessions","work-board/thread-owners","project-ai/thread-owners"]);
+const slots=[...known].filter(k=>k!==files.media).concat(["media","sessions","bot-sessions/memory","work-board/thread-owners","project-ai/thread-owners"]);
 function install(dir,stage,reason){
   const dest=path.join(dir,"backups",Date.now()+"-"+reason+"-"+randomUUID());
   fs.mkdirSync(dest,{recursive:true});

@@ -1,0 +1,83 @@
+#desk-bots .et-entry{margin-left:auto;display:inline-flex;align-items:center;gap:5px;background:none;border:0;border-radius:8px;cursor:pointer;color:var(--ink);font:inherit;padding:5px 9px}
+#desk-bots .et-entry:hover{background:#f4f4f3}
+.et-entry svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.7}
+.et-dot{display:inline-flex;align-items:center;justify-content:center;min-width:18px;height:18px;padding:0 5px;background:#ffdf73;color:#3f3105;border-radius:10px;font-size:11px}
+#egg-team{margin:auto;padding:0;border:1px solid #e7e7e5;border-radius:22px;background:white;color:#20201e;width:min(680px,96vw);height:min(820px,92dvh);max-width:100vw;max-height:100dvh;box-shadow:0 24px 100px #0002;font-size:14px;overflow:hidden;text-align:left}
+#egg-team::backdrop{background:rgba(27,26,23,.22)}
+#egg-team[open],#egg-team .et-chat{display:flex;flex-direction:column;min-height:0}
+#egg-team *{box-sizing:border-box}
+#egg-team [hidden]{display:none!important}
+#egg-team :is(button,input,textarea,select){font:inherit;color:inherit;min-width:0;border:1px solid #e8e8e6;background:white;border-radius:10px;padding:8px 11px}
+#egg-team button{cursor:pointer;font-size:13px;flex-shrink:0;line-height:1.4}
+#egg-team :is(button,select):hover{background:#f5f5f3}
+#egg-team :focus-visible{outline:2px solid #eda600;outline-offset:1px}
+#egg-team :is(header,.et-row,.et-choice,.et-tools,.et-author,.et-members,.et-quote,nav){display:flex;align-items:center;gap:8px;min-width:0}
+#egg-team header{padding:13px 18px;border-bottom:1px solid #efefed}
+#egg-team header strong{font-size:16px;flex:1;white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
+#egg-team :is(header,nav,.et-author) button{border:0;background:none;padding:6px 9px;color:#646460}
+#egg-team nav{margin:14px 22px 0;background:#f5f5f3;padding:4px;border-radius:12px;gap:1px}
+#egg-team nav button{flex:1;padding:7px 2px}
+#egg-team .et-on{background:white;color:#161615;font-weight:600;box-shadow:0 1px 5px #0001}
+#egg-team .et-body,#egg-team .et-stream{flex:1;min-height:0;overflow-y:auto;overscroll-behavior:contain;padding:18px 24px;scrollbar-width:thin}
+#egg-team .et-row{justify-content:space-between;flex-wrap:wrap}
+#egg-team .et-row strong{flex:1;min-width:90px;overflow-wrap:anywhere}
+#egg-team h3{margin:14px 0 10px;font-size:16px;font-weight:650}
+#egg-team .et-hint,#egg-team small{color:#777772;font-size:13px;line-height:1.65;overflow-wrap:anywhere}
+#egg-team .et-hint{margin:8px 0 12px}
+#egg-team .et-card,#egg-team .et-preset{padding:16px 18px;margin:14px 0;border:1px solid #ecece9;border-radius:16px;overflow-wrap:anywhere}
+#egg-team .et-preset{background:#fffbeb;border-color:#f5e9c4}
+#egg-team .et-gold{background:#ffce32;border-color:#ffce32;font-weight:600;margin-left:auto}
+#egg-team .et-gold:hover{background:#ffc212}
+#egg-team .et-black{background:#20201e;color:white;border-color:#20201e}
+#egg-team .et-black:hover{background:#373735}
+#egg-team .et-danger,#egg-team .et-error{color:#b74c23}
+#egg-team .et-error:not(:empty){padding:10px 20px;font-size:13px;overflow-wrap:anywhere}
+#egg-team .et-stack{display:inline-flex;padding-left:6px}
+#egg-team .et-stack>*{margin-left:-6px;border:2px solid white}
+#egg-team .et-face,#egg-team .ad-bird{width:32px;height:32px;flex:none;display:inline-grid;place-items:center;border-radius:50%;font-weight:650}
+#egg-team .et-face{background:#ddf4e6;color:#236143}
+#egg-team .et-con{background:#ebe6ff;color:#5c459c}
+#egg-team .et-room{padding:12px 8px;width:100%;display:flex;align-items:center;text-align:left;gap:10px;border:0}
+#egg-team .et-room span:nth-child(2){min-width:0;flex:1}
+#egg-team .et-room strong,#egg-team .et-room small{display:block;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+#egg-team .et-room strong{font-size:15px}
+#egg-team label{display:grid;gap:6px;margin:12px 0}
+#egg-team .et-choice{cursor:pointer;min-height:38px}
+#egg-team input[type=checkbox]{width:17px;height:17px;margin-left:auto;accent-color:#222}
+#egg-team .et-row select{flex:1}
+#egg-team textarea{resize:vertical;line-height:1.6}
+#egg-team .et-chat{flex:1}
+#egg-team .et-members,#egg-team .et-tools{overflow-x:auto;scrollbar-width:thin;flex-shrink:0}
+#egg-team .et-members{padding:10px 20px 4px}
+#egg-team .et-members button{border-radius:20px;padding:5px 10px}
+#egg-team .et-start{text-align:center;padding:10% 0}
+#egg-team .et-stream article{display:flex;align-items:flex-start;gap:10px;margin:8px 0 24px}
+#egg-team article>div{min-width:0;max-width:93%}
+#egg-team .et-own{justify-content:flex-end}
+#egg-team .et-own .et-author{justify-content:flex-end}
+#egg-team .et-author{font-size:12px;flex-wrap:wrap;gap:5px;color:#83837f}
+#egg-team .et-author strong{font-size:14px;color:#252523}
+#egg-team .et-author small,#egg-team .et-author button{font-size:11px}
+#egg-team .et-text,#egg-team .et-output,#egg-team .et-live p{line-height:1.75;overflow-wrap:anywhere;white-space:pre-wrap;margin:3px 0}
+#egg-team .et-own .et-text,#egg-team .et-summary .et-text{background:#f5f5f4;border-radius:16px 3px 16px 16px;padding:10px 14px}
+#egg-team .et-summary .et-text{background:#fffae9;border-radius:3px 16px 16px}
+#egg-team blockquote{border-left:3px solid #d7d7d3;padding-left:9px;margin:4px 0;color:#777;overflow-wrap:anywhere;font-size:12px}
+#egg-team .et-live{padding:8px 2px 16px;color:#747470;font-size:13px}
+#egg-team .et-live p{font-size:14px;color:#333}
+.et-pulse{display:inline-block;width:8px;height:8px;margin-right:7px;border-radius:50%;background:#dfa600;animation:et-breathe 1.3s ease-in-out infinite alternate}
+@keyframes et-breathe{to{opacity:.3;transform:scale(.75)}}
+@media(prefers-reduced-motion:reduce){.et-pulse{animation:none}}
+#egg-team .et-compose{margin:0 18px 16px;padding:10px 12px;border:1px solid #dfdfdc;border-radius:18px;box-shadow:0 3px 14px #00000007}
+#egg-team .et-compose textarea{display:block;border:0;width:100%;padding:10px 3px;min-height:58px;max-height:24vh;outline:0}
+#egg-team .et-compose:focus-within{border-color:#aaa9a1}
+#egg-team .et-tools :is(select,button){font-size:12px;padding:5px 6px;max-width:38%;background:#f6f6f5;border:0}
+#egg-team .et-quote span{flex:1;font-size:12px;overflow-wrap:anywhere;color:#737370}
+@media(max-width:540px){
+ #egg-team{width:100vw;height:100dvh;border:0;border-radius:0}
+ #egg-team :is(.et-body,.et-stream){padding:12px 14px}
+ #egg-team header,#egg-team .et-members{padding:9px 12px}
+ #egg-team nav,#egg-team .et-compose{margin:8px 10px}
+ #egg-team .et-card,#egg-team .et-preset{padding:12px}
+ #egg-team .et-author small{display:none}
+ #egg-team .et-compose small{font-size:11px;max-width:48%}
+}

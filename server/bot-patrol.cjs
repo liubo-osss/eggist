@@ -3,6 +3,7 @@ const fs=require('node:fs'),path=require('node:path');
 const {randomUUID,createHash}=require('node:crypto');
 const {scopeFor}=require('./bot-watch.cjs');
 const codec=require('./jsonl.cjs');
+const memory=require('./bot-memory.cjs');
 const hour=3600000,day=24*hour;
 const hash=v=>createHash('sha256').update(JSON.stringify(v)).digest('hex');
 const check=(ok,msg='Bot 设置无效')=>{if(!ok)throw Object.assign(Error(msg),{httpStatus:409});};
@@ -34,6 +35,7 @@ function validate(data){
     check(!r.snoozed||Array.isArray(r.snoozed)&&r.snoozed.every(x=>typeof x.id==='string'&&Number.isFinite(x.until)));
     check(Object.keys(defaults).every(k=>Object.hasOwn(r.config,k)));
     options(r.config);
+    memory.validate(r.book);
   }
   return data;
 }
@@ -100,6 +102,7 @@ class Patrol{
   constructor(store,watch,busy){
     this.store=store;this.watch=watch;this.busy=busy;
     this.file=path.join(path.dirname(store.desk.file),codec.files.botPatrol);
+    this.memory=new memory.BotMemory(this);
     this.timer=setInterval(()=>this.tick().catch(()=>{}),30000);
     this.timer.unref();
   }
@@ -128,22 +131,18 @@ class Patrol{
   }
   snapshot(scope,projects,bot){
     return this.read().entries.filter(r=>r.scope===scope&&(!bot||bot===r.bot)).map(r=>{
-      const {soul,memory,skills,...publicConfig}=r.config;
+      const {soul,memory:oldMemory,skills,...publicConfig}=r.config;
       const allowed=i=>projects.some(p=>p.id===i.project&&p.generation===i.generation);
       return {bot:r.bot,rev:r.rev,deleted:!!r.deleted,config:bot?r.config:publicConfig,
         items:r.items.filter(allowed),last:r.last,next:timing(r,Date.now()).next,total:r.total,
-        history:bot?r.history:undefined,error:r.error,digest:bot?r.digest:undefined,nightAt:r.nightAt,nightError:r.nightError,
+        error:r.error,memoryAuto:!!r.book?.auto,memoryCount:bot?memory.view(memory.notebook(r)).facts.length:undefined,
         disconnected:!!r.config.project&&!allowed({project:r.config.project,generation:r.generation})};
     });
   }
-  run(r,projects,now,night=false){
+  run(r,projects,now){
     const group=this.watch.read().groups.find(g=>g.scope===r.scope&&g.bot===r.bot&&!g.paused);
     const watched=new Set(group?.works.filter(w=>projects.some(p=>p.id===w.project&&p.generation===w.generation)).map(w=>w.key));
     const result=inspect(r,projects,this.store.desk.read(),watched,now);
-    if(night){
-      r.digest=new Date(now).toLocaleDateString('zh-CN')+' 巡场范围内有 '+result.total+' 项近期工作，'+result.active+' 项进行中，'+result.items.length+' 条待办建议。';
-      r.nightAt=now;r.nightError='';return;
-    }
     const read=new Set(r.readIds||r.items.filter(x=>x.read).map(x=>x.id));
     r.items=result.items.map(x=>({...x,read:read.has(x.id)}));
     r.last=now;r.total=result.total;r.error=result.partial?'部分项目同步失败，已跳过':'';
@@ -152,6 +151,7 @@ class Patrol{
     const d=this.read(),r=this.entry(scope,body.bot,d),now=Date.now();
     check(r.rev===body.rev,'设置或巡场结果已更新，请重新打开');
     const c=r.config;
+    if(r.book)check(!['undo','forget'].includes(body.action)&&body.config?.memory===undefined,'请使用新的记忆页面');
     switch(body.action){
       case 'save':{
         check(!r.deleted);
@@ -172,8 +172,7 @@ class Patrol{
       case 'now':
         check(c.enabled&&!r.deleted,'请先启用 Bot');
         this.run(r,projects,now);r.manual=now;break;
-      case 'tidy':
-        check(c.enabled&&!r.deleted,'请先启用 Bot');this.run(r,projects,now,true);break;
+      case 'tidy':check(false,'请在记忆页面启动整理');break;
       case 'undo':
         check(r.history?.length,'没有可恢复的版本');c.memory=r.history.pop();break;
       case 'forget':
@@ -195,6 +194,7 @@ class Patrol{
         check(!this.busy()&&!this.store.desk.sending?.size,'有任务正在执行，请稍后删除');
         check(this.store.desk.read().bots.some(b=>b.id!==r.bot&&!this.entry(scope,b.id,d).deleted),'至少保留一个 Bot');
         check(body.confirm===this.store.bot(r.bot).name,'请输入完整 Bot 名称');
+        if(r.book)r.book.auto=false;
         r.deleted=true;c.enabled=false;c.schedule=false;c.night=false;r.items=[];break;
       case 'restore':check(r.deleted);r.deleted=false;c.enabled=true;r.since=now;break;
       default:check(false);
@@ -203,11 +203,7 @@ class Patrol{
     r.rev=randomUUID();this.save(d);
   }
   due(r,now){
-    if(r.deleted||!r.config.enabled||r.config.source==='none')return {};
-    const date=new Date(now);
-    const midnight=+new Date(date.getFullYear(),date.getMonth(),date.getDate());
-    const night=r.config.night&&midnight>Math.max(r.nightSince||0,r.nightAt||0,r.nightAttempt||0);
-    return {night,scan:timing(r,now).due>(r.attempt||0)};
+    return {night:this.memory.due(r,now),scan:timing(r,now).due>(r.attempt||0)};
   }
   async tick(now=Date.now()){
     if(this.pending||this.closed||!this.read().entries.some(r=>Object.values(this.due(r,now)).some(Boolean)))return;
@@ -220,12 +216,11 @@ class Patrol{
       for(const r of d.entries){
         if(r.scope!==scope||!this.store.desk.read().bots.some(b=>b.id===r.bot))continue;
         const {night,scan}=this.due(r,now);
-        for(const task of [false,true]){
-          if(!(task?night:scan))continue;
-          try{this.run(r,projects,now,task);}
-          catch{r[task?'nightError':'error']='无法检查近期工作，请检查同步和项目绑定';}
-          r[task?'nightAttempt':'attempt']=now;
-          dirty=true;r.rev=randomUUID();
+        if(night&&!this.busy()&&!this.memory.running.size)this.memory.start(r,account,true);
+        if(scan){
+          try{this.run(r,projects,now);}
+          catch{r.error='无法检查近期工作，请检查同步和项目绑定';}
+          r.attempt=now;dirty=true;r.rev=randomUUID();
         }
       }
       if(dirty)this.save(d);

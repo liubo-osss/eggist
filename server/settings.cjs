@@ -125,7 +125,7 @@ class SettingsStore{
   // A restored backup cannot grant permission to start new Codex turns.
   const patrol=next.readStore("botPatrol");
   if(patrol){
-   for(const row of patrol.entries){row.config.schedule=false;row.config.night=false;row.rev=randomUUID();}
+   for(const row of patrol.entries){row.config.schedule=false;row.config.night=false;if(row.book){row.book.auto=false;row.book.rev=randomUUID();}row.rev=randomUUID();}
    next.writeStore("botPatrol",patrol);
   }
   const watch=next.readStore("botWatch");
