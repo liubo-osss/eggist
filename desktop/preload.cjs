@@ -32,6 +32,7 @@ contextBridge.exposeInMainWorld('eggistDesk',Object.freeze({
  ...(process.platform==='win32'?{chatGPTTarget:value=>ipcRenderer.invoke('eggist-chatgpt-target',value)}:{}),
  tiny:value=>ipcRenderer.invoke('eggist-tiny',value),
  activity:()=>ipcRenderer.invoke('eggist-activity'),
+ weeklyUsage:()=>ipcRenderer.invoke('eggist-weekly-usage'),
  readCompleted:entries=>ipcRenderer.invoke('eggist-read-completed',entries),
  onTiny:fn=>ipcRenderer.on('eggist-tiny-changed',(_event,value)=>fn(value)),
  open:url=>ipcRenderer.invoke('eggist-codex-link',url)

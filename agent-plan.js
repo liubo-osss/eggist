@@ -27,7 +27,7 @@ const face=(i,size=32)=>'<span class="face'+(agents[i].virtual?' ep-virtual':'')
   '<span class="ep-workface">'+safe(Array.from(agents[i].name)[0]||'W')+'</span>':bridge.bird(agents[i]))+'</span>';
 const who=i=>'<span class="who">'+face(i,23)+cut(agents[i].name)+'</span>';
 const seg=(items,value,title)=>'<div class="seg" role="group" aria-label="'+title+'">'+items.map(([id,s])=>btn(id,s,'','','aria-pressed="'+(id===value)+'"')).join('')+'</div>';
-const viewSwitcher=()=>seg([['global','全局'],['gantt','甘特图'],['board','看板']],mode,'工作区视图');
+const viewSwitcher=()=>seg([['global','全局'],['gantt','甘特图'],['board','看板'],['billing','账单']],mode,'工作区视图');
 const heading=(title,context,action='')=>'<header class="head"><div class="flex ep-title"><h1>'+title+'</h1>'+context+'</div>'+
  viewSwitcher()+action+'</header>';
 const sendTask=()=>btn('new',icon('plus')+'派发任务','primary');
@@ -66,7 +66,7 @@ function init(api){
 function sync(show,tiny,snapshot,all,error,extra=[],pending=new Map()){
  active=show;
  if(!show){
-  stopPan?.();
+  billing.stop();stopPan?.();
   if(pop.open)pop.close();
   root.hidden=rail.hidden=true;
   resizeStudio.disconnect();lastStamp='';return;
@@ -228,8 +228,14 @@ function render(reset=false){
  agents.map((b,i)=>b.deleted||b.virtual?'':nav(b.human?'account':'person:'+i,face(i,32)+'<span class="fill">'+cut(b.name)+cut(b.human?'我的账号 · 人类验收':b.role,'sub')+'</span>'+count(memberTasks(i).filter(t=>![2,5,7].includes(t.s)).length))).join('')+
  '<div class="split group">项目'+ib('import','plus','导入项目')+'</div>'+
  projects.map((p,i)=>nav('project:'+i,icon('project-solid')+cut(p,'fill')+(automatic&&data.projects[i]?
-  (hasCollaboration(data.projects[i])?'<span class="ep-collab" title="有 Agent 协作记录">'+icon('branch')+'</span>':'')+count(data.projects[i].works.length+extraWork.filter(w=>liveProject(w)===data.projects[i].id).length):''),mode==='gantt'&&i===project)).join('');
- if(mode!=='board'||!$('.ep-canvas'))pane.innerHTML=studio();
+  (hasCollaboration(data.projects[i])?'<span class="ep-collab" title="有 Agent 协作记录">'+icon('branch')+'</span>':'')+count(data.projects[i].works.length+extraWork.filter(w=>liveProject(w)===data.projects[i].id).length):''),mode==='billing'?billing.isSelected(projectIds[i]):mode==='gantt'&&i===project)).join('');
+ if(mode==='billing'){
+  if(!$('.ep-bill')||reset){pane.innerHTML=studio();billing.show()}
+  else billing.resume();
+ }else{
+  billing.stop();
+  if(mode!=='board'||!$('.ep-canvas'))pane.innerHTML=studio();
+ }
  if(mode==='board')paintColumns();
  observeStudio();
  if($('.chartwrap'))$('.chartwrap').scrollLeft=reset?0:x;
@@ -502,7 +508,147 @@ root.addEventListener('focusin',e=>{
  const dy=Math.max(0,$('.ep-board-tools').getBoundingClientRect().bottom+8-r.top)+Math.min(0,c.bottom-56-r.bottom);
  if(dx||dy){boardCamera.x+=dx;boardCamera.y+=dy;drawBoard()}
 });
+// The account meter is official. Project and Work shares use one common
+// denominator, including unassigned conversations, across the same quota week.
+const billing=(()=>{
+ let bill=null,selected,pendingProject,loading=null,failed=false,nextRead,columns=0;
+ const visible=()=>active&&mode==='billing'&&!!$('.ep-bill');
+ const key=p=>p.sourceId??'';
+ const number=n=>n.toLocaleString('en-US');
+ const pct=n=>n>0&&n<.01?'&lt;0.01%':Number(n.toFixed(2))+'%';
+ const share=n=>bill.totalTokens?n/bill.totalTokens:0;
+ // Round for display only. Distribute the last hundredths by largest
+ // remainder so the displayed children reconcile with their parent.
+ function allocate(rows,points){
+  if(!bill.totalTokens)return;
+  const fractions=rows.filter(row=>row.tokens>0).map(row=>{
+   const amount=share(row.tokens)*bill.usedPercent*100;
+   row.points=Math.floor(amount);
+   points-=row.points;
+   return {row,remainder:amount-row.points};
+  }).sort((a,b)=>b.remainder-a.remainder);
+  for(const {row} of fractions)if(points>0){row.points++;points--}
+ }
+ function portion(row){
+  if(!bill.totalTokens)return '—';
+  if(!row.points&&row.tokens&&bill.usedPercent)return '&lt;0.01%';
+  return pct((row.points||0)/100);
+ }
+ const date=(ms,withDay=true)=>{
+  const d=new Date(ms);
+  return (withDay?d.getMonth()+1+'/'+d.getDate()+' ':'')+d.toTimeString().slice(0,5);
+ };
+ const billSize=()=>$('.studio').clientWidth<600?2:3;
+ const meter=(n,total)=>'<span class="ep-bill-meter" aria-hidden="true"><i style="width:'+(total?100*n/total:0)+'%"></i></span>';
+ const raw=n=>'<span class="ep-bill-tokens">'+number(n)+' <span>Token</span></span>';
+ function summary(){
+  const {usedPercent:used,startAt,resetsAt,totalTokens,missing}=bill;
+  return '<div class="ep-bill-summary">'+
+   '<div class="ep-bill-ring" style="--used:'+used+'%" role="img" aria-label="本周已用 '+used+'%"><div><strong>'+pct(used)+'</strong><span>本周已用</span></div></div>'+
+   '<div class="ep-bill-stats"><div class="ep-bill-label">Codex 周额度 <span>剩余 '+pct(100-used)+'</span></div>'+
+   '<strong class="ep-bill-total">'+number(totalTokens)+' <span>本机 Token</span></strong>'+
+   '<span class="ep-bill-period" title="'+date(startAt)+' 至 '+date(resetsAt)+'">'+date(startAt).split(' ')[0]+' – '+date(resetsAt)+' 重置</span></div></div>'+
+   '<details class="ep-bill-notes"><summary>统计说明</summary><p>账期为 '+date(startAt)+' 至 '+date(resetsAt)+'，按本地时间显示。周额度由 Codex 提供，Token 统计来自当前账号在本机的同期记录，包含归档对话。子任务合并到所属 Work。</p>'+
+   '<p>周额度分摊 = 本周已用百分比 × 该项 Token ÷ 本机总 Token。百分比保留至多两位小数，尾差按小数余数从大到小分配。模型、缓存和其他设备用量会影响实际消耗。项目按已确认的归属或唯一匹配的目录分组，其余列入「未归属」。</p></details>'+
+   (missing?'<p class="ep-bill-warning">有 '+missing+' 条对话的本机记录无法读取，未计入 Token 和分摊。</p>':'');
+ }
+ function projectCard(p,index){
+  const current=selected===key(p),activeCount=p.works.filter(w=>w.tokens>0).length;
+  return btn('bill-project:'+index,
+   '<span class="ep-bill-name">'+icon('project-solid')+cut(p.name)+'</span>'+
+   '<span class="ep-bill-value">'+portion(p)+'</span>'+raw(p.tokens)+meter(share(p.tokens)*bill.usedPercent,100)+
+   '<span class="ep-bill-caption">'+activeCount+' 条 Work</span>',
+   'ep-bill-project','','aria-pressed="'+current+'" title="'+safe(p.name)+' · '+number(p.tokens)+' Token"');
+ }
+ function workCard(w,p){
+  const title=safe(w.title);
+  return '<article class="ep-bill-work"><h3 title="'+title+'">'+title+'</h3>'+
+   '<div class="ep-bill-metrics"><b class="ep-bill-value">'+portion(w)+'</b>'+raw(w.tokens)+'</div>'+
+   meter(w.tokens,p.tokens)+'<span class="ep-bill-caption">'+(p.tokens?'占项目 '+pct(w.tokens/p.tokens*100):'本周无用量')+(w.archived?' · 已归档':'')+'</span></article>';
+ }
+ function breakdown(){
+  const list=bill.projects;
+  if(!list.length)return '<div class="empty">本周还没有可统计的 Work</div>';
+  if(pendingProject){selected=list.find(p=>p.linkedId===pendingProject)?.sourceId;pendingProject=null}
+  const i=Math.max(0,list.findIndex(p=>key(p)===selected)),p=list[i];
+  selected=key(p);
+  const start=i-i%columns,shown=list.slice(start,start+columns);
+  const step=(at,title,back)=>btn('bill-project:'+at,icon('chevron-right'),'icon'+(back?' ep-bill-back':''),title,at<0||at>=list.length?'disabled':'');
+  const selector='<label class="ep-bill-picker">'+cut('全部项目 · '+list.length)+icon('chevron-down')+
+   '<select aria-label="选择账单项目" data-bill-picker>'+options(list.map(g=>g.name+' · '+number(g.tokens)+' Token'),i)+'</select></label>';
+  const activeWorks=p.works.filter(w=>w.tokens>0),idle=p.works.filter(w=>!w.tokens);
+  return '<div class="ep-bill-heading"><h2>项目分摊</h2><div class="flex">'+selector+
+   (list.length>columns?step(start-columns,'上一组项目',true)+step(start+columns,'下一组项目',false):'')+'</div></div>'+
+   '<div class="ep-bill-projects" style="--count:'+shown.length+'">'+shown.map((g,n)=>projectCard(g,start+n)).join('')+'</div>'+
+   '<section class="ep-bill-breakdown"><div class="ep-bill-heading"><h2>'+cut(p.name)+'<span>Work · '+activeWorks.length+'</span></h2><small>周额度分摊</small></div>'+
+   (activeWorks.length?'<div class="ep-bill-grid">'+activeWorks.map(w=>workCard(w,p)).join('')+'</div>':'<div class="empty">这个项目本周暂无用量</div>')+
+   (idle.length?'<details class="ep-bill-inactive"><summary>本周无用量的 Work（'+idle.length+'）</summary><div class="ep-bill-grid">'+idle.map(w=>workCard(w,p)).join('')+'</div></details>':'')+'</section>';
+ }
+ function paint(){
+  if(!visible())return;
+  const body=$('.ep-bill'),refresh=$('[data-ep="bill-refresh"]');
+  const open=body.querySelector('.ep-bill-notes[open]'),inactive=body.querySelector('.ep-bill-inactive[open]');
+  const y=body.scrollTop;
+  columns=billSize();
+  body.setAttribute('aria-busy',String(!!loading));refresh.disabled=!!loading;
+  $('.ep-bill-time').textContent=loading?'读取中…':bill?date(bill.asOf,false)+' 更新':'';
+  body.innerHTML=bill?'<div class="ep-bill-inner">'+summary()+breakdown()+'</div>':
+    failed?'<div class="empty" role="alert">暂时无法读取本周账单，请检查 Codex 登录状态后重试。<div class="flex">'+btn('bill-refresh','重新读取','outline')+'</div></div>':
+    '<div class="empty" role="status">正在读取本周额度和 Work 用量…</div>';
+  if(open&&$('.ep-bill-notes'))$('.ep-bill-notes').open=true;
+  if(inactive&&$('.ep-bill-inactive'))$('.ep-bill-inactive').open=true;
+  body.scrollTop=y;
+  rail.querySelectorAll('[data-ep^="project:"]').forEach((el,i)=>el.classList.toggle('active',isSelected(projectIds[i])));
+ }
+ function isSelected(id){return !!id&&(pendingProject?pendingProject===id:bill?.projects.some(p=>p.linkedId===id&&key(p)===selected))}
+ function selectProject(i,focus=true){
+  const p=bill?.projects[i];
+  if(!p)return;
+  selected=key(p);
+  $('.ep-bill-inactive')?.removeAttribute('open');
+  paint();
+  if(focus)$('.ep-bill-project[aria-pressed=true]')?.focus({preventScroll:true});
+  else $('.ep-bill').scrollTop=0;
+ }
+ function stop(){clearTimeout(nextRead);nextRead=null}
+ function refresh(){
+  if(!visible()||loading)return loading;
+  stop();failed=false;
+  if(bill?.resetsAt<=Date.now())bill=null;
+  loading=Promise.resolve().then(()=>bridge.weeklyUsage()).then(result=>{
+   if(!result||!Array.isArray(result.projects)||!Number.isFinite(result.usedPercent)||result.resetsAt<=Date.now())throw Error('invalid week');
+   if(bill?.startAt!==result.startAt)selected=undefined;
+   bill=result;
+   allocate(bill.projects,Math.round(bill.usedPercent*100));
+   for(const p of bill.projects)allocate(p.works,p.points||0);
+  }).catch(()=>{bill=null;failed=true}).finally(()=>{
+   loading=null;paint();
+   if(visible()&&bill)nextRead=setTimeout(()=>{if(!document.hidden)refresh()},Math.min(120000,Math.max(500,bill.resetsAt-Date.now()+100)));
+  });
+  paint();
+  return loading;
+ }
+ function show(){
+  if(!visible())return;
+  paint();
+  if(!bill||Date.now()-bill.asOf>=60000||Date.now()>=bill.resetsAt)refresh();
+  else if(!loading){stop();nextRead=setTimeout(refresh,Math.min(60000,bill.resetsAt-Date.now()+100))}
+ }
+ document.addEventListener('visibilitychange',()=>{if(visible())document.hidden?stop():show()});
+ const observer=new ResizeObserver(()=>{if(visible()&&columns!==billSize())paint()});
+ observer.observe($('.studio'));
+ return {refresh,show,stop,resume(){if(!nextRead&&!loading&&!failed)show()},isSelected,selectProject,selectLinked(id){
+  if(id==='personal')return false;
+  if(loading&&!bill){pendingProject=id;paint();return true}
+  const i=bill?.projects.findIndex(p=>p.linkedId===id)??-1;
+  if(i<0)return false;
+  selectProject(i,false);return true;
+ },view:()=>heading('用量账单','', '<div class="flex"><small class="ep-bill-time"></small>'+ib('bill-refresh','refresh','刷新账单')+'</div>')+
+   '<div class="body ep-bill" aria-label="本周用量"></div>'};
+})();
+
 function studio(){
+ if(mode==='billing')return billing.view();
  if(mode==='global')return globalView();
  if(mode==='board')return boardView();
  const list=planTasks();
@@ -828,8 +974,12 @@ function action(e){
    break;
   }
   case 'import':bridge.importProjects();break;
-  case 'project':changeProject(i);break;
-  case 'global':case 'gantt':case 'board':
+  case 'bill-refresh':billing.refresh();break;
+  case 'bill-project':billing.selectProject(i);break;
+  case 'project':
+   if(mode!=='billing'||!billing.selectLinked(projectIds[i]))changeProject(i);
+   break;
+  case 'global':case 'gantt':case 'board':case 'billing':
    mode=cmd;render(true);
    $('[aria-label="工作区视图"] [aria-pressed=true]').focus({preventScroll:true});break;
   case 'board-in':case 'board-out':case 'board-reset':case 'board-prev':case 'board-next':zoomBoard(cmd);break;
@@ -877,7 +1027,10 @@ pop.addEventListener('input',e=>{
  e.target.setCustomValidity('');
  if(e.target.form?.dataset.form?.startsWith('plan:'))previewPlan(tasks[Number(e.target.form.dataset.form.split(':')[1])]);
 });
-root.addEventListener('change',e=>{if(e.target.hasAttribute('data-ep-project'))changeProject(+e.target.value)});
+root.addEventListener('change',e=>{
+ if(e.target.hasAttribute('data-ep-project'))changeProject(+e.target.value);
+ if(e.target.hasAttribute('data-bill-picker'))billing.selectProject(+e.target.value);
+});
 pop.addEventListener('submit',e=>{
  e.preventDefault();if(editing)return;
  const f=e.target,d=Object.fromEntries(new FormData(f)),[cmd,id]=f.dataset.form.split(':'),t=tasks[Number(id)];
@@ -900,5 +1053,5 @@ pop.addEventListener('submit',e=>{
   start:t?t.start:offset(d.start),end:t?t.end:offset(d.end||d.start)};
  return commit(t?tasks.map(item=>item===t?v:item):[...tasks,v]);
 });
-return {init,sync,openBoard(){mode='board'},myWork(){if(active)person(agents.indexOf(human))}};
+return {init,sync,refreshUsage:billing.refresh,openBoard(){mode='board'},myWork(){if(active)person(agents.indexOf(human))}};
 })();

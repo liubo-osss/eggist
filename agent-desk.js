@@ -210,8 +210,15 @@ window.AgentDesk = (() => {
     if(reopen)slide($('#desk-focus .ad-lane.needs .ad-fold-body'),true);
     if(arrived&&!directory&&!messages)$('#desk-projects').scrollTo({top:0,behavior:reducedMotion()?'instant':'smooth'});
   }
+  async function weeklyUsage(){
+    const response=await fetch(base+'/work-projects/usage',{cache:'no-store',signal:AbortSignal.timeout(60000)});
+    // An already-running proxy may not have the new read-only route yet.
+    if(response.status===404&&window.eggistDesk?.weeklyUsage)return window.eggistDesk.weeklyUsage();
+    if(!response.ok)throw Error('暂时无法读取 Codex 周额度');
+    return response.json();
+  }
   function refreshRecords(){
-    return Promise.all([refresh(),refreshActivity()]);
+    return Promise.all([refresh(),refreshActivity(),window.AgentPlan?.refreshUsage?.()]);
   }
   function refreshActivity(){
     if(readingDone||(document.hidden&&!window.eggistDesk))return;
@@ -1131,7 +1138,7 @@ window.AgentDesk = (() => {
   function init(){
     initialized=true;
     window.AgentPlan?.init({
-      bird,save,refresh,refreshRecords,profile,importProjects,account,myAvatar,kanban,
+      bird,save,refresh,refreshRecords,weeklyUsage,profile,importProjects,account,myAvatar,kanban,
       async accept(w,revision){
         if(!w.reviewAt||!completedRows().some(v=>v.id===w.id&&v.at===w.reviewAt))
           throw Error('工作状态已变化，请刷新后再验收');

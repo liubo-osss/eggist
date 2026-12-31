@@ -101,14 +101,16 @@ class WorkProjects {
     try{await this.account();return {connected:true,version:this.client.runtime?.version || ""};}
     catch(e){return {connected:false,message:e.message};}
   }
-  async threads() {
+  async threads({forUsage=false}={}) {
+    const sourceKinds=["cli","vscode","exec","appServer"];
+    if(forUsage)sourceKinds.push("subAgentThreadSpawn");
     const all=new Map();
     for(const archived of [false,true]){
       let cursor;const seen=new Set();
       do{
         const r=await this.client.call("thread/list",{limit:100,currentAccountOnly:true,archived,sortKey:"recency_at",useStateDbOnly:true,modelProviders:[],
-          sourceKinds:["cli","vscode","exec","appServer"],...(cursor?{cursor}:{})});
-        for(const t of r.data || [])if(!t.ephemeral && normalized(t.cwd))all.set(t.id,{...t,archived});
+          sourceKinds,...(cursor?{cursor}:{})});
+        for(const t of r.data || [])if(!t.ephemeral && (forUsage||normalized(t.cwd)))all.set(t.id,{...t,archived});
         cursor=r.nextCursor;
         if(cursor && seen.has(cursor))throw bad("Codex 会话分页异常，请重试",502);
         seen.add(cursor);
@@ -320,6 +322,7 @@ class WorkProjects {
 
 module.exports=function({sendJson,readBody,picker=require("./folder-picker.cjs"),...options}){
   const manager=new WorkProjects(options),pickControllers=new Set();
+  const usage=new (require('./work-usage.cjs').WorkUsage)(manager,options.codexHome);
   const desk=new (require('./agent-desk.cjs').AgentDesk)(manager);
   const activity=new (require('./codex-activity.cjs').CodexActivity)(manager.discovery);
   manager.isHandingOff=()=>desk.sending.size>0;
@@ -345,6 +348,10 @@ module.exports=function({sendJson,readBody,picker=require("./folder-picker.cjs")
         result=await desk.change(body);
       }
       else if(req.method==="GET"&&pathname==="/work-projects/quota")result=await manager.quota();
+      else if(req.method==="GET"&&pathname==="/work-projects/usage"){
+        try{result=await usage.snapshot();}
+        catch{throw bad("暂时无法读取本周账单，请检查 Codex 登录状态后重试",503);}
+      }
       else if(req.method==="GET"&&pathname==="/work-projects")result={projects:manager.list()};
       else if(req.method==="POST"&&pathname==="/work-projects/chat"){
         result=await require("./work-reader.cjs").query(manager,body);

@@ -224,7 +224,12 @@ if(!app.requestSingleInstanceLock()){app.quit();}else{
 function validateSender(event){if(!win||event.sender!==win.webContents||event.senderFrame!==win.webContents.mainFrame||event.senderFrame.url!==base+'/index.html')throw Error('无法验证请求来源');}
 // An earlier background service can still own ongoing work after a UI update.
 // Older services may lack activity snapshots or the completed-read endpoint.
-let activityWorker,activityPending;
+const activityRequest=deskReader('codex-activity.cjs','无法读取 Codex 实时状态');
+const usageRequest=deskReader('work-usage.cjs','暂时无法读取本周账单',60000);
+ipcMain.handle('eggist-weekly-usage',event=>{
+  validateSender(event);
+  return usageRequest('weekly-usage');
+});
 ipcMain.handle('eggist-activity',event=>{
   validateSender(event);
   return activityRequest('snapshot');
@@ -233,29 +238,33 @@ ipcMain.handle('eggist-read-completed',(event,entries)=>{
   validateSender(event);
   return activityRequest({type:'read-completed',entries});
 });
-async function activityRequest(request){
-  while(activityPending)await activityPending.catch(()=>{});
-  if(!activityWorker?.connected){
-    activityWorker=require('node:child_process').fork(path.join(root,'server','codex-activity.cjs'),[],{
-      cwd:root,env:environment(),execArgv:[],windowsHide:true,stdio:['ignore','ignore','ignore','ipc'],
-      execPath:app.isPackaged?path.join(process.resourcesPath,'runtime','node.exe'):'node.exe'
-    });
-  }
-  const worker=activityWorker;
-  activityPending=new Promise((resolve,reject)=>{
-    const finish=result=>{
-      clearTimeout(timer);
-      worker.off('message',finish);worker.off('exit',fail);worker.off('error',fail);
-      if(result)resolve(result);else reject(Error('无法读取 Codex 实时状态'));
-    };
-    const fail=()=>finish(null);
-    const timer=setTimeout(()=>{fail();if(worker.connected)worker.disconnect();},30000);
-    worker.once('message',finish);worker.once('exit',fail);worker.once('error',fail);
-    worker.send(request,err=>{if(err)fail();});
-  }).finally(()=>{activityPending=null;});
-  return activityPending;
+// Separate queues keep billing reads from delaying message status updates.
+function deskReader(script,message,timeout=30000){
+  let child,pending;
+  app.on('will-quit',()=>{if(child?.connected)child.disconnect();});
+  return async function(request){
+    while(pending)await pending.catch(()=>{});
+    if(!child?.connected){
+      child=require('node:child_process').fork(path.join(root,'server',script),[],{
+        cwd:root,env:environment(),execArgv:[],windowsHide:true,stdio:['ignore','ignore','ignore','ipc'],
+        execPath:app.isPackaged?path.join(process.resourcesPath,'runtime','node.exe'):'node.exe'
+      });
+    }
+    const worker=child;
+    pending=new Promise((resolve,reject)=>{
+      const finish=result=>{
+        clearTimeout(timer);
+        worker.off('message',finish);worker.off('exit',fail);worker.off('error',fail);
+        if(result)resolve(result);else reject(Error(message));
+      };
+      const fail=()=>finish(null);
+      const timer=setTimeout(()=>{fail();if(worker.connected)worker.disconnect();},timeout);
+      worker.once('message',finish);worker.once('exit',fail);worker.once('error',fail);
+      worker.send(request,err=>{if(err)fail();});
+    }).finally(()=>{pending=null;});
+    return pending;
+  };
 }
-app.on('will-quit',()=>{if(activityWorker?.connected)activityWorker.disconnect();});
 ipcMain.handle('eggist-tiny',(event,value)=>{
  validateSender(event);
  return typeof value==='boolean'?tinyWindow.set(value):tinyWindow.get();
