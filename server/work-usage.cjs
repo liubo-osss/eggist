@@ -25,7 +25,8 @@ function weeklyWindow(result,now){
 // Skip large message/image lines without ever buffering a whole conversation.
 async function readUsage(file,size,thread,period){
   const maxLine=65536,seen=new Set();
-  let direct=0,legacy=0,previous=null,roots=[],carry=null,oversized=false,futureAt=Infinity;
+  const samples=[],events=[];
+  let previous=null,roots=[],carry=null,oversized=false,futureAt=Infinity;
   function consume(line){
     if(!line.length||line.length>maxLine)return;
     const prefix=line.subarray(0,200);
@@ -41,18 +42,26 @@ async function readUsage(file,size,thread,period){
     const at=Date.parse(row.timestamp);
     if(!Number.isFinite(at)||at>=period.resetsAt)return;
     if(at>period.asOf){futureAt=Math.min(futureAt,at);return;}
+    if(thread.forkedFromId&&at<thread.createdAt*1000)return;
+    if(row.type==='event_msg'&&p.type==='token_count'&&p.rate_limits?.limit_id==='codex'){
+      for(const w of [p.rate_limits.primary,p.rate_limits.secondary]){
+        if(w?.window_minutes!==weekMinutes||!safeNumber(w.resets_at)||!Number.isFinite(w.used_percent)||
+          w.used_percent<0||w.used_percent>100)continue;
+        const reset=w.resets_at*1000;
+        if(reset>at&&reset-at<=weekMinutes*60000+3600000)samples.push({at,reset,percent:w.used_percent});
+      }
+    }
     if(row.type==='token_usage_record'){
       // usage is per response. Turn/thread counters, cache hits and reasoning are already included.
-      if(p.thread_id!==thread.id||!safeNumber(p.usage?.total_tokens)||at<period.startAt)return;
+      if(p.thread_id!==thread.id||!safeNumber(p.usage?.total_tokens))return;
       const key=p.response_id||[p.turn_id,at,p.thread_token_usage?.total_tokens,p.usage.total_tokens].join(':');
-      if(!seen.has(key)){seen.add(key);direct+=p.usage.total_tokens;}
+      if(!seen.has(key)){seen.add(key);events.push({at,tokens:p.usage.total_tokens});}
     }else if(row.type==='event_msg'&&p.type==='token_count'&&p.info){
       const total=p.info.total_token_usage?.total_tokens,last=p.info.last_token_usage?.total_tokens;
       if(!safeNumber(total)||total===previous)return;
       const diff=previous===null?0:Math.max(0,total-previous);
       previous=total;
-      if(at<period.startAt||thread.forkedFromId&&at<thread.createdAt*1000)return;
-      legacy+=safeNumber(last)?last:diff;
+      events.push({at,tokens:safeNumber(last)?last:diff,legacy:true});
     }
   }
   const input=fs.createReadStream(file,{highWaterMark:256*1024,end:size-1});
@@ -71,7 +80,7 @@ async function readUsage(file,size,thread,period){
     }
   }
   if(carry&&!oversized)consume(carry);
-  return {tokens:seen.size?direct:legacy,roots,futureAt};
+  return {events,roots,futureAt,samples};
 }
 
 function inside(dir,file){
@@ -156,6 +165,67 @@ function groupUsage(threads,results,official,linked){
   return {totalTokens:list.reduce((n,p)=>n+p.tokens,0),missing,projects:list};
 }
 
+// Each recorded quota reset identifies a cycle. A plan change or an early
+// reset can start a new cycle before the previous advertised reset time.
+function billsForCycles(window,asOf,records,threads,official,linked){
+  const span=weekMinutes*60000,slop=5*60000;
+  const current={...window,asOf};
+  const periods=[current];
+  for(const record of records.values()){
+    for(const sample of record?.samples||[]){
+      if(sample.at>=current.startAt||sample.reset>=current.resetsAt)continue;
+      let cycle=periods.find(c=>Math.abs(c.resetsAt-sample.reset)<=slop);
+      if(!cycle){
+        cycle={startAt:sample.reset-span,resetsAt:sample.reset,asOf};
+        periods.push(cycle);
+      }
+      if(cycle===current)continue;
+      cycle.startAt=Math.min(cycle.startAt,sample.at);
+      if(!cycle.sampleAt||sample.at>cycle.sampleAt||
+        (sample.at===cycle.sampleAt&&sample.percent>cycle.usedPercent)){
+        cycle.usedPercent=sample.percent;
+        cycle.sampleAt=sample.at;
+      }
+    }
+  }
+  periods.sort((a,b)=>b.startAt-a.startAt);
+  const byPeriod=new Map(periods.map(c=>[c,new Map()]));
+  for(const [id,record] of records){
+    const thread=threads.get(id);
+    if(!record){
+      const updated=thread.updatedAt*1000;
+      const c=periods.find(p=>updated+999>=p.startAt&&updated<p.resetsAt);
+      if(c)byPeriod.get(c).set(id,null);
+      continue;
+    }
+    const sums=new Map();
+    // Assign once, newest matching window first, even when reset dates
+    // overlap. Never count both per-response and legacy cumulative records.
+    for(const event of record.events){
+      const c=periods.find(p=>event.at>=p.startAt&&event.at<p.resetsAt);
+      if(!c)continue;
+      if(!sums.has(c))sums.set(c,{direct:null,legacy:0});
+      const sum=sums.get(c);
+      if(event.legacy)sum.legacy+=event.tokens;
+      else sum.direct=(sum.direct??0)+event.tokens;
+    }
+    for(const [c,sum] of sums)byPeriod.get(c).set(id,{tokens:sum.direct??sum.legacy,roots:record.roots});
+  }
+  function bill(c){
+    const stats=groupUsage(threads,byPeriod.get(c),official,linked);
+    if(c!==current){
+      stats.projects=stats.projects.filter(p=>p.tokens>0);
+      for(const p of stats.projects)p.works=p.works.filter(w=>w.tokens>0);
+    }
+    return {...c,...stats};
+  }
+  const history=periods.filter(c=>c!==current&&c.sampleAt<current.startAt).map(c=>{
+    const next=periods[periods.indexOf(c)-1];
+    return {...bill(c),endAt:Math.min(c.resetsAt,next?.startAt??current.startAt)};
+  });
+  return {...bill(current),history};
+}
+
 class WorkUsage{
   constructor(manager,home=process.env.CODEX_HOME||path.join(os.homedir(),'.codex'),clock=Date.now){
     this.manager=manager;
@@ -179,7 +249,7 @@ class WorkUsage{
     const version=[period.startAt,real,stat.ino,stat.size,stat.mtimeMs].join(':');
     const cached=this.cache.get(t.id);
     if(cached?.version===version&&period.asOf<cached.result.futureAt)return cached.result;
-    const result=stat.size?await readUsage(real,stat.size,t,period):{tokens:0,roots:[],futureAt:Infinity};
+    const result=stat.size?await readUsage(real,stat.size,t,period):{events:[],roots:[],futureAt:Infinity,samples:[]};
     // A running Work can append while the snapshot is being built.
     if(stat.mtimeMs<=period.asOf)this.cache.set(t.id,{version,result});
     return result;
@@ -198,7 +268,7 @@ class WorkUsage{
     const linked=m.index().filter(p=>p.connected&&p.account===account&&p.host===m.hostIdentity());
     const roots=await Promise.all(this.roots.map(async dir=>({path:dir,real:await fs.promises.realpath(dir).catch(()=>null)})));
     const threads=new Map(all.filter(t=>!t.ephemeral).map(t=>[t.id,t]));
-    const recent=[...threads.values()].filter(t=>!t.updatedAt||t.updatedAt*1000+999>=window.startAt);
+    const recent=[...threads.values()];
     const results=new Map();
     let cursor=0;
     await Promise.all(Array.from({length:4},async()=>{
@@ -210,7 +280,7 @@ class WorkUsage{
     for(const id of this.cache.keys())if(!results.has(id))this.cache.delete(id);
     if(await m.account()!==account)throw unavailable('Codex 账号已切换，请重新读取账单');
     if(this.clock()>=window.resetsAt)throw unavailable('周额度已重置，请刷新账单');
-    return {...period,...groupUsage(threads,results,official,linked)};
+    return billsForCycles(window,asOf,results,threads,official,linked);
   }
 }
 module.exports={WorkUsage,weeklyWindow};

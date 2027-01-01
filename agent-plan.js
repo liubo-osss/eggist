@@ -10,7 +10,7 @@ let bridge,data,works=[],tasks=[],agents=[],projects=[],projectIds=[],currentId=
 const names=['待我处理','进行中','已完成','等待中','未开始','已结束','有记录','已中断'];
 const human={id:'human:me',name:'我',human:true,role:'人类 · 授权、答复与验收'};
 let reviews=new Map();
-let extraWork=[],flows=[],timeSpan=14,anchor=null;
+let extraWork=[],flows=[],boardProject=null;
 const dots=['#ec9721','#4072f5','#12af7b','#929aa9','#a9b4ce','#229981','#8391a8','#ad809f'];
 let automatic=true,observed=[],autoCount=0,loadError='';
 const safe=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -27,7 +27,7 @@ const face=(i,size=32)=>'<span class="face'+(agents[i].virtual?' ep-virtual':'')
   '<span class="ep-workface">'+safe(Array.from(agents[i].name)[0]||'W')+'</span>':bridge.bird(agents[i]))+'</span>';
 const who=i=>'<span class="who">'+face(i,23)+cut(agents[i].name)+'</span>';
 const seg=(items,value,title)=>'<div class="seg" role="group" aria-label="'+title+'">'+items.map(([id,s])=>btn(id,s,'','','aria-pressed="'+(id===value)+'"')).join('')+'</div>';
-const viewSwitcher=()=>seg([['global','全局'],['gantt','甘特图'],['board','看板'],['billing','账单']],mode,'工作区视图');
+const viewSwitcher=()=>seg([['global','全局'],['board','看板'],['billing','账单']],mode,'工作区视图');
 const heading=(title,context,action='')=>'<header class="head"><div class="flex ep-title"><h1>'+title+'</h1>'+context+'</div>'+
  viewSwitcher()+action+'</header>';
 const sendTask=()=>btn('new',icon('plus')+'派发任务','primary');
@@ -78,7 +78,7 @@ function sync(show,tiny,snapshot,all,error,extra=[],pending=new Map()){
  }
  root.hidden=false;rail.hidden=compact;
  data=snapshot;reviews=pending;works=all.map(w=>reviews.get(w.key)||w);loadError=error;extraWork=extra;
- if(editing||pop.open||drag||stopPan){waitingSync=true;return}
+ if(editing||pop.open||stopPan){waitingSync=true;return}
  const stamp=JSON.stringify([tiny,compact,snapshot.revision,error,new Date().toDateString(),[...works,...extra].map(w=>[w.key,w.state,w.attention,w.reviewAt,w.startedAt,w.owner?.id,w.sourceId,w.title]),snapshot.bots.map(b=>window.BotPatrol?.get(b.id)?.deleted)]);
  if(stamp===lastStamp){
   if(mode==='board')paintColumns();
@@ -199,7 +199,7 @@ function load(){
  agents=data.bots.map(b=>({...b,role:b.brief,deleted:!!window.BotPatrol?.get(b.id)?.deleted})).concat(human);
  if(!currentId&&automatic)currentId=data.projects.find(hasCollaboration)?.id||'';
  project=Math.max(0,projectIds.indexOf(currentId));
- currentId=projectIds[project];focusMark=-1;
+ currentId=projectIds[project];
  const rows=data.plans?.find(p=>p.project===currentId)?.tasks||[];
  const ids=new Map(rows.map((t,i)=>[t.id,i]));
  const live=new Map((data.projects[project]?.rows||works.filter(w=>w.project===currentId)).map(w=>[w.key,reviews.get(w.key)||w]));
@@ -222,26 +222,28 @@ function load(){
  render();
 }
 function render(reset=false){
- const pane=$('.studio'),x=$('.chartwrap')?.scrollLeft||0,y=$('.body')?.scrollTop||0;
+ const pane=$('.studio'),y=$('.body')?.scrollTop||0;
  const nav=(action,html,on=false)=>btn(action,html,'row'+(on?' active':''));
  rail.innerHTML='<div class="split group">协作成员'+ib('agent','plus','添加 Agent')+'</div>'+
  agents.map((b,i)=>b.deleted||b.virtual?'':nav(b.human?'account':'person:'+i,face(i,32)+'<span class="fill">'+cut(b.name)+cut(b.human?'我的账号 · 人类验收':b.role,'sub')+'</span>'+count(memberTasks(i).filter(t=>![2,5,7].includes(t.s)).length))).join('')+
  '<div class="split group">项目'+ib('import','plus','导入项目')+'</div>'+
  projects.map((p,i)=>nav('project:'+i,icon('project-solid')+cut(p,'fill')+(automatic&&data.projects[i]?
-  (hasCollaboration(data.projects[i])?'<span class="ep-collab" title="有 Agent 协作记录">'+icon('branch')+'</span>':'')+count(data.projects[i].works.length+extraWork.filter(w=>liveProject(w)===data.projects[i].id).length):''),mode==='billing'?billing.isSelected(projectIds[i]):mode==='gantt'&&i===project)).join('');
+  (hasCollaboration(data.projects[i])?'<span class="ep-collab" title="有 Agent 协作记录">'+icon('branch')+'</span>':'')+count(data.projects[i].works.length+extraWork.filter(w=>liveProject(w)===data.projects[i].id).length):''),mode==='billing'?billing.isSelected(projectIds[i]):mode==='board'&&boardProject===projectIds[i])).join('');
  if(mode==='billing'){
   if(!$('.ep-bill')||reset){pane.innerHTML=studio();billing.show()}
   else billing.resume();
  }else{
   billing.stop();
-  if(mode!=='board'||!$('.ep-canvas'))pane.innerHTML=studio();
+  if(mode!=='board'||reset||!$('.ep-columns')||!!$('.ep-quads')!==singleBoard())pane.innerHTML=studio();
  }
  if(mode==='board')paintColumns();
  observeStudio();
- if($('.chartwrap'))$('.chartwrap').scrollLeft=reset?0:x;
  $('.body').scrollTop=reset?0:y;
 }
-function changeProject(i){currentId=projectIds[i];anchor=null;mode='gantt';load();$('.body').scrollTop=0;if($('.chartwrap'))$('.chartwrap').scrollLeft=0}
+function changeProject(i){
+ currentId=projectIds[i];boardProject=currentId==='personal'?null:currentId;
+ mode='board';load();render(true);
+}
 function serialize(t){
  return {id:t.uid,bot:agents[t.a].id,title:t.title,note:t.note,mark:t.mark,work:t.work,
   state:t.state,start:iso(t.start),end:iso(t.end),deps:t.deps.map(d=>tasks[d].uid)};
@@ -264,7 +266,7 @@ async function commit(rows,enabled,change){
  }finally{editing=false}
 }
 
-let project=0, mode='gantt';
+let project=0, mode='board';
 const dayMs=86400000;
 let base;
 const day=n=>new Date(base+n*dayMs),iso=n=>day(n).toISOString().slice(0,10),offset=s=>(Date.parse(s)-base)/dayMs;
@@ -292,17 +294,6 @@ function links(){
   e.pairs.push([src,t]);
  }
  return edges;
-}
-let focusMark=-1;
-function milestones(list){
- const rows=list.filter(t=>t.mark).map(t=>{
-  const deps=[...ancestors(t.id)].map(id=>tasks[id]);
-  const done=deps.filter(v=>v.s===2).length;
-  return '<div class="split milestoneRow">'+btn('task:'+t.id,'<i class="diamond"></i>'+cut(t.title)+'<small>'+date(t.end)+'</small>','small')+
-   '<span class="sub">前置任务已完成 '+done+' / '+deps.length+'</span>'+
-   btn('highlight:'+t.id,focusMark===t.id?'显示全部':'查看依赖','outline small')+'</div>';
- });
- return '<section class="panel"><div class="split panelhead"><h2>里程碑</h2>'+btn('milestone',icon('plus')+'添加里程碑','link')+'</div>'+(rows.join('')||'<p class="empty">还没有里程碑。</p>')+'</section>';
 }
 function needsHuman(w){
  return w?.state==='needs'&&(!w.failed||!!w.attention);
@@ -382,7 +373,7 @@ function globalView(){
   (groups.map(g=>{
    const index=projectIds.indexOf(g.id);
    return '<section class="panel ep-project"><div class="split ep-projectname">'+
-    (index<0?cut(g.name):btn('project:'+index,icon('project-solid')+cut(g.name)+icon('chevron-right'),'link','查看 '+g.name+' 项目泳道'))+count(g.rows.length)+'</div>'+
+    (index<0?cut(g.name):btn('project:'+index,icon('project-solid')+cut(g.name)+icon('chevron-right'),'link','查看 '+g.name+' 工作看板'))+count(g.rows.length)+'</div>'+
     g.rows.sort((a,b)=>Number(b.needs)-Number(a.needs)).map(flow).join('')+'</section>';
   }).join('')||'<div class="empty">暂无进行中或等待中的项目</div>')+
   '<small>来源按交接记录或任务依赖显示。未排期的接手人仅表示下一步，不代表明天一定执行。</small></div>';
@@ -398,11 +389,15 @@ function receiverForm(id,w,t){
 }
 // Both entry points use this in-memory camera. Never store it on a project's board.
 const wideCamera={x:0,y:0,scale:1},narrowCamera={...wideCamera};
-const boardLimits={needs:30,running:30,done:30};
+const singleBoard=()=>root.parentNode?.id==='sidebar';
+const boardLimits={waiting:30,needs:30,running:30,done:30};
 let boardCamera=wideCamera,stopPan=null,pinnedLane=0;
 function boardView(){
- return '<div class="body fill ep-canvas" tabindex="0" role="region" aria-label="工作看板，全部项目，按住鼠标中键拖动或用方向键平移">'+
-  '<div class="ep-board-tools">'+viewSwitcher()+'</div>'+
+ const filter=boardProject?btn('board-all',cut(projects[projectIds.indexOf(boardProject)]||'全部项目')+' ×','link ep-board-filter','显示全部项目'):'<small>全部项目</small>';
+ const head=heading('工作看板',filter,ib('retry','refresh','刷新工作记录'));
+ const warning='<div class="ep-board-warning ep-warning" role="status" hidden></div>';
+ if(singleBoard())return head+'<div class="body fill ep-quads"><div class="ep-columns"></div></div>'+warning;
+ return head+'<div class="body fill ep-canvas" tabindex="0" role="region" aria-label="工作看板，全部项目，按住鼠标中键拖动或用方向键平移">'+
   '<div class="ep-columns"></div>'+
   '<div class="ep-zoom" role="group" aria-label="看板视角">'+ib('board-out','zoom-out','缩小看板')+
   btn('board-reset','100%','small','重置看板视角')+ib('board-in','zoom-in','放大看板')+'</div>'+
@@ -415,8 +410,8 @@ function paintColumns(){
  const world=$('.ep-columns');if(!world)return;
  const warning=$('.ep-board-warning');
  warning.hidden=!loadError;warning.textContent=loadError;
- const empty={needs:'暂无待处理的工作',running:'暂无正在进行的工作',done:'暂无已结束的工作'};
- for(const {id,title,total,cards,more,notice} of bridge.kanban(boardLimits)){
+ const empty={waiting:'暂无待执行的工作',needs:'暂无待处理的工作',running:'暂无正在进行的工作',done:'暂无已结束的工作'};
+ for(const {id,title,total,cards,more,notice} of bridge.kanban(boardLimits,singleBoard(),boardProject)){
   let column=world.querySelector('[data-lane="'+id+'"]');
   if(!column){
    column=document.createElement('section');
@@ -475,7 +470,7 @@ function zoomBoard(cmd){
   // On a small screen, zooming out from an end lane should reveal its neighbors.
   const compact=boardCamera===narrowCamera&&(cmd==='board-out'?boardCamera.scale<=1:boardCamera.scale<1);
   const x=compact?r.left+r.width*activeLane()/2:r.left+r.width/2;
-  const y=boardCamera===narrowCamera?$('.ep-board-tools').getBoundingClientRect().bottom+12:r.top+r.height/2;
+  const y=boardCamera===narrowCamera?r.top+12:r.top+r.height/2;
   BoardViewport.zoom(canvas,boardCamera,x,y,cmd==='board-in'?1.2:1/1.2);
  }
  drawBoard(lane);
@@ -502,16 +497,16 @@ root.addEventListener('keydown',e=>{
  e.preventDefault();boardCamera.x+=step[0];boardCamera.y+=step[1];drawBoard();
 });
 root.addEventListener('focusin',e=>{
- if(!e.target.closest('.ep-columns')||!e.target.matches(':focus-visible'))return;
+ if(!e.target.closest('.ep-canvas .ep-columns')||!e.target.matches(':focus-visible'))return;
  const r=e.target.getBoundingClientRect(),c=$('.ep-canvas').getBoundingClientRect();
  const dx=Math.max(0,c.left+8-r.left)+Math.min(0,c.right-8-r.right);
- const dy=Math.max(0,$('.ep-board-tools').getBoundingClientRect().bottom+8-r.top)+Math.min(0,c.bottom-56-r.bottom);
+ const dy=Math.max(0,c.top+8-r.top)+Math.min(0,c.bottom-56-r.bottom);
  if(dx||dy){boardCamera.x+=dx;boardCamera.y+=dy;drawBoard()}
 });
 // The account meter is official. Project and Work shares use one common
 // denominator, including unassigned conversations, across the same quota week.
 const billing=(()=>{
- let bill=null,selected,pendingProject,loading=null,failed=false,nextRead,columns=0;
+ let bill=null,selected,pendingProject,loading=null,failed=false,nextRead,columns=0,weeksAgo=0,cycles=[];
  const visible=()=>active&&mode==='billing'&&!!$('.ep-bill');
  const key=p=>p.sourceId??'';
  const number=n=>n.toLocaleString('en-US');
@@ -530,7 +525,7 @@ const billing=(()=>{
   for(const {row} of fractions)if(points>0){row.points++;points--}
  }
  function portion(row){
-  if(!bill.totalTokens)return '—';
+  if(!bill.totalTokens||bill.usedPercent==null)return '—';
   if(!row.points&&row.tokens&&bill.usedPercent)return '&lt;0.01%';
   return pct((row.points||0)/100);
  }
@@ -542,15 +537,18 @@ const billing=(()=>{
  const meter=(n,total)=>'<span class="ep-bill-meter" aria-hidden="true"><i style="width:'+(total?100*n/total:0)+'%"></i></span>';
  const raw=n=>'<span class="ep-bill-tokens">'+number(n)+' <span>Token</span></span>';
  function summary(){
-  const {usedPercent:used,startAt,resetsAt,totalTokens,missing}=bill;
+  const {usedPercent:used,startAt,totalTokens,missing}=bill;
+  const resetsAt=bill.endAt||bill.resetsAt;
+  const caption=weeksAgo?'当期记录':'本周已用';
+  const known=used!=null;
   return '<div class="ep-bill-summary">'+
-   '<div class="ep-bill-ring" style="--used:'+used+'%" role="img" aria-label="本周已用 '+used+'%"><div><strong>'+pct(used)+'</strong><span>本周已用</span></div></div>'+
-   '<div class="ep-bill-stats"><div class="ep-bill-label">Codex 周额度 <span>剩余 '+pct(100-used)+'</span></div>'+
+   '<div class="ep-bill-ring" style="--used:'+(used||0)+'%" role="img" aria-label="'+caption+(known?used+'%':'暂无记录')+'"><div><strong>'+(known?pct(used):'—')+'</strong><span>'+caption+'</span></div></div>'+
+   '<div class="ep-bill-stats"><div class="ep-bill-label">Codex 周额度 <span>'+(weeksAgo?(bill.sampleAt?date(bill.sampleAt)+' 记录':'缺少额度记录'):'剩余 '+pct(100-used))+'</span></div>'+
    '<strong class="ep-bill-total">'+number(totalTokens)+' <span>本机 Token</span></strong>'+
-   '<span class="ep-bill-period" title="'+date(startAt)+' 至 '+date(resetsAt)+'">'+date(startAt).split(' ')[0]+' – '+date(resetsAt)+' 重置</span></div></div>'+
-   '<details class="ep-bill-notes"><summary>统计说明</summary><p>账期为 '+date(startAt)+' 至 '+date(resetsAt)+'，按本地时间显示。周额度由 Codex 提供，Token 统计来自当前账号在本机的同期记录，包含归档对话。子任务合并到所属 Work。</p>'+
-   '<p>周额度分摊 = 本周已用百分比 × 该项 Token ÷ 本机总 Token。百分比保留至多两位小数，尾差按小数余数从大到小分配。模型、缓存和其他设备用量会影响实际消耗。项目按已确认的归属或唯一匹配的目录分组，其余列入「未归属」。</p></details>'+
-   (missing?'<p class="ep-bill-warning">有 '+missing+' 条对话的本机记录无法读取，未计入 Token 和分摊。</p>':'');
+   '<span class="ep-bill-period" title="'+date(startAt)+' 至 '+date(resetsAt)+'">'+date(startAt).split(' ')[0]+' – '+date(resetsAt)+(weeksAgo?' 结束':' 重置')+'</span></div></div>'+
+   '<details class="ep-bill-notes"><summary>统计说明</summary><p>账期为 '+date(startAt)+' 至 '+date(resetsAt)+'，按本地时间显示。账期以 Codex 记录的周额度重置时间划分，提前重置时从新一期开始。历史百分比取该期最后一次记录，可能低于最终消耗。只列出本机有记录的额度周期。Token 统计来自当前账号在本机的同期记录，包含归档对话。子任务合并到所属 Work。</p>'+
+   '<p>周额度分摊 = 当期已用百分比 × 该项 Token ÷ 本机总 Token。百分比保留至多两位小数，尾差按小数余数从大到小分配。模型、缓存和其他设备用量会影响实际消耗。项目按已确认的归属或唯一匹配的目录分组，其余列入「未归属」。</p></details>'+
+   (missing?'<p class="ep-bill-warning">有 '+missing+' 条对话在本期更新，但本机日志不可读。Token 和分摊仅覆盖可读取的记录。</p>':'');
  }
  function projectCard(p,index){
   const current=selected===key(p),activeCount=p.works.filter(w=>w.tokens>0).length;
@@ -564,11 +562,11 @@ const billing=(()=>{
   const title=safe(w.title);
   return '<article class="ep-bill-work"><h3 title="'+title+'">'+title+'</h3>'+
    '<div class="ep-bill-metrics"><b class="ep-bill-value">'+portion(w)+'</b>'+raw(w.tokens)+'</div>'+
-   meter(w.tokens,p.tokens)+'<span class="ep-bill-caption">'+(p.tokens?'占项目 '+pct(w.tokens/p.tokens*100):'本周无用量')+(w.archived?' · 已归档':'')+'</span></article>';
+   meter(w.tokens,p.tokens)+'<span class="ep-bill-caption">'+(p.tokens?'占项目 '+pct(w.tokens/p.tokens*100):'本期无用量')+(w.archived?' · 已归档':'')+'</span></article>';
  }
  function breakdown(){
   const list=bill.projects;
-  if(!list.length)return '<div class="empty">本周还没有可统计的 Work</div>';
+  if(!list.length)return '<div class="empty">本期未找到本机 Work 用量记录</div>';
   if(pendingProject){selected=list.find(p=>p.linkedId===pendingProject)?.sourceId;pendingProject=null}
   const i=Math.max(0,list.findIndex(p=>key(p)===selected)),p=list[i];
   selected=key(p);
@@ -581,8 +579,8 @@ const billing=(()=>{
    (list.length>columns?step(start-columns,'上一组项目',true)+step(start+columns,'下一组项目',false):'')+'</div></div>'+
    '<div class="ep-bill-projects" style="--count:'+shown.length+'">'+shown.map((g,n)=>projectCard(g,start+n)).join('')+'</div>'+
    '<section class="ep-bill-breakdown"><div class="ep-bill-heading"><h2>'+cut(p.name)+'<span>Work · '+activeWorks.length+'</span></h2><small>周额度分摊</small></div>'+
-   (activeWorks.length?'<div class="ep-bill-grid">'+activeWorks.map(w=>workCard(w,p)).join('')+'</div>':'<div class="empty">这个项目本周暂无用量</div>')+
-   (idle.length?'<details class="ep-bill-inactive"><summary>本周无用量的 Work（'+idle.length+'）</summary><div class="ep-bill-grid">'+idle.map(w=>workCard(w,p)).join('')+'</div></details>':'')+'</section>';
+   (activeWorks.length?'<div class="ep-bill-grid">'+activeWorks.map(w=>workCard(w,p)).join('')+'</div>':'<div class="empty">这个项目本期暂无用量</div>')+
+   (idle.length?'<details class="ep-bill-inactive"><summary>本期无用量的 Work（'+idle.length+'）</summary><div class="ep-bill-grid">'+idle.map(w=>workCard(w,p)).join('')+'</div></details>':'')+'</section>';
  }
  function paint(){
   if(!visible())return;
@@ -592,9 +590,18 @@ const billing=(()=>{
   columns=billSize();
   body.setAttribute('aria-busy',String(!!loading));refresh.disabled=!!loading;
   $('.ep-bill-time').textContent=loading?'读取中…':bill?date(bill.asOf,false)+' 更新':'';
+  const picker=$('[data-bill-period]');
+  picker.disabled=!!loading;
+  const shortDate=ms=>new Date(ms).toLocaleDateString('zh-CN',{year:'numeric',month:'2-digit',day:'2-digit'});
+  picker.innerHTML=cycles.length?cycles.map((cycle,i)=>{
+   const text=i===0?'当前额度周':shortDate(cycle.startAt)+' – '+shortDate(cycle.endAt);
+   return '<option value="'+i+'" '+(weeksAgo===i?'selected':'')+'>'+text+'</option>';
+  }).join(''):'<option>当前额度周</option>';
+  picker.disabled=!!loading||cycles.length<2;
+  picker.title=cycles.length===1?'本机暂无其他额度周记录':'选择额度周';
   body.innerHTML=bill?'<div class="ep-bill-inner">'+summary()+breakdown()+'</div>':
-    failed?'<div class="empty" role="alert">暂时无法读取本周账单，请检查 Codex 登录状态后重试。<div class="flex">'+btn('bill-refresh','重新读取','outline')+'</div></div>':
-    '<div class="empty" role="status">正在读取本周额度和 Work 用量…</div>';
+    failed?'<div class="empty" role="alert">暂时无法读取额度记录，请稍后重试。<div class="flex">'+btn('bill-refresh','重新读取','outline')+'</div></div>':
+    '<div class="empty" role="status">正在读取账期额度和 Work 用量…</div>';
   if(open&&$('.ep-bill-notes'))$('.ep-bill-notes').open=true;
   if(inactive&&$('.ep-bill-inactive'))$('.ep-bill-inactive').open=true;
   body.scrollTop=y;
@@ -610,20 +617,27 @@ const billing=(()=>{
   if(focus)$('.ep-bill-project[aria-pressed=true]')?.focus({preventScroll:true});
   else $('.ep-bill').scrollTop=0;
  }
+ function choose(index){
+  weeksAgo=index;
+  bill=cycles[index];
+  allocate(bill.projects,Math.round(bill.usedPercent*100));
+  for(const p of bill.projects)allocate(p.works,p.points||0);
+ }
  function stop(){clearTimeout(nextRead);nextRead=null}
  function refresh(){
   if(!visible()||loading)return loading;
   stop();failed=false;
-  if(bill?.resetsAt<=Date.now())bill=null;
+  if(!weeksAgo&&bill?.resetsAt<=Date.now())bill=null;
   loading=Promise.resolve().then(()=>bridge.weeklyUsage()).then(result=>{
    if(!result||!Array.isArray(result.projects)||!Number.isFinite(result.usedPercent)||result.resetsAt<=Date.now())throw Error('invalid week');
-   if(bill?.startAt!==result.startAt)selected=undefined;
-   bill=result;
-   allocate(bill.projects,Math.round(bill.usedPercent*100));
-   for(const p of bill.projects)allocate(p.works,p.points||0);
-  }).catch(()=>{bill=null;failed=true}).finally(()=>{
+   const previous=weeksAgo?bill?.resetsAt:null;
+   cycles=[result,...(result.history||[])];
+   weeksAgo=previous?Math.max(0,cycles.findIndex(c=>Math.abs(c.resetsAt-previous)<300000)):0;
+   if(bill?.startAt!==cycles[weeksAgo].startAt)selected=undefined;
+   choose(weeksAgo);
+  }).catch(()=>{bill=null;cycles=[];weeksAgo=0;failed=true}).finally(()=>{
    loading=null;paint();
-   if(visible()&&bill)nextRead=setTimeout(()=>{if(!document.hidden)refresh()},Math.min(120000,Math.max(500,bill.resetsAt-Date.now()+100)));
+   if(!weeksAgo&&visible()&&bill)nextRead=setTimeout(()=>{if(!document.hidden)refresh()},Math.min(120000,Math.max(500,bill.resetsAt-Date.now()+100)));
   });
   paint();
   return loading;
@@ -631,124 +645,37 @@ const billing=(()=>{
  function show(){
   if(!visible())return;
   paint();
+  if(weeksAgo&&bill){if(Date.now()-bill.asOf>120000)refresh();return;}
   if(!bill||Date.now()-bill.asOf>=60000||Date.now()>=bill.resetsAt)refresh();
   else if(!loading){stop();nextRead=setTimeout(refresh,Math.min(60000,bill.resetsAt-Date.now()+100))}
  }
  document.addEventListener('visibilitychange',()=>{if(visible())document.hidden?stop():show()});
  const observer=new ResizeObserver(()=>{if(visible()&&columns!==billSize())paint()});
  observer.observe($('.studio'));
- return {refresh,show,stop,resume(){if(!nextRead&&!loading&&!failed)show()},isSelected,selectProject,selectLinked(id){
+ return {refresh,show,stop,period(value){
+  if(loading||weeksAgo===value)return;
+  if(!cycles[value])return;
+  stop();selected=undefined;$('.ep-bill').scrollTop=0;
+  choose(value);paint();
+  if(!value)show();
+ },resume(){if(!weeksAgo&&!nextRead&&!loading&&!failed)show()},isSelected,selectProject,selectLinked(id){
   if(id==='personal')return false;
   if(loading&&!bill){pendingProject=id;paint();return true}
   const i=bill?.projects.findIndex(p=>p.linkedId===id)??-1;
   if(i<0)return false;
   selectProject(i,false);return true;
  },view:()=>heading('用量账单','', '<div class="flex"><small class="ep-bill-time"></small>'+ib('bill-refresh','refresh','刷新账单')+'</div>')+
-   '<div class="body ep-bill" aria-label="本周用量"></div>'};
+   '<label class="ep-history">历史账单<select data-bill-period aria-label="选择账期"></select></label>'+
+   '<div class="body ep-bill" aria-label="账期用量"></div>'};
 })();
 
 function studio(){
  if(mode==='billing')return billing.view();
  if(mode==='global')return globalView();
- if(mode==='board')return boardView();
- const list=planTasks();
- const bar=currentId==='personal'?'':'<div class="split ep-auto"><div class="flex">'+
-  btn('auto', '<i></i>', 'ep-switch','自动关联所有项目的 Work','role="switch" aria-checked="'+automatic+'"')+
-  '<b>自动关联</b><small>'+(automatic?autoCount+' 条 Work · '+observed.length+' 条协作记录':'仅显示手动计划')+'</small></div>'+
-  ib('retry','refresh','刷新工作记录')+'</div>'+
-  (loadError||data.projects[project]?.error?'<p class="ep-warning">同步暂不可用，显示最近保存的记录。</p>':'');
- const choices=projects.map((s,i)=>automatic&&data.projects[i]&&hasCollaboration(data.projects[i])?s+' · 有协作':s);
- const picker='<label class="chip flex">'+cut(projects[project])+icon('chevron-down')+'<select aria-label="当前项目" data-ep-project>'+options(choices,project)+'</select></label>';
- const head=heading('协作计划',picker,sendTask());
- const gantt='<section class="panel ep-swim"><div class="split panelhead"><div class="flex"><h2>项目泳道</h2><small class="range"></small></div><div class="flex chartcontrols">'+
- btn('today','今天','outline')+seg([['week','7 天'],['fortnight','14 天'],['fit','全部']],timeSpan===7?'week':timeSpan===14?'fortnight':'fit','时间范围')+
- btn('connect',icon('link')+'建立依赖','outline')+btn('milestone','里程碑','outline')+'</div></div><div class="chartwrap"></div>'+
- '<div class="split chartfoot"><div class="flex">'+dot('#229981')+'已结束'+dot('#4072f5')+'进行中'+dot('#ec9721')+'待确认 <i class="diamond"></i>里程碑</div><span class="guide">圆点为单日记录，计划条可拖动</span></div></section>';
- const empty='<div class="empty"><h3>开始安排项目</h3><p>选择负责人和日期，或关联已有 Work，在甘特图中安排任务和前置依赖。</p><div class=flex>'+sendTask()+btn('agent','添加 Agent','outline')+btn('import','导入项目','outline')+'</div></div>';
- return head+bar+'<div class="scroll fill body">'+(list.length?gantt+milestones(list):empty)+'</div>';
-}
-function arrow(id,color){
- return '<defs><marker id="'+id+'" markerWidth="6" markerHeight="6" refX="5" refY="3" orient="auto"><path d="M0 0 L6 3 L0 6Z" fill="'+color+'"/></marker></defs>';
-}
-function line(path,color,id,extra=''){
- return '<path d="'+path+'" fill="none" stroke="'+color+'" stroke-linejoin="round" stroke-width="1.55" marker-end="url(#'+id+')" '+extra+'/>';
-}
-function timeline(){
- const box=$('.chartwrap');if(!box||!box.clientWidth)return;
- const list=planTasks(),all=list.map(t=>({t,a:t.a,s:t.s,spans:t.auto?t.spans:[[t.start,t.end]],title:t.title}));
- // A child lane represents its own activity, never the entire parent duration.
- for(const e of observed){
-  if(e.child){
-   const child=e.child,spans=intervals({workLog:{spans:child.spans|| (child.start?[[child.start,child.start]]:[])}});
-   all.push({t:e.src,a:e.to,title:e.src.title,s:child.last==='completed'?5:child.last==='interrupted'?7:6,spans,sub:true});
-  }else if(['等待确认','待验收'].includes(e.kind)&&e.to!==e.src.a){
-   all.push({t:e.src,a:e.to,title:(e.src.live.reviewAt?'验收 · ':e.src.live.attention==='waitingOnApproval'?'授权 · ':'确认 · ')+e.src.title,s:0,spans:[[0,0]],sub:true});
-  }
- }
- const dates=all.flatMap(r=>r.spans).flat(),last=dates.length?Math.max(...dates):0;
- const first=dates.length?Math.min(...dates):0;
- const hi=timeSpan?(anchor??(last<1-timeSpan?last:Math.max(0,Math.min(last,Math.floor(timeSpan/2))))):Math.max(last,0);
- const lo=timeSpan?hi-timeSpan+1:Math.min(first,hi-6),days=hi-lo+1;
- const groups=new Map();
- for(const item of all){
-  if(item.spans.length&&!item.spans.some(([a,b])=>a<=hi&&b>=lo))continue;
-  if(!groups.has(item.a))groups.set(item.a,[]);
-  groups.get(item.a).push(item);
- }
- const visible=[...groups.values()].flat(),col=box.clientWidth<440?78:box.clientWidth<700?121:161;
- const width=box.clientWidth-col,unit=width/days,h=62;
- const step=Math.max(1,Math.ceil((days>20?46:26)/unit));
- const highlighted=focusMark>=0?ancestors(focusMark).add(focusMark):null;
- $('.range').textContent=date(lo)+' – '+date(hi);
- let ticks='',cols='',rows='',bars='',svg=arrow('next','#a5b3d0');
- for(let n=lo;n<=hi;n++){
-  const d=day(n),k=d.getUTCDay(),today=n===0,rest=k===0||k===6;
-  const pos=unit*(n-lo+.5);
-  if(today||rest||k===1)cols+='<i class="datecol '+(today?'today':rest?'rest':'')+'" style="left:'+unit*(n-lo)+'px;width:'+unit+'px"></i>';
-  const min=days>20?22:10;
-  if(!today&&((n-lo)%step||pos<min||width-pos<min||(lo<=0&&hi>=0&&Math.abs(n)*unit<min*2)))continue;
-  ticks+='<span class="day'+(today?' today':'')+'" style="left:'+Math.max(min,Math.min(width-min,pos))+'px" title="'+iso(n)+'"><small>'+(today?'今':'日一二三四五六'[k])+'</small>'+(days>20?date(n):d.getUTCDate())+'</span>';
- }
- for(const [a,items] of groups){
-  rows+=btn('person:'+a,face(a,28)+'<span>'+cut(agents[a].name)+'<small>'+items.length+' 项</small></span>','ep-owner',agents[a].name,
-   'data-owner="'+a+'" style="height:'+items.length*h+'px"');
- }
- visible.forEach(({t,a,title,s,spans,sub},j)=>{
-  const record=t.auto||sub,action='task:'+t.id;
-  const label=title+' · '+agents[a].name+' · '+names[s];
-  const segments=spans.map(([start,end])=>{
-   if(start>hi||end<lo)return '';
-   const x=(Math.max(lo,start)-lo)*unit,span=(Math.min(end,hi)-Math.max(start,lo)+1)*unit;
-   const point=record&&start===end;
-   const size=point?Math.min(12,Math.max(5,unit*.78)):Math.max(4,span-Math.min(6,unit*.15));
-   const l=Math.max(0,Math.min(width-size,x+(span-size)/2));
-   return btn(record?action:'plan:'+t.id,t.mark?'<i class="diamond"></i>':'',
-    'bar'+(record?' ep-record':'')+(point?' ep-point':'')+(t.mark?' milestone':'')+(s===2?' done':''),
-    label+' · '+range({start,end}),(record?'':'data-drag="'+t.id+'" data-unit="'+unit+'" ')+
-    'style="left:'+l+'px;width:'+size+'px;--fill:'+dots[s]+'"');
-  }).join('');
-  const firstSpan=spans.find(([a,b])=>a<=hi&&b>=lo);
-  const left=Math.max(0,Math.min(width*.36,firstSpan?(firstSpan[0]-lo)*unit:0));
-  const muted=highlighted&&!highlighted.has(t.id)?' muted':'';
-  bars+='<div class="track'+muted+(groups.get(a)[0]===visible[j]?' ep-first':'')+'" data-owner="'+a+'">'+
-   btn(action,cut(title,'fill')+'<small>'+(!spans.length?'无时间记录':t.mark?'里程碑':names[s])+'</small>','ep-track-title',label,'style="left:'+left+'px"')+segments+'</div>';
-  if(record)return;
-  for(const id of t.deps){
-   const from=tasks[id],r=visible.findIndex(v=>!v.sub&&v.t===from);
-   if(r<0||from.end<lo||t.start>hi)continue;
-   const sx=(from.end-lo+1)*unit-4,sy=(r+1)*h-15,ey=(j+1)*h-15,ex=(t.start-lo)*unit+1;
-   svg+=line('M'+sx+' '+sy+' H'+(sx+ex)/2+' V'+ey+' H'+ex,'#a5b3d0','next',muted?'opacity=".15"':'');
-  }
- });
- const page=(id,text)=>btn(id,icon('chevron-right'),'icon',text,'data-end="'+hi+'"');
- const nav=timeSpan?page('earlier','上一段')+page('later','下一段'):'成员';
- const skipped=all.length-visible.length;
- box.innerHTML='<div class="gantt" style="grid-template-columns:'+col+'px minmax(0,1fr);--h:'+h+'px"><div class="labels"><div class="cap flex">'+nav+'</div>'+rows+'</div>'+
-  '<div class="schedule">'+cols+'<div class="days">'+ticks+'</div>'+bars+'<svg class="roads" style="top:52px;height:'+h*visible.length+'px">'+svg+'</svg></div></div>'+
-  (skipped?btn('fit',visible.length?'另有 '+skipped+' 项在此时段外 · 查看全部':'这段时间暂无记录 · 查看全部','link ep-more'):'');
+ return boardView();
 }
 function resizeView(){
- if(mode!=='board'){timeline();return}
+ if(mode!=='board')return;
  const pager=$('.ep-pager');if(!pager)return;
  boardCamera=pager.offsetWidth?narrowCamera:wideCamera;
  drawBoard(pinnedLane);
@@ -756,7 +683,7 @@ function resizeView(){
 const resizeStudio=new ResizeObserver(resizeView);
 function observeStudio(){
  resizeStudio.disconnect();
- if($('.chartwrap,.ep-canvas')){resizeView();resizeStudio.observe($('.studio'))}
+ if($('.ep-canvas')){resizeView();resizeStudio.observe($('.studio'))}
 }
 function edgeDetail(i){
  const edge=links()[i];
@@ -855,29 +782,6 @@ function connect(){
  const refresh=()=>pop.querySelector('[name=source]').innerHTML=opts(available(tasks[+dest.value]));
  dest.onchange=refresh;refresh();
 }
-let drag=null;
-root.addEventListener('pointerdown',e=>{
- const el=e.target.closest('[data-drag]');if(!el||e.button!==0||tasks[el.dataset.drag].s===2)return;
- el.setPointerCapture(e.pointerId);drag={el,x:e.clientX,shift:0};
-});
-root.addEventListener('pointermove',e=>{
- if(!drag)return;
- const {el,x}=drag;
- drag.shift=Math.round((e.clientX-x)/Number(el.dataset.unit));
- el.style.transform='translateX('+drag.shift*el.dataset.unit+'px)';
- el.classList.toggle('dragging',!!drag.shift);
-});
-function endDrag(cancel){
- if(!drag)return;
- const {el,shift}=drag;drag=null;
- el.classList.remove('dragging');el.style.transform='';
- if(shift&&!cancel){
-  el.dataset.suppress='1';setTimeout(()=>delete el.dataset.suppress,250);
-  plan(tasks[el.dataset.drag],shift);
- }
-}
-root.addEventListener('pointerup',()=>endDrag(false));
-root.addEventListener('pointercancel',()=>endDrag(true));
 function editTask(t,owner,mark=false){
  const choices=agents.map((b,i)=>!b.virtual&&(!b.deleted||t?.a===i)?'<option value="'+i+'" '+(i===(t?.a??owner)?'selected':'')+'>'+safe(b.name)+'</option>':'').join('');
  if(!choices){modal('添加成员','<div class="content">先添加一位 Agent。'+btn('agent','添加 Agent','primary')+'</div>');return}
@@ -979,10 +883,11 @@ function action(e){
   case 'project':
    if(mode!=='billing'||!billing.selectLinked(projectIds[i]))changeProject(i);
    break;
-  case 'global':case 'gantt':case 'board':case 'billing':
-   mode=cmd;render(true);
+  case 'global':case 'board':case 'billing':
+   if(cmd==='board')boardProject=null;mode=cmd;render(true);
    $('[aria-label="工作区视图"] [aria-pressed=true]').focus({preventScroll:true});break;
   case 'board-in':case 'board-out':case 'board-reset':case 'board-prev':case 'board-next':zoomBoard(cmd);break;
+  case 'board-all':boardProject=null;render(true);break;
   case 'board-more':boardLimits[id]+=30;paintColumns();break;
   case 'flow':{
    const r=flows[i];
@@ -993,7 +898,6 @@ function action(e){
   }
   case 'receiver':{const r=flows[i];receiverForm(r.id,r.w,r.t);break}
   case 'next':receiverForm(currentId,t.live,t);break;
-  case 'highlight':focusMark=focusMark===i?-1:i;if(focusMark>=0)timeSpan=0;render();break;
   case 'edge':edgeDetail(i);break;
   case 'person':person(i);break;
   case 'connect':connect();break;
@@ -1009,9 +913,6 @@ function action(e){
   case 'draft':dispatch(t);break;
   case 'chat':pop.close();bridge.message(agents[Number(id.slice(1))].id);break;
   case 'inspect':pop.close();if(t.live?.external)bridge.live(t.live.id);else bridge.inspect(t.work);break;
-  case 'week':case 'fortnight':case 'fit':timeSpan={week:7,fortnight:14,fit:0}[cmd];anchor=null;render();break;
-  case 'today':timeSpan=timeSpan||14;anchor=Math.floor(timeSpan/2);render();break;
-  case 'earlier':case 'later':anchor=Number(b.dataset.end)+(cmd==='earlier'?-1:1)*timeSpan;timeline();break;
  }
 }
 rail.addEventListener('click',action);
@@ -1029,6 +930,7 @@ pop.addEventListener('input',e=>{
 });
 root.addEventListener('change',e=>{
  if(e.target.hasAttribute('data-ep-project'))changeProject(+e.target.value);
+ if(e.target.hasAttribute('data-bill-period'))billing.period(+e.target.value);
  if(e.target.hasAttribute('data-bill-picker'))billing.selectProject(+e.target.value);
 });
 pop.addEventListener('submit',e=>{
@@ -1053,5 +955,5 @@ pop.addEventListener('submit',e=>{
   start:t?t.start:offset(d.start),end:t?t.end:offset(d.end||d.start)};
  return commit(t?tasks.map(item=>item===t?v:item):[...tasks,v]);
 });
-return {init,sync,refreshUsage:billing.refresh,openBoard(){mode='board'},myWork(){if(active)person(agents.indexOf(human))}};
+return {init,sync,refreshUsage:billing.refresh,openBoard(){mode='board';boardProject=null;lastStamp='';$('.studio').replaceChildren()},myWork(){if(active)person(agents.indexOf(human))}};
 })();

@@ -211,9 +211,9 @@ window.AgentDesk = (() => {
     if(arrived&&!directory&&!messages)$('#desk-projects').scrollTo({top:0,behavior:reducedMotion()?'instant':'smooth'});
   }
   async function weeklyUsage(){
+    // Use the bundled worker even when a previous proxy is still running.
+    if(window.eggistDesk?.weeklyUsage)return window.eggistDesk.weeklyUsage();
     const response=await fetch(base+'/work-projects/usage',{cache:'no-store',signal:AbortSignal.timeout(60000)});
-    // An already-running proxy may not have the new read-only route yet.
-    if(response.status===404&&window.eggistDesk?.weeklyUsage)return window.eggistDesk.weeklyUsage();
     if(!response.ok)throw Error('暂时无法读取 Codex 周额度');
     return response.json();
   }
@@ -401,7 +401,7 @@ window.AgentDesk = (() => {
     const start=w.startedAt<1e11?w.startedAt*1000:w.startedAt;
     const clock=running&&!stale&&Number.isFinite(start)&&start>0&&start<=Date.now();
     const request=requestLabel(w);
-    const action=reviewed?'已查阅':answered?'已回复':w.failed?'执行失败':request||'待确认';
+    const action=w.state==='waiting'||w.state==='idle'?'等待执行':reviewed?'已查阅':answered?'已回复':w.failed?'执行失败':request||'待确认';
     const detail=done?(card?w.text:''):w.reason||(!running&&!w.failed?w.text:'');
     const ageLabel=!done&&!clock?age(w.updatedAt):'';
     const updated=/分钟|小时/.test(ageLabel)?ageLabel+'前':ageLabel;
@@ -454,13 +454,19 @@ window.AgentDesk = (() => {
     return lane('running','正在工作',rows.map(activityRow).concat(notice),'',count);
   }
   // Show the full message queues. Reading a result and accepting it are independent.
-  function kanban(limits){
-    const running=runningQueue();
-    return [
-      ['needs','等我处理',needsQueue().all],
-      ['running','正在工作',running.rows,running.notice],
-      ['done','已结束',completionQueue().rows]
-    ].map(([id,title,rows,notice])=>{
+  function kanban(limits,compact,projectId){
+    const running=runningQueue(),needs=needsQueue().all;
+    const pending=all.filter(w=>w.state==='waiting'||(w.state==='idle'&&!!w.stamp&&data.marks[w.key]?.queuedStamp===w.stamp));
+    const queued=new Set(pending.map(w=>w.key));
+    const done=completionQueue().rows.filter(w=>!queued.has(w.key));
+    const groups=compact?[
+      ['waiting','等待执行',pending],['running','正在执行',running.rows,running.notice],
+      ['needs','等待人工介入',needs],['done','已完成',done]
+    ]:[
+      ['needs','等我处理',needs],['running','正在工作',running.rows,running.notice],['done','已结束',done]
+    ];
+    return groups.map(([id,title,items,notice])=>{
+      const rows=projectId?items.filter(w=>w.project===projectId||w.sourceId&&w.sourceId===project(projectId)?.sourceId):items;
       const visible=rows.slice(0,limits[id]);
       return {id,title,notice,total:rows.length,more:rows.length-visible.length,
         cards:visible.map(w=>activityRow(w,'board')).join('')};
