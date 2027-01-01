@@ -103,11 +103,15 @@ function recordDesktopVisit() {
   updateVisitButtons();
 }
 function updateVisitButtons() {
-  const tinyChat = window.AgentDesk?.inTinyChat?.();
-  $("#desktop-back").disabled = !tinyChat && visitIndex <= 0;
-  $("#desktop-forward").disabled = tinyChat || visitIndex >= desktopVisits.length - 1;
+  const overlay = window.AgentDesk?.inTinyChat?.() || $("#tiny-agent-layer")?.dataset.sheet === "storage";
+  $("#desktop-back").disabled = !overlay && visitIndex <= 0;
+  $("#desktop-forward").disabled = overlay || visitIndex >= desktopVisits.length - 1;
 }
 function navigateDesktop(step) {
+  if ($("#tiny-agent-layer")?.dataset.sheet === "storage") {
+    if (step < 0) AgentDesk.closeStorage();
+    return;
+  }
   if (window.AgentDesk?.inTinyChat?.()) {
     if (step < 0) AgentDesk.backToBots();
     return;
@@ -122,6 +126,7 @@ function navigateDesktop(step) {
 
 function backToMessages() {
   if ($("#tiny-agent-layer").hidden) return;
+  if ($("#tiny-agent-layer").dataset.sheet === "storage") return AgentDesk.closeStorage();
   if (desktopVisits[visitIndex - 1] === "home") navigateDesktop(-1);
   else setView("home");
 }

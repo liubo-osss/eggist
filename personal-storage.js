@@ -47,15 +47,15 @@ window.PersonalStorage=(()=>{
   }
   function mount(options){
     desk=options;
-    if(desk.reopen){
+    if(desk.reopen&&!desk.tiny){
       active='';query='';selection.clear();
       root.scrollTop=0;
-      if(!desk.tiny)document.querySelector('#view-home .page-scroll').scrollTop=0;
+      document.querySelector('#view-home .page-scroll').scrollTop=0;
     }
-    const parent=document.querySelector(desk.tiny?'#sidebar':'#home-inner');
+    const parent=document.querySelector(desk.tiny?'#tiny-agent-sheet':'#home-inner');
     const move=root.parentNode!==parent;
     if(move){
-      if(desk.tiny)parent.insertBefore(root,document.querySelector('#desk-sections'));
+      if(desk.tiny)parent.append(root);
       else parent.replaceChildren(root);
     }
     const rev=desk.data.revision;
@@ -83,7 +83,7 @@ window.PersonalStorage=(()=>{
       '<div class="switch views">'+action('grid','看板','grid')+action('list','列表','list')+'</div>'+
       button('import',icon('file-import')+'导入对话',true)+'</div></div><div id="ps-projects"></div>'+
       '<div class="between ps-links"><button class="link" data-act="link">'+icon('plus')+'从 Codex 同步项目</button>'+
-      (desk.tiny?'<button class="link" data-act="exit">返回消息</button>':'<button class="link" data-act="overview">工作概览'+icon('chevron-right')+'</button>')+'</div>';
+      (desk.tiny?'':'<button class="link" data-act="overview">工作概览'+icon('chevron-right')+'</button>')+'</div>';
     $('#ps-query').oninput=e=>{query=e.target.value;tiles()};
     $('.sort select').value=order;
     $('.sort select').onchange=e=>{order=e.target.value;tiles()};
@@ -298,7 +298,6 @@ window.PersonalStorage=(()=>{
     const ids=el.closest('#batch')?[...selection]:undefined;
     switch(act){
       case 'close':return dialog.close();
-      case 'exit':return desk.close();
       case 'overview':return desk.overview();
       case 'refresh':return refresh();
       case 'link':return desk.importProjects();
@@ -366,5 +365,6 @@ window.PersonalStorage=(()=>{
     }
   }
   for(const node of [root,popup,dialog])node.addEventListener('click',e=>click(e).catch(err=>modal('未完成','<p class="error">'+safe(err.message)+'</p>',button('close','关闭'))));
-  return {mount,isBusy:()=>locked||dialog.open};
+  const isBusy=()=>locked||dialog.open;
+  return {mount,isBusy,hasContext:()=>!!active||!!query||isBusy()};
 })();

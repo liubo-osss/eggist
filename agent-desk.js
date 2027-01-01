@@ -43,7 +43,7 @@ window.AgentDesk = (() => {
     if(key==='plan'&&(!window.AgentPlan||!getComputedStyle(document.documentElement).getPropertyValue('--eggist-planner'))){
       toast('工作区资源尚未就绪，请更新完整客户端后重试','i-message');return;
     }
-    tinyStorage=false;
+    tinyStorage=null;
     const leaving=planning;
     planning=key==='plan';
     messages=false;
@@ -386,7 +386,6 @@ window.AgentDesk = (() => {
       (planning||messages?'<button type="button" data-nav="home" title="个人存储">首页</button>':'')+'</div>'+
       tool('search','','search','搜索 Bot、项目与对话')+tool('tiny','',tiny?'arrows-diagonal':'arrows-diagonal-minimize-2',tiny?'展开窗口':'切换到 Tiny');
     $('#sidebar').classList.toggle('ad-inbox',messages);
-    $('#sidebar').classList.toggle('ps-visible',tiny&&tinyStorage&&!planning&&!messages&&shellState.view==='home');
     $('#desk-messages').hidden=!messages;
     syncPlan();
     syncTinyAgent();
@@ -891,14 +890,21 @@ window.AgentDesk = (() => {
       btn('read','','全部已读','ad-link')+'</header>'+(items.filter(w=>!unreadOnly||unread(w)).map(message).join('')||empty('暂无'+(unreadOnly?'未读':'')+'消息'));
     if(shellState.view==='home')home();
   }
-  let overviewOpen=false,tinyStorage=false,reopen=false;
+  let overviewOpen=false,tinyStorage=null,reopen=false;
   // Older Setup hosts can refresh existing scripts but cannot serve new entry points.
   const hasStorage=()=>typeof window.PersonalStorage?.mount==='function'&&
     typeof ProjectZip!=='undefined'&&!!window.fflate&&
     !!getComputedStyle(document.documentElement).getPropertyValue('--eggist-storage');
   function openStorage(){
+    tinyStorage=tiny&&hasStorage()?{planning,messages,overviewOpen}:null;
     planning=messages=overviewOpen=false;
-    tinyStorage=tiny&&hasStorage();reopen=true;
+    reopen=true;
+  }
+  function closeStorage(){
+    if(!tinyStorage||!tiny||window.PersonalStorage?.isBusy())return;
+    ({planning,messages,overviewOpen}=tinyStorage);
+    tinyStorage=null;
+    controls();
   }
   function home(){
     if(planning)return;
@@ -906,15 +912,15 @@ window.AgentDesk = (() => {
     // shellState.view before computing Tiny's sidebar visibility.
     if(reopen)controls();
     if(!hasStorage()){reopen=false;return overview();}
+    if(tiny&&!tinyStorage)return;
     if(overviewOpen&&!tiny)return overview();
     try{
       window.PersonalStorage.mount({data,tiny,reopen,bird,myAvatar,account,importProjects,
-        overview(){overviewOpen=true;overview()},
-        close(){tinyStorage=false;controls()}});
+        overview(){overviewOpen=true;overview()}});
     }catch(e){
       console.error('个人存储界面加载失败',e);
-      overviewOpen=true;tinyStorage=false;
-      $('#sidebar').classList.remove('ps-visible');
+      overviewOpen=true;tinyStorage=null;
+      syncTinyAgent();
       overview();
       toast('个人存储暂时无法显示，已打开工作概览','i-message');
     }
@@ -1339,20 +1345,36 @@ window.AgentDesk = (() => {
   }
   function syncTinyAgent(){
     const layer=$('#tiny-agent-layer');
-    const open=tiny&&shellState.view==='work-projects'&&!planning&&!messages;
-    if(!layer || layer.hidden === !open)return;
+    if(!layer)return;
+    const storage=shellState.view==='home'&&!!tinyStorage;
+    const open=tiny&&(storage||shellState.view==='work-projects')&&!planning&&!messages;
+    const kind=storage?'storage':'agent';
+    if(layer.hidden===!open&&(!open||layer.dataset.sheet===kind))return;
+    const wasStorage=layer.dataset.sheet==='storage';
     layer.hidden=!open;
     for(const el of document.querySelectorAll('#sidebar > :is(#desk-tools,.side-nav,#desk-sections)'))el.inert=open;
-    if(open)$('#tiny-agent-back').focus({preventScroll:true});
-    else if(tiny&&!planning&&!messages&&shellState.view==='home'){
-      $('.side-nav [data-nav=work-projects]').focus({preventScroll:true});
+    if(open){
+      layer.dataset.sheet=kind;
+      const title=storage?'个人存储':'AGENT';
+      $('#tiny-agent-title').innerHTML=icon(storage?'layers':'bolt')+title;
+      $('.tiny-agent-shade').setAttribute('aria-label','关闭'+title+'，返回消息');
+      $('#tiny-agent-back').focus({preventScroll:true});
+    }else{
+      delete layer.dataset.sheet;
+      if(tiny&&shellState.view==='home'){
+        const nav=planning||messages?'#desk-tools [data-nav=home]':wasStorage?'.side-nav [data-nav=home]':'.side-nav [data-nav=work-projects]';
+        $(nav)?.focus({preventScroll:true});
+      }
     }
+    updateVisitButtons();
   }
   function applyTiny(value){
     if(value&&!tiny&&!directory&&!messages)$('#desk-projects').scrollTop=0;
-    if(value&&!tiny)tinyStorage=hasStorage()&&shellState.view==='home'&&!planning&&!messages&&!overviewOpen;
+    if(value&&!tiny&&shellState.view==='home'&&!planning&&!messages&&!overviewOpen&&
+       hasStorage()&&window.PersonalStorage.hasContext?.())tinyStorage={planning,messages,overviewOpen};
     tiny=value;
     if(!tiny){
+      tinyStorage=null;
       tinyOrigin=null;
       document.body.classList.remove('tiny-bot-open');
       updateVisitButtons();
@@ -1690,7 +1712,7 @@ window.AgentDesk = (() => {
       prefs={};persist();void refresh();
     });
   }
-  return {init,refresh,refreshRecords,bird,profile,avatars,home,openStorage,boards,locate,expand,importProjects,inTinyChat,showTinyChat,backToBots,syncTinyAgent,
+  return {init,refresh,refreshRecords,bird,profile,avatars,home,openStorage,closeStorage,boards,locate,expand,importProjects,inTinyChat,showTinyChat,backToBots,syncTinyAgent,
     inspect:(w,b)=>b?handoff(w,b):manage(w),
     roomData:()=>({bots:data.bots,projects:data.projects,marks:data.marks,all,statuses}),paintBots};
 })();

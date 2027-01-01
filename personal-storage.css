@@ -1,8 +1,8 @@
 :root{--eggist-storage:1}
 #home-inner:has(#personal-storage){max-width:1550px;padding:0 clamp(18px,3vw,62px) 50px}
-#sidebar>#personal-storage{display:none}
-body[data-view=home].is-tiny #sidebar.ps-visible:not(.ad-planning,.ad-inbox)>#personal-storage{display:block;overflow:auto;flex:1;min-height:0}
-body[data-view=home].is-tiny #sidebar.ps-visible:not(.ad-planning,.ad-inbox)>#desk-sections{display:none}
+#tiny-agent-sheet>#personal-storage{display:none}
+#tiny-agent-layer[data-sheet=storage] #personal-storage{display:block;overflow:auto;flex:1;min-height:0;scrollbar-width:thin;padding:5px 0 14px}
+#tiny-agent-layer[data-sheet=storage] #tiny-agent-title use{fill:none}
 .ps-interface,#ps-dialog,#project-menu{--line:#e9eaed;--muted:#777a84;--ink:#17181d;--accent:#4848f3;--wash:#f2f3ff;--soft:#f6f6f8;color:var(--ink);font-size:14px;line-height:1.5}
 @scope (.ps-interface) {
 button,input,select{color:inherit;font:inherit}
