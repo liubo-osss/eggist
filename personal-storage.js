@@ -36,14 +36,28 @@ window.PersonalStorage=(()=>{
   async function refresh(){
     if(loading)return;
     loading=true;
+    updateMemoryCount();
     try{
       const next=await api('list');
+      if(!next?.scope||!Array.isArray(next.projects)||next.projects.some(p=>!p?.id))
+        throw Error('暂时无法读取项目列表');
+      // A restored project may also be linked to the workspace.
+      next.projects=[...new Map(next.projects.map(p=>[p.id,p])).values()];
       if(state.scope&&state.scope!==next.scope){
         dialog.close();staged=null;selection.clear();expanded.clear();active=preferred='';
       }
       state=next;error='';
     }catch(e){state={projects:[],pending:[]};error=e.message}
     finally{loading=false;render()}
+  }
+  function updateMemoryCount(){
+    const label=root.querySelector('.memory-count');
+    if(!label)return;
+    if(loading||!state.scope){
+      label.textContent=!loading&&error?'暂时无法读取项目记忆':'正在读取项目记忆…';
+      return;
+    }
+    label.innerHTML='Eggist 已保护你与 Codex 的 <strong>'+state.projects.length+' 个项目记忆</strong>';
   }
   function mount(options){
     desk=options;
@@ -73,7 +87,7 @@ window.PersonalStorage=(()=>{
     active='';
     root.innerHTML='<div class="profile"><button class="person" data-act="account">'+desk.myAvatar(a)+
       '<div><h1><span>'+safe(a.name||a.computerName||'我的账号')+'</span><i>'+icon('edit')+'</i></h1>'+
-      '<div class="salute">AI 对我的称呼 <strong>'+safe(a.salutation||'未设置')+'</strong></div></div></button>'+
+      '<div class="memory-count" aria-live="polite"></div></div></button>'+
       '<div class="platform">已同步的 Agent 平台<button id="sync" data-act="refresh" title="刷新项目">'+logo+'Codex <em class="'+(error?'warn':'')+'"></em>'+
       (error?'未连接':loading||!state.scope?'读取中':'已连接')+icon('refresh')+'</button></div></div>'+
       state.pending.map(r=>'<button class="pending" data-act="pending" data-id="'+safe(r.id)+'">'+icon('file-import')+'待载入 · <span>'+safe(r.name)+'</span> · '+r.count+' 条'+icon('chevron-right')+'</button>').join('')+
@@ -84,6 +98,7 @@ window.PersonalStorage=(()=>{
       button('import',icon('file-import')+'导入对话',true)+'</div></div><div id="ps-projects"></div>'+
       '<div class="between ps-links"><button class="link" data-act="link">'+icon('plus')+'从 Codex 同步项目</button>'+
       (desk.tiny?'':'<button class="link" data-act="overview">工作概览'+icon('chevron-right')+'</button>')+'</div>';
+    updateMemoryCount();
     $('#ps-query').oninput=e=>{query=e.target.value;tiles()};
     $('.sort select').value=order;
     $('.sort select').onchange=e=>{order=e.target.value;tiles()};
@@ -94,7 +109,7 @@ window.PersonalStorage=(()=>{
     const rows=state.projects.filter(p=>p.name.toLowerCase().includes(query.trim().toLowerCase()));
     if(order==='name')rows.sort((a,b)=>a.name.localeCompare(b.name,'zh-CN'));
     if(order==='count')rows.sort((a,b)=>b.threads.length-a.threads.length);
-    $('#count').textContent=rows.length+' 个项目';
+    $('#count').textContent=state.scope?rows.length+' 个项目':'';
     for(const key of ['grid','list'])$('[data-act='+key+']').setAttribute('aria-pressed',String(mode===key));
     const list=compact()||mode==='list';
     $('#ps-projects').className=list?'entries':'gallery';
