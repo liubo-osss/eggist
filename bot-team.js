@@ -43,8 +43,24 @@ window.BotTeam=(()=>{
     const result=await BotRoom.request('team',body&&{...body,scope:data.scope});
     sync(result);data=result;return result;
   }
-  function nav(next,key='',preset){
+  const main={groups:'群聊',lead:'主智能体',skills:'技能',history:'记录'};
+  const trail=[];
+  function nav(next,key='',preset,returning=false){
+    if(main[next])trail.length=0;
+    else if(!returning){
+      if(next==='chat'&&tab==='edit'){
+        // Saving a new room replaces the form. Editing returns to its room.
+        if(trail.at(-1)?.tab==='chat')trail.pop();
+      }else trail.push({tab,id,seed,scroll:$('.et-body')?.scrollTop});
+    }
     epoch++;tab=next;id=key;seed=preset;draw();
+    $(main[tab]&&!returning?'nav .et-on':'[data-team=back]')?.focus({preventScroll:true});
+  }
+  function back(){
+    if(!loaded||main[tab]||!trail.length)return el.close();
+    const prev=trail.pop();
+    nav(prev.tab,prev.id,prev.seed,true);
+    if(prev.scroll&&$('.et-body'))$('.et-body').scrollTop=prev.scroll;
   }
   const hint=text=>'<p class="et-hint">'+esc(text)+'</p>';
   function groups(){
@@ -60,7 +76,7 @@ window.BotTeam=(()=>{
     hint('给出一个问题。支持者先提方案，批判者找风险，再由'+(p?name(p):'首位成员')+'总结分歧和下一步。')+
     button('debate','创建辩论群','','et-black')+'</section>'+
     '<section class="et-card"><div class="et-row"><strong>'+(p?esc(name(p))+' · 主智能体':'选择主智能体')+'</strong>'+button('lead',p?'管理':'选择')+'</div>'+
-    hint('主持群聊、合并巡场提醒，并从近期工作中提出建议。')+'</section>';
+    hint('主持群聊，并从近期工作中提出建议。')+'</section>';
   }
   function editGroup(){
     const g=group()||{members:data.roles.map(x=>x.id),recap:true,rounds:0};
@@ -80,9 +96,7 @@ window.BotTeam=(()=>{
       '<h3>主动建议 '+badge(data.offers.length)+'</h3>'+
       (data.offers.map(o=>'<section class="et-card"><strong>'+esc(o.name)+'</strong>'+hint(o.reason)+
         '<div class="et-row">'+button('dismiss','忽略',o.key)+button('offer','查看并调整',o.key,'et-black')+'</div></section>').join('')||
-        hint(data.primary?'暂无新建议。出现重复讨论、近期工作或失败时会在这里提示。':'选定主智能体后可接收建议。'))+
-      '<h3>巡场提醒 '+badge(data.alerts.length)+'</h3>'+
-      (data.alerts.map(a=>'<section class="et-card"><strong>'+esc(a.title)+'</strong>'+hint(a.group+' · '+a.why+' · '+a.from.join('、'))+'</section>').join('')||hint('还没有需要处理的提醒。'));
+        hint(data.primary?'暂无新建议。出现重复讨论、近期工作或失败时会在这里提示。':'选定主智能体后可接收建议。'));
   }
   function skills(){
     return '<div class="et-row"><h3>我的技能</h3>'+button('editSkill','新建技能','','et-gold')+'</div>'+
@@ -156,11 +170,10 @@ window.BotTeam=(()=>{
   }
   function draw(){
     if(!el.open||!data)return;
-    if(tab==='chat'&&!group()){tab='groups';id='';}
-    const main={groups:'群聊',lead:'主智能体',skills:'技能',history:'记录'};
+    if(tab==='chat'&&!group()){tab='groups';id='';trail.length=0;}
     const title=main[tab]?'Bot 群聊':tab==='chat'?group().name:tab==='edit'?'群聊设置':tab==='test'?'试运行':'技能设置';
     const pages={groups,lead,skills,history,chat:room,edit:editGroup,skill:editSkill,test:()=>'<form data-kind="run"><h3>'+esc(data.skills.find(s=>s.id===id)?.name)+'</h3><label>补充材料（可选）<textarea name="text" maxlength="8000" rows="6"></textarea></label>'+hint('将调用一次 Codex，结果保存在运行记录。')+'<button class="et-gold">开始试运行</button></form>'};
-    el.innerHTML='<header>'+(!main[tab]?button('back','返回'):'')+'<strong>'+esc(title)+'</strong>'+
+    el.innerHTML='<header>'+button('back','返回')+'<strong>'+esc(title)+'</strong>'+
       (tab==='chat'?button('edit','设置'):'')+button('close','关闭')+'</header>'+
       (main[tab]?'<nav>'+Object.entries(main).map(([k,v])=>button(k,v+(k==='lead'&&data.offers.length?' · '+data.offers.length:k==='history'&&data.counts.unread?' · '+data.counts.unread:''),'',k===tab?'et-on':'')).join('')+'</nav>':'')+
       '<div class="et-error" role="alert"></div><div class="'+(tab==='chat'?'et-chat':'et-body')+'">'+pages[tab]()+'</div>';
@@ -184,6 +197,7 @@ window.BotTeam=(()=>{
   }
   async function act(a,k){
     if(a==='close')return el.close();
+    if(a==='back')return back();
     if(a==='retryLoad')return open();
     if(pending)return;
     if(['groups','lead','skills','history','chat'].includes(a)){
@@ -193,7 +207,6 @@ window.BotTeam=(()=>{
     }
     const s=data.skills.find(s=>s.id===k);
     switch(a){
-      case 'back':return tab==='edit'&&id?nav('chat',id):nav(['skill','test'].includes(tab)?'skills':'groups');
       case 'new':return nav('edit');
       case 'edit':return nav('edit',id);
       case 'debate':return change({action:'group',name:'支持者与批判者',members:data.roles.map(b=>b.id),rounds:1,recap:true},'chat','created');
@@ -260,11 +273,22 @@ window.BotTeam=(()=>{
   async function open(){
     const n=++epoch;
     if(!el.open)el.showModal();
-    el.innerHTML='<header><strong>Bot 群聊</strong>'+button('close','关闭')+'</header><div class="et-error" role="alert">正在连接…</div>'+button('retryLoad','重新连接');
+    loaded=false;trail.length=0;
+    el.innerHTML='<header>'+button('back','返回')+'<strong>Bot 群聊</strong>'+button('close','关闭')+'</header><div class="et-error" role="alert">正在连接…</div>'+button('retryLoad','重新连接');
+    $('[data-team=back]').focus();
     try{await call();if(epoch===n){loaded=true;nav('groups');}}catch(e){error(e);}
   }
   document.addEventListener('click',e=>{if(e.target.closest('[data-team-open]'))void open();});
-  el.addEventListener('close',()=>{epoch++;loaded=false;el.replaceChildren();});
+  el.addEventListener('cancel',e=>{e.preventDefault();back();});
+  el.addEventListener('keydown',e=>{
+    if(e.key==='Escape')e.stopPropagation();
+    if(e.altKey&&e.key==='ArrowLeft'){e.preventDefault();e.stopPropagation();if(!e.repeat)back();}
+  });
+  el.addEventListener('close',()=>{
+    if(el.open)return;
+    epoch++;loaded=false;trail.length=0;el.replaceChildren();
+    document.querySelector('[data-team-open]')?.focus({preventScroll:true});
+  });
   async function refresh(){
     if(polling||pending||document.hidden)return;
     polling=true;

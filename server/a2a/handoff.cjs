@@ -2,7 +2,7 @@
 const {createHost}=require('./server.cjs')
 const {inspect,define,browse,select,check,privateText}=require('./range.cjs')
 const peerApi=require('./peer.cjs')
-const {scopeFor}=require('../bot-watch.cjs')
+const {scopeFor}=require('../bot-scope.cjs')
 
 // Keep source access inside the local Bot service. The public listener only knows the range label.
 module.exports=function handoffs(store,engine=require('./connect.cjs')){
@@ -53,7 +53,7 @@ module.exports=function handoffs(store,engine=require('./connect.cjs')){
    const bot=key.slice(scope.length+1)
    try{
     store.bot(bot)
-    const profile=store.patrol.entry(scope,bot)
+    const profile=store.profiles.entry(scope,bot)
     check(!profile.deleted&&profile.config.enabled)
    }catch{stop(key);leave(key);continue}
    result.push({bot,...status(key)})

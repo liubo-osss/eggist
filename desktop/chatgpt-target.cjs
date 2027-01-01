@@ -31,8 +31,8 @@ while($null -ne ($line=[Console]::ReadLine())){
   $result=4
   try{
     $uri=[Uri]$link
-    if($targets.ContainsKey($family) -and $uri.Scheme -eq 'codex' -and $uri.Host -eq 'threads'){
-      if($fast -and [EggistThreadLink]::Navigate($family,$link)){$result=0}
+    if($targets.ContainsKey($family) -and $uri.Scheme -eq 'codex' -and ($uri.Host -eq 'threads' -or $link -ceq 'codex://settings')){
+      if($fast -and $uri.Host -eq 'threads' -and [EggistThreadLink]::Navigate($family,$link)){$result=0}
       elseif(-not @($manager.FindPackagesForUser('',$family)).Count){$result=3}
       else{
         $op=[Windows.System.Launcher]::LaunchUriAsync($uri,$targets[$family])
@@ -122,6 +122,6 @@ function createTarget(profile,launch=(url,channel)=>launcher.open(url,channel)){
     fs.renameSync(tmp,file);
     return value;
   }
-  return {channel,open:input=>launch(validateLink(input),channel())};
+  return {channel,open:input=>launch(validateLink(input),channel()),settings:()=>launch('codex://settings',channel())};
 }
 module.exports={createTarget,validateLink,createLauncher,launcher};

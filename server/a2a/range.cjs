@@ -10,7 +10,7 @@ function safe(s){
  return String(s||'').split(/\r?\n/).filter(line=>line.length<=1500&&!privateText(line)).join('\n').trim()
 }
 function inspect(store,account,id){
- const bot=store.bot(id),profile=store.patrol.require(account,id),c=profile.config
+ const bot=store.bot(id),profile=store.profiles.require(account,id),c=profile.config
  const projects=store.manager.index().filter(p=>p.connected&&p.account===account&&p.host===store.manager.hostIdentity()&&
    c.source!=='none'&&(!c.project||p.id===c.project&&p.generation===profile.generation))
  const book=notebook(profile)

@@ -12,8 +12,12 @@
 #egg-team :is(button,select):hover{background:#f5f5f3}
 #egg-team :focus-visible{outline:2px solid #eda600;outline-offset:1px}
 #egg-team :is(header,.et-row,.et-choice,.et-tools,.et-author,.et-members,.et-quote,nav){display:flex;align-items:center;gap:8px;min-width:0}
-#egg-team header{padding:13px 18px;border-bottom:1px solid #efefed}
-#egg-team header strong{font-size:16px;flex:1;white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
+#egg-team{top:var(--caption-height,0px);max-height:calc(100dvh - var(--caption-height,0px));app-region:no-drag}
+#egg-team header{padding:13px 18px;border-bottom:1px solid #efefed;flex:none}
+#egg-team header button{app-region:no-drag;min-height:36px}
+#egg-team header [data-team=back]{background:#f4f4f3;color:var(--ink);font-weight:500;padding:7px 13px}
+#egg-team header [data-team=back]:hover{background:#e9e9e7}
+#egg-team header strong{font-size:16px;flex:1;min-width:0;white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
 #egg-team :is(header,nav,.et-author) button{border:0;background:none;padding:6px 9px;color:#646460}
 #egg-team nav{margin:14px 22px 0;background:#f5f5f3;padding:4px;border-radius:12px;gap:1px}
 #egg-team nav button{flex:1;padding:7px 2px}

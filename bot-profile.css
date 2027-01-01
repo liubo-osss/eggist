@@ -4,7 +4,6 @@
 .bp-panel h4{color:#707070;font-size:12px;margin:16px 10px 6px}
 .bp-group,.bp-identity{border-radius:14px;background:#f5f5f5}
 .bp-group{padding:0 11px}
-.bp-group>*+*,.bp-detail article{border-top:1px solid #e7e7e7}
 .bp-identity{margin-top:6px;padding:0 11px}
 .bp-identity[open]{padding-bottom:10px}
 .bp-identity>summary,.bp-row{display:flex;align-items:center;gap:10px;min-height:42px;padding:6px 0;font-weight:500}
@@ -20,26 +19,9 @@
 .bp-row .bp-hint{padding:2px 0}
 .bp-panel select{margin:0;font-size:13px;padding:5px 6px;cursor:pointer}
 .bp-row select{width:auto;max-width:59%;text-overflow:ellipsis}
-.bp-panel input[role=switch]{display:block;appearance:none;border:none;width:30px;height:18px;padding:0;margin:0;border-radius:12px;background:#c9c9c9;cursor:pointer;flex:none}
-.bp-panel input[role=switch]:checked{background:#171717}
-.bp-panel input[role=switch]::before{content:"";display:block;width:14px;height:14px;border-radius:100%;background:white;margin:2px;box-shadow:0 1px 2px #0002}
-.bp-panel input[role=switch]:checked::before{transform:translateX(12px)}
-.bp-split{position:relative}
-.bp-split>details{scroll-margin-top:60px}
-.bp-about{padding:8px 11px;margin:2px 0 6px;background:var(--surface,#fff);border-radius:10px}
-.bp-panel .bp-about .bp-hint{color:var(--ink-2,#525252);padding:2px 0;line-height:1.6}
-.bp-panel .bp-about .bp-hint:first-child{color:var(--ink);font-size:13px;padding-bottom:5px}
-.bp-rate{border-top:1px solid #e7e7e7;margin-top:8px;padding-top:12px}
-.bp-rate select{max-width:100%}
-.bp-split>details>summary{padding-right:38px}
-.bp-split>details>summary svg:last-child{display:none}
-.bp-split>.bp-row{position:absolute;top:0;right:0}
-.bp-split>.bp-row span{display:none}
 .bp-panel button,.bp-recycle button{padding:5px 10px;margin:5px 5px 5px 0;background:white;border:1px solid #dedede;border-radius:9px;font-size:12px}
 .bp-panel button:hover,.bp-recycle button:hover{background:#e9e9e9}
 .bp-panel button:is([data-bp=now],[data-bp=save]){background:#171717;color:white;border-color:#171717}
-.bp-panel .bp-extra{display:none}
-.bp-detail article{padding:10px 0}
 .bp-danger{margin:14px 9px 0}
 .bp-danger summary,.bp-danger svg,.bp-danger button{color:#c62421}
 .bp-panel[inert]{opacity:.7}

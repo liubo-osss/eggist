@@ -15,6 +15,7 @@ const HOST=hash(os.hostname()+":"+path.resolve(process.env.CODEX_HOME||path.join
 class WorkProjects {
   constructor({dir=process.env.EGGIST_DATA_DIR || path.join(os.homedir(),".eggist"),client=new AppServerClient(),discover,hints=legacyHints}={}) {
     this.file=path.join(dir,"work-projects.jsonl");this.client=client;this.pending=null;this.hints=hints;this.previews=new Map();
+    this.primary=new (require('./bot-primary.cjs').PrimaryIndex)(path.join(dir,'bot-sessions'));
     this.discovery=discover?null:new ProjectDiscovery();
     this.discover=discover||(()=>this.discovery.list());
   }
@@ -28,7 +29,11 @@ class WorkProjects {
   write(data) {
     require("./jsonl.cjs").write(this.file,data);
   }
-  revision(){ const stat=fs.statSync(this.file,{throwIfNoEntry:false,bigint:true});return stat?[stat.ino,stat.mtimeNs,stat.size].join(":"):""; }
+  revision(){
+    const stat=fs.statSync(this.file,{throwIfNoEntry:false,bigint:true});
+    const native=this.primary.revision();
+    return (stat?[stat.ino,stat.mtimeNs,stat.size].join(":"):"")+(native?'@'+native:'');
+  }
   // Build once from the checksum-verified snapshot. Writers still read a private full copy.
   index(){
     const rev=this.revision();
@@ -36,8 +41,10 @@ class WorkProjects {
     const ranges=new WeakMap(),sources=new WeakMap();
     const {summarize}=require('./agent-desk.cjs');
     const projects=this.read(ranges).projects;
+    const reserved=this.primary.entries().ids;
     projects.forEach((p,i)=>{
       for(const [id,t] of Object.entries(p.threads||{})){
+        if(reserved.has(id)){delete p.threads[id];continue;}
         const field=t.messages?.length?'messages':'turns';
         const values=t[field]||[],range=ranges.get(values);
         sources.set(t,range&&!range.fragmented&&range.count===values.length?
@@ -102,6 +109,7 @@ class WorkProjects {
     catch(e){return {connected:false,message:e.message};}
   }
   async threads({forUsage=false}={}) {
+    const reserved=this.primary.entries().ids;
     const sourceKinds=["cli","vscode","exec","appServer"];
     if(forUsage)sourceKinds.push("subAgentThreadSpawn");
     const all=new Map();
@@ -110,7 +118,7 @@ class WorkProjects {
       do{
         const r=await this.client.call("thread/list",{limit:100,currentAccountOnly:true,archived,sortKey:"recency_at",useStateDbOnly:true,modelProviders:[],
           sourceKinds,...(cursor?{cursor}:{})});
-        for(const t of r.data || [])if(!t.ephemeral && (forUsage||normalized(t.cwd)))all.set(t.id,{...t,archived});
+        for(const t of r.data || [])if(!t.ephemeral && (forUsage||(!reserved.has(t.id)&&normalized(t.cwd))))all.set(t.id,{...t,archived});
         cursor=r.nextCursor;
         if(cursor && seen.has(cursor))throw bad("Codex 会话分页异常，请重试",502);
         seen.add(cursor);
@@ -324,7 +332,7 @@ module.exports=function({sendJson,readBody,picker=require("./folder-picker.cjs")
   const manager=new WorkProjects(options),pickControllers=new Set();
   const usage=new (require('./work-usage.cjs').WorkUsage)(manager,options.codexHome);
   const desk=new (require('./agent-desk.cjs').AgentDesk)(manager);
-  const activity=new (require('./codex-activity.cjs').CodexActivity)(manager.discovery);
+  const activity=new (require('./codex-activity.cjs').CodexActivity)(manager.discovery,undefined,manager.primary);
   manager.isHandingOff=()=>desk.sending.size>0;
   const timer=setInterval(()=>{try{if(manager.list().some(p=>p.connected))manager.refresh().catch(()=>{});}catch{}},60000);timer.unref();
   return {manager,desk,close(){for(const controller of pickControllers)controller.abort();clearInterval(timer);manager.client.close();manager.discovery?.close();},async handle(req,res,pathname){
@@ -336,7 +344,7 @@ module.exports=function({sendJson,readBody,picker=require("./folder-picker.cjs")
       let result;
       if(req.method==="GET"&&pathname==="/work-projects/activity"){
         res.setHeader('Cache-Control','no-store');
-        result=await activity.snapshot();
+        result=manager.primary.project(await activity.snapshot());
       }
       else if(req.method==="POST"&&pathname==="/work-projects/read-completed"){
         if(req.headers['content-type']?.split(';')[0]!=='application/json'||!req.headers.origin)throw bad("请在本机页面确认操作",403);

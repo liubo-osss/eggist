@@ -24,6 +24,11 @@ window.addEventListener('DOMContentLoaded',()=>{
   });
 });
 contextBridge.exposeInMainWorld('eggistDesk',Object.freeze({
+ ...(process.platform==='win32'?{setupBotHook:()=>{
+   if(!navigator.userActivation.isActive||!document.querySelector('#desk-dialog[open] [data-hook-open]:enabled'))
+     throw Error('请从 Bot 设置打开授权引导');
+   return ipcRenderer.invoke('eggist-bot-hook');
+ }}:{}),
  botMic:()=>{
    if(!navigator.userActivation.isActive||!document.querySelector('#view-bots.active .br-mic:enabled'))
      throw Error('请点击 Bot 语音输入按钮');

@@ -51,6 +51,21 @@ async function workspaceRoots(file,id){
   }finally{await stream.close();}
 }
 
+// Resolve only metadata of a local rollout belonging to this exact Codex thread.
+async function threadRoots(t,home=process.env.CODEX_HOME||path.join(os.homedir(),'.codex')){
+  const file=t.path,dir=path.join(home,'sessions');
+  if(!uuid.test(t.id)||typeof file!=='string'||!path.isAbsolute(file)||
+    !path.basename(file).endsWith('-'+t.id+'.jsonl'))return [];
+  const relative=path.relative(sessionPath(dir),sessionPath(file));
+  if(path.isAbsolute(relative)||relative.startsWith('..'))return [];
+  try{
+    const [real,root]=await Promise.all([fs.realpath(file),fs.realpath(dir)]);
+    if(!sessionPath(real).startsWith(sessionPath(root)+path.sep)||path.basename(real)!==path.basename(file)||
+      !(await fs.stat(real)).isFile())return [];
+    return await workspaceRoots(real,t.id);
+  }catch{return [];}
+}
+
 function quotaSample(payload,at){
   const limit=payload?.rate_limits;
   if(limit?.limit_id!=='codex')return null;
@@ -157,14 +172,17 @@ async function lastTurn(file,size){
           try{quota=quotaSample((event||JSON.parse(line.toString('utf8'))).payload,at);}catch{}
         }
         if(!turn&&stops.has(kind)){
-          let completed=false;
+          let completed=false,outcome=kind==='task_failed'?'failed':
+            kind==='turn_aborted'||kind==='turn_cancelled'?'stopped':undefined;
           if(kind==='task_complete'||kind==='turn_completed'){
             try{
               const body=(event||JSON.parse(line.toString('utf8'))).payload;
               completed=!body.error&&(!body.status||body.status==='completed');
+              if(body.error||body.status==='failed')outcome='failed';
+              else if(['cancelled','interrupted'].includes(body.status))outcome='stopped';
             }catch{} // A truncated result is terminal but cannot prove success.
           }
-          turn={state:'ended',at,completed};
+          turn={state:'ended',at,completed,...(outcome?{outcome}:{})};
         }
         if(starts.has(kind)){
           // Only an actual reply to a newer group can replace a retired one.
@@ -181,7 +199,8 @@ async function lastTurn(file,size){
 }
 
 class CodexActivity{
-  constructor(discovery=new ProjectDiscovery(),home=process.env.CODEX_HOME||path.join(os.homedir(),'.codex')){
+  constructor(discovery=new ProjectDiscovery(),home=process.env.CODEX_HOME||path.join(os.homedir(),'.codex'),primary){
+    this.primary=primary;
     this.discovery=discovery;
     this.root=path.join(home,'sessions');
     this.cache=new Map();
@@ -239,7 +258,9 @@ class CodexActivity{
       throw Error('已完成对话列表无效');
     const {threads,unreadById,revisions}=await this.catalog();
     const read=[];
+    const reserved=this.primary?.entries().ids;
     for(const {id,token} of entries){
+      if(reserved?.has(id))continue;
       const t=threads.get(id),expectedRevision=revisions.get(id);
       if(!t||t.status?.type==='active'||read.includes(id))continue;
       if(unreadById[id]===false){read.push(id);continue;}
@@ -263,8 +284,10 @@ class CodexActivity{
     },5000).catch(()=>null);
     const last=result?.data?.[0];
     const at=(last?.completedAt||t.updatedAt)*1000;
-    const event=last?.status==='completed'&&!last.error&&at>0&&at<=now+minute
-      ?{state:'ended',completed:true,at}:null;
+    const outcome=last?.error||last?.status==='failed'?'failed':
+      ['cancelled','interrupted'].includes(last?.status)?'stopped':undefined;
+    const event=at>0&&at<=now+minute&&(last?.status==='completed'||outcome&&this.primary?.entries().ids.has(t.id))
+      ?{state:'ended',completed:!outcome,at,...(outcome?{outcome}:{})}:null;
     this.older.set(t.id,{updatedAt:t.updatedAt,event,expires:now+(event?10:1)*minute});
     return event;
   }
@@ -283,10 +306,11 @@ class CodexActivity{
     const active=[],ended=[],uncertain=[],completed=[],needs=[];
     let quota=null;
     let missing=0;
+    const reserved=this.primary?.entries().ids;
     const queue=[...threads.values()];
     const inspect=async t=>{
       // Check older unread replies too. Keep them in this session after opening.
-      const includeOlder=unreadById[t.id]===true||this.cache.get(t.id)?.keepOlder===true||
+      const includeOlder=reserved?.has(t.id)||unreadById[t.id]===true||this.cache.get(t.id)?.keepOlder===true||
         (this.older.get(t.id)?.event&&this.older.get(t.id).updatedAt===t.updatedAt);
       let event=await this.event(t,root,now,includeOlder).catch(()=>null);
       if(event?.completed&&includeOlder)this.cache.get(t.id).keepOlder=true;
@@ -304,14 +328,14 @@ class CodexActivity{
       if(direct||event?.state==='running')this.older.delete(t.id);
       if(!direct&&!event&&includeOlder)event=await this.completionWithoutFile(t,now);
       if(!direct&&event?.state==='ended'){
-        ended.push({id:t.id,at:event.at});
+        ended.push({id:t.id,at:event.at,...(reserved?.has(t.id)&&event.outcome?{outcome:event.outcome}:{})});
         if(event.completed&&(includeOlder||now-event.at<24*60*minute)&&event.at<=now+minute){
           completed.push({id:t.id,title:clean(t.name)||'未命名对话',...projectLabel(t,this.projects,event.roots,true),at:event.at});
         }
         return;
       }
       if(!direct&&!event){
-        if(now-t.updatedAt*1000<10*minute)missing++;
+        if(!reserved?.has(t.id)&&now-t.updatedAt*1000<10*minute)missing++;
         return;
       }
       const start=event?.state==='running'?event.at:undefined;
@@ -343,10 +367,12 @@ class CodexActivity{
 function receiptToken(id,revision){
   return createHash('sha256').update(id+'\n'+revision).digest('hex');
 }
-module.exports={CodexActivity,lastTurn,projectLabel};
+module.exports={CodexActivity,lastTurn,projectLabel,threadRoots};
 
 if(require.main===module&&process.send){
-  const monitor=new CodexActivity();
+  const primary=new (require('./bot-primary.cjs').PrimaryIndex)(
+    path.join(process.env.EGGIST_DATA_DIR||path.join(os.homedir(),'.eggist'),'bot-sessions'));
+  const monitor=new CodexActivity(undefined,undefined,primary);
   process.on('disconnect',()=>{monitor.discovery.close();process.exit();});
   process.on('message',async request=>{
     if(request?.type==='read-completed'){
@@ -355,7 +381,7 @@ if(require.main===module&&process.send){
       return;
     }
     if(request!=='snapshot')return;
-    const result=await monitor.snapshot().catch(()=>null);
+    const result=await monitor.snapshot().then(snapshot=>primary.project(snapshot)).catch(()=>null);
     if(process.connected)process.send(result);
   });
 }

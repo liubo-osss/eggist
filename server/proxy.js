@@ -95,20 +95,14 @@ PUBLIC_FILES.set("/assets/vendor/marked.min.js", "application/javascript; charse
 PUBLIC_FILES.set("/agent-desk.js", "application/javascript; charset=utf-8");
 PUBLIC_FILES.set("/agent-plan.js", "application/javascript; charset=utf-8");
 PUBLIC_FILES.set("/agent-plan.css", "text/css; charset=utf-8");
-PUBLIC_FILES.set("/a2a.js", "application/javascript; charset=utf-8");
 PUBLIC_FILES.set("/agent-desk.css", "text/css; charset=utf-8");
-PUBLIC_FILES.set("/bot-tools.js", "application/javascript; charset=utf-8");
-PUBLIC_FILES.set("/bot-tools.css", "text/css; charset=utf-8");
-PUBLIC_FILES.set("/bot-memory.js", "application/javascript; charset=utf-8");
-PUBLIC_FILES.set("/bot-memory.css", "text/css; charset=utf-8");
-PUBLIC_FILES.set("/bot-patrol.js", "application/javascript; charset=utf-8");
-PUBLIC_FILES.set("/bot-patrol.css", "text/css; charset=utf-8");
+PUBLIC_FILES.set("/bot-profile.js", "application/javascript; charset=utf-8");
+PUBLIC_FILES.set("/bot-profile.css", "text/css; charset=utf-8");
 PUBLIC_FILES.set("/bot-room.js", "application/javascript; charset=utf-8");
 PUBLIC_FILES.set("/bot-team.js", "application/javascript; charset=utf-8");
 PUBLIC_FILES.set("/bot-team.css", "text/css; charset=utf-8");
 PUBLIC_FILES.set("/bot-voice.js", "application/javascript; charset=utf-8");
 PUBLIC_FILES.set("/bot-voice-worklet.js", "application/javascript; charset=utf-8");
-PUBLIC_FILES.set("/bot-watch.js", "application/javascript; charset=utf-8");
 PUBLIC_FILES.set("/bot-room.css", "text/css; charset=utf-8");
 for(const bird of require('../assets/birds/catalog.js').birds)PUBLIC_FILES.set(bird.src.slice(1),'image/svg+xml');
 const emojiRoot = path.join(STATIC_ROOT, "assets/emoji/fluent");
@@ -314,25 +308,12 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res,403,{message:'只允许从本机 Eggist 打开交接'});
     try{
       const body=await readBody(req)
-      let draft
-      if(pathname==='/a2a-local/open'&&body.bot){
-        const store=botSessions.store,account=await store.scope()
-        const b=store.bot(body.bot)
-        store.patrol.require(account,b.id)
-        draft={bot:b.id,agent:b.name,avatar:b.avatar,scope:require('./bot-watch.cjs').scopeFor(store.manager,account),
-          name:String(body.name||'').slice(0,64),content:String(body.content||'').slice(0,6000)}
-      }
+      if(body.bot)return sendJson(res,410,{message:'请使用 Codex Work'});
       const local=await require('./a2a/bridge.cjs')()
       if(pathname==='/a2a-local/revoke'){
         const reply=await fetch(local+'/revoke',{method:'POST',headers:{'Content-Type':'application/json',Origin:local},body:'{}',redirect:'error',signal:AbortSignal.timeout(5000)})
         if(!reply.ok||(await reply.json()).online!==false)throw Error('撤销失败')
         return sendJson(res,200,{offline:true})
-      }
-      if(draft){
-        const r=await fetch(local+'/prepare',{method:'POST',headers:{'Content-Type':'application/json',Origin:local},body:JSON.stringify(draft),redirect:'error',signal:AbortSignal.timeout(5000)})
-        const {ticket,url}=await r.json()
-        if(!r.ok||!/^[\w-]{43}$/.test(ticket)||!/^http:\/\/127\.0\.0\.1:\d{4,5}$/.test(url))throw Error('交接管理页版本不符')
-        return sendJson(res,200,{url,ticket})
       }
       return sendJson(res,200,{url:local})
     }

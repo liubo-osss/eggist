@@ -157,7 +157,7 @@ dialog.drawer{
 
 
 /* Usage flows from the account to a project, then to each of its Work conversations. */
-.studio .body.ep-bill{overflow:auto;scrollbar-gutter:stable;scrollbar-width:thin;overscroll-behavior:contain;padding:2px var(--pad) 24px}
+.studio .body.ep-bill{overflow:auto;scrollbar-width:none;overscroll-behavior:contain;padding:2px var(--pad) 24px}
 .ep-bill-inner{width:min(1100px,100%);margin:0 auto;--bill-stroke:#d5dff6;--bill-gap:14px}
 .ep-bill-summary{
  display:flex;align-items:center;justify-content:center;gap:28px;max-width:458px;margin:auto;
@@ -431,11 +431,59 @@ dialog.drawer{
 }
 
 #ep-pane .ep-history{display:flex;align-items:center;justify-content:center;gap:10px;margin:0 8px 12px;font-size:13px;color:var(--dim)}
-#ep-pane .ep-history select{min-width:0;max-width:76%;padding:6px 9px;border:1px solid #dde3ef;border-radius:8px;background:white;color:var(--ink)}
+#ep-pane [data-bill-period]{max-width:76%;padding:6px 10px;border:1px solid #e1e5ef;border-radius:10px;background:white;color:var(--ink);gap:8px}
+#ep-pane [data-bill-period] .ico{width:15px;height:15px;color:var(--dim)}
+#ep-pane [data-bill-period]:hover,#ep-pane .ep-history:has(:popover-open) [data-bill-period]{background:#f7f9ff;border-color:#bac9ff}
+#ep-pane .ep-history:has(:popover-open) [data-bill-period]>.ico:last-child{transform:rotate(180deg)}
+#ep-pane .ep-calendar{
+ position:fixed;inset:auto;margin:0;width:min(354px,calc(100vw - 16px));max-height:calc(100dvh - 16px);
+ overflow:auto;overscroll-behavior:contain;scrollbar-width:none;padding:12px 14px;
+ background:white;color:var(--ink);border:1px solid #e3e7f0;border-radius:18px;
+ box-shadow:0 10px 34px #1e30551a,0 2px 6px #1e305508;font-size:13px;
+}
+#ep-calendar .ep-month,#ep-calendar .ep-cycle-info,#ep-calendar .ep-legend{display:flex;align-items:center;gap:6px}
+#ep-calendar .ep-month strong{font-size:15px;flex:1;text-align:center;white-space:nowrap}
+#ep-calendar .ep-month .icon{width:28px;height:28px;padding:5px}
+#ep-calendar .ep-month .icon:disabled{opacity:.3}
+#ep-calendar [data-month-step="-1"] .ico{transform:rotate(180deg)}
+#ep-calendar .ep-current{background:var(--pale);color:#3454d9;font-size:12px;font-weight:500;padding:5px 9px;margin-left:6px}
+#ep-calendar .ep-current:hover{background:#e0e9ff}
+#ep-calendar .ep-week{display:grid;grid-template-columns:repeat(7,1fr);position:relative;height:clamp(41px,6.6vh,48px);text-align:center}
+#ep-calendar .ep-week>span{margin:0 auto;width:23px;height:23px;line-height:23px;border-radius:50%}
+#ep-calendar .ep-weekdays{margin-top:10px;height:27px;color:var(--dim);font-size:12px}
+#ep-calendar .ep-week .blank{color:#9399a6}
+#ep-calendar .ep-week .outside{color:#b6bdcb}
+#ep-calendar .ep-week [aria-current=date]{color:#fff;background:var(--blue);font-weight:600;width:21px;height:21px;line-height:21px}
+#ep-calendar .ep-week button{
+ position:absolute;top:0;bottom:2px;align-items:flex-start;padding:24px 1px 0;min-width:2px;
+ background:transparent;border-radius:7px;font-size:11px;font-weight:600;line-height:15px;
+}
+#ep-calendar .ep-week button span{width:100%;min-width:2px;height:15px;overflow:hidden;border-radius:7px;color:#060f1f;background:var(--band);pointer-events:none}
+#ep-calendar .ep-week button .dark{color:white}
+#ep-calendar .ep-week button .continues{border-top-left-radius:2px;border-bottom-left-radius:2px}
+#ep-calendar .ep-week button .more{border-top-right-radius:2px;border-bottom-right-radius:2px}
+#ep-calendar .ep-week button[aria-pressed=true] span{outline:1.5px solid var(--blue);outline-offset:1px}
+#ep-calendar .ep-week button:hover span{filter:brightness(.94)}
+#ep-calendar .ep-week button:focus-visible{outline:none}
+#ep-calendar .ep-week button:focus-visible span{outline:2px solid var(--blue);outline-offset:1px}
+#ep-calendar .ep-brief{display:flex;gap:5px;flex-wrap:wrap;margin:3px 0 8px}
+#ep-calendar .ep-brief button{font-size:12px;padding:5px 7px;border:1px solid var(--line)}
+#ep-calendar .ep-brief i{width:8px;height:8px;border-radius:50%}
+#ep-calendar .ep-cycle-info{border-top:1px solid var(--line);padding-top:10px;margin-top:4px;font-size:12px;flex-wrap:wrap}
+#ep-calendar .ep-cycle-info i{width:9px;height:9px;border-radius:50%}
+#ep-calendar .ep-cycle-info b{margin-left:auto;font-size:14px}
+#ep-calendar .ep-legend{color:var(--dim);font-size:11px;margin-top:6px}
+#ep-calendar .ep-legend span{margin-right:auto}
+#ep-calendar .ep-legend i{height:6px;width:66px;background:linear-gradient(90deg,#dfe8ff,#3453af);border-radius:4px}
+@media(max-width:340px){
+ #ep-pane .ep-calendar{padding:10px}
+ #ep-calendar .ep-month{gap:2px}
+ #ep-calendar .ep-current{margin-left:2px;padding-inline:6px}
+}
 #ep-pane .ep-board-filter{max-width:160px}
 #ep-pane .studio .body.ep-quads{display:block;padding:0 2px 10px;overflow:hidden}
 #ep-pane .ep-quads .ep-columns{position:static;display:grid;align-items:stretch;grid-template:repeat(2,minmax(0,1fr))/repeat(2,minmax(0,1fr));height:100%;gap:8px;padding:0}
-#ep-pane .ep-quads [data-lane]{display:block;border-radius:13px;overflow:auto;scrollbar-width:thin;padding:0 6px 6px;background:#f7f8fa;min-height:0}
+#ep-pane .ep-quads [data-lane]{display:block;border-radius:13px;overflow:auto;scrollbar-width:none;padding:0 6px 6px;background:#f7f8fa;min-height:0}
 #ep-pane .ep-quads [data-lane=waiting]{--tone:#9297a1;--tint:#e6e7ec}
 #ep-pane .ep-quads h2{position:sticky;top:0;z-index:2;background:#f7f8fa;gap:6px;padding:10px 2px;white-space:nowrap;font-weight:500;font-size:clamp(11px,3.65cqw,14px)}
 #ep-pane .ep-quads h2 .dot{width:7px;height:7px;box-shadow:none}

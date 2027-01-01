@@ -31,7 +31,15 @@ window.AgentDesk = (() => {
   let data={projects:[],bots:[],marks:{},homes:{}}, all=[],items=[],error='',messages=false,unreadOnly=false;
   let dialog,tiny=false,serial=0,initialized=false,filter='',busy=false,directory=false;
   let planning=false,previousView='home';
+  function selectRow(target){
+    const jump=target?.closest('.ad-jump');
+    selectedKey=jump?.dataset.key||'';
+    for(const item of document.querySelectorAll('.ad-jump[aria-current],.side-nav [aria-current]'))item.removeAttribute('aria-current');
+    (jump||target?.closest('.side-nav .nav-item'))?.setAttribute('aria-current','true');
+  }
   function changeTab(key){
+    selectRow();
+    closePrompts(false);
     if(key==='plan'&&(!window.AgentPlan||!getComputedStyle(document.documentElement).getPropertyValue('--eggist-planner'))){
       toast('工作区资源尚未就绪，请更新完整客户端后重试','i-message');return;
     }
@@ -90,7 +98,43 @@ window.AgentDesk = (() => {
   };
   const status=w=>'<i class="ad-signal '+w.state+'" role="img" aria-label="'+statuses[w.state]+'"></i>';
   const readStamp=w=>w.attentionAt?w.attention+':'+w.attentionAt:w.stamp+w.state;
-  const pendingWorks=()=>[...waiting,...all.filter(w=>w.state==='needs')].sort((a,b)=>
+  // Hide just this reviewed failure from the pending queue. Keep the Work,
+  // its history and the read receipt. A new turn has a different stamp.
+  let failureTimer;
+  function reviewedFailure(w){
+    const mark=data.marks[w.key];
+    return w.state==='needs'&&w.failed===true&&!w.attention&&!w.attentionAt&&!unread(w)&&
+      !(mark?.state==='needs'&&mark.stamp===w.stamp);
+  }
+  function failureExpiry(w){
+    const rec=prefs['reviewed-failure:'+w.key];
+    return rec?.stamp===readStamp(w)&&Number.isFinite(rec.at)?rec.at+60000:Infinity;
+  }
+  function scheduleFailures(){
+    clearTimeout(failureTimer);
+    const now=Date.now();
+    let next=Infinity,changed=false;
+    for(const w of all){
+      if(!reviewedFailure(w))continue;
+      let due=failureExpiry(w);
+      // Old clients persisted only the receipt, so start their grace period now.
+      if(!Number.isFinite(due)||due>now+60000){
+        prefs['reviewed-failure:'+w.key]={stamp:readStamp(w),at:now};
+        due=now+60000;changed=true;
+      }
+      if(due>now)next=Math.min(next,due);
+    }
+    if(changed)persist();
+    if(Number.isFinite(next))failureTimer=setTimeout(()=>{
+      scheduleFailures();
+      refreshNeeds();
+      if(planning)syncPlan();
+      const list=dialog?.querySelector('.ad-all-needs');
+      if(list)list.innerHTML=needsQueue().all.map(activityRow).join('')||empty('暂无待处理工作');
+    },next-now);
+  }
+  const pendingWorks=()=>[...waiting,...all.filter(w=>w.state==='needs'&&
+    !(reviewedFailure(w)&&failureExpiry(w)<=Date.now()))].sort((a,b)=>
     (b.attentionAt||0)-(a.attentionAt||0)||b.updatedAt-a.updatedAt);
   // An open receipt is not an answer. A reply belongs only to the current
   // question or the continuing turn which received it.
@@ -201,6 +245,7 @@ window.AgentDesk = (() => {
     visiting=[...active.values()].map(t=>({...t,key:t.id,live:true,external:true,state:'running',updatedAt:Math.floor(t.updatedAt/1000)}));
     waiting=[...requests.values()].map(t=>({...t,...pending(t),key:t.id,external:true}));
     items=[...waiting,...all.filter(w=>w.state!=='idle'||w.result)];
+    scheduleFailures();
     const needs=pendingWorks();
     const arrived=needs.some(w=>w.attentionAt&&unread(w)&&!previous.has(w.id+readStamp(w)));
     const reopen=(autoFolded&&needs.some(unread))||(arrived&&!isOpen('lane:needs',true));
@@ -315,6 +360,8 @@ window.AgentDesk = (() => {
     error='';
     dialog.close();
     ingest(result);
+    if(result.botNotice)toast(result.botNotice,'i-message');
+    if(body.origin)void refreshActivity();
   }
   function controls(){
     const count=items.filter(unread).length;
@@ -327,36 +374,115 @@ window.AgentDesk = (() => {
     $('#desk-messages').hidden=!messages;
     syncPlan();
   }
-  function workRow(w,side=false,botId=''){
+  function workRow(w,side=false){
     const main=!side&&data.homes[w.project]===w.key;
     const label=main?'主对话 · '+w.title:w.title;
     const attention=!side&&w.state==='needs';
     const note=w.reason||(w.failed?'执行失败，请检查对话':w.text||'在 Codex 中确认下一步');
     const assigned=!side&&w.owner;
     return '<div class="ad-work'+(attention?' ad-attention':'')+'" data-work="'+esc(w.key)+'">'+
-      btn(botId?'botwork':'open',w.key,status(w)+'<span class="ad-title">'+esc(label)+'</span>','ad-thread',label+' · '+statuses[w.state]+(w.reason?' · '+w.reason:''),botId?'data-bot="'+esc(botId)+'"':'')+
+      btn('open',w.key,status(w)+'<span class="ad-title">'+esc(label)+'</span>','ad-thread',label+' · '+statuses[w.state]+(w.reason?' · '+w.reason:''))+
       (assigned?btn('manage',w.key,by(w.owner),'ad-owner','交接或更改状态'):btn('manage',w.key,'<small>'+esc(attention?'等你确认':w.state==='waiting'?'等待中':age(w.updatedAt))+'</small>','ad-owner','管理工作'))+
       (attention?'<div class="ad-detail"><p>'+esc(note)+'</p>'+btn('open',w.key,'打开对话','ad-primary')+btn('manage',w.key,'交接','ad-link')+'</div>':'')+
       '</div>';
   }
-  function botGroup(b,i){
-    const list=all.filter(w=>w.owner===b), open=isOpen(b.id,i===0);
-    const count=list.filter(w=>w.state==='needs').length;
-    const main=work(b.home),notice=window.BotRoom?.badge(b.id);
-    const chats=window.BotRoom?.sideChats(b.id)||[];
-    const hasWorks=main||list.length||chats.length;
-    const extra=chats.map(c=>btn('botchat',c.projectId,status(c)+'<span class="ad-title">'+esc(c.name)+'</span><small>'+age(c.at)+'</small>',
-      'ad-thread',c.name,'data-bot="'+esc(b.id)+'"'+(c.selected?' aria-current="page"':''))).join('');
-    const chat=main?btn('botwork',main.key,status(main)+'关联的原对话<small>'+age(main.updatedAt)+'</small>','ad-thread','','data-bot="'+esc(b.id)+'"'):'';
+  let openingBot='';
+  function primaryState(id){
+    if(openingBot===id)return {state:'opening',text:'正在打开…'};
+    const scope=window.BotRoom?.handoffRoom().scope;
+    const t=scope&&activity?.botActivity?.find(item=>item.bot===id&&item.scope===scope);
+    if(!t)return {state:'idle',text:'主对话'};
+    if(activityWarning)return {state:'uncertain',text:'状态待核实'};
+    const text={running:'正在工作',needs:t.attention==='waitingOnUserInput'?'等你补充':'等你确认',
+      done:t.unread?'已完成 · 未读':'已完成',ended:'已结束',failed:'执行失败',stopped:'已停止',uncertain:'状态待核实'}[t.state];
+    return {state:t.state,text:text||'主对话',unread:t.unread};
+  }
+  function botGroup(b){
+    const current=primaryState(b.id),notice=window.BotRoom?.badge(b.id);
+    const done=current.state==='done'&&window.BotProfile?.get(b.id)?.config.enabled!==false;
+    const label=(done?'主对话':current.text)+(window.BotTeam?.primary()===b.id?' · 主智能体':'');
     return '<div class="ad-group" id="group-'+esc(b.id)+'"><div class="ad-head">'+
-      btn(window.BotRoom?'bot':'profile',b.id,bird(b)+'<span class="ad-bot-identity"><strong>'+esc(b.name)+'</strong>'+(window.BotRoom?'<span>主对话'+(window.BotTeam?.primary()===b.id?' · 主智能体':'')+'</span>':'')+'</span>','ad-toggle ad-bot-open',(window.BotRoom?'打开主对话 · ':'设置 ')+b.name)+
-      (hasWorks?btn('fold',b.id,icon('chevron-right'),'ad-toggle ad-bot-fold','展开或收起 '+b.name+' 的工作','aria-expanded="'+open+'"'):'')+
-      (!count&&notice?.patrol?btn('patrol',b.id,esc(notice.text),'ad-patrol-alert','查看 '+b.name+' 的巡场提醒 · '+notice.text):
-        '<small class="'+(count||notice?.state==='needs'?'ad-orange':'')+'">'+(count?count+' 项等你确认':notice?.text||(list.some(w=>w.state==='running')?'工作中':''))+'</small>')+
-      tool('profile',b.id,'more','设置 '+b.name)+tool('botnew',b.id,'plus','与 '+b.name+' 新建对话')+'</div>'+
-      (window.EggistA2A?.sidebar(b.id)||'')+
-      (hasWorks&&open?'<div class="ad-indent ad-fold-body">'+extra+chat+
-        list.filter(w=>w!==main).map(w=>workRow(w,true,b.id)).join('')+'</div>':'')+'</div>';
+      btn('bot',b.id,bird(b)+'<span class="ad-bot-identity"><strong>'+esc(b.name)+'</strong><span data-primary-state="'+(done?'idle':esc(current.state))+'">'+esc(label)+'</span></span>',
+        'ad-toggle ad-bot-open','在 Codex 打开 '+b.name+' 的主对话 · '+current.text,openingBot===b.id?'aria-busy="true"':'')+
+      (done?btn('bot-prompts',b.id,(current.unread?'<i aria-hidden="true"></i>':'')+'已完成'+icon('chevron-right'),
+        'ad-bot-done','已完成 · 查看给 '+b.name+' 的提示词'+(current.unread?' · 未读':''),'data-primary-state="done"'):'')+
+      (notice?'<small class="'+(notice.state==='needs'?'ad-orange':'')+'">'+esc(notice.text)+'</small>':'')+
+      tool('profile',b.id,'more','设置 '+b.name)+'</div>'+'</div>';
+  }
+  // A read-only subpage. Keep it outside the frequently repainted Bot rows.
+  let promptPage=null;
+  function closePrompts(focus=true){
+    if(!promptPage)return;
+    const {node,id,behind}=promptPage;
+    promptPage=null;
+    node.remove();
+    for(const el of behind)el.inert=false;
+    if(focus){
+      const group=document.getElementById('group-'+id);
+      (group?.querySelector('[data-desk=bot-prompts]')||group?.querySelector('[data-desk=bot]'))?.focus({preventScroll:true});
+    }
+  }
+  function promptTime(ms){
+    if(!ms)return '';
+    const date=new Date(ms),today=new Date(),yesterday=new Date();
+    yesterday.setDate(today.getDate()-1);
+    if(!Number.isFinite(date.getTime()))return '';
+    const label=date.toDateString()===today.toDateString()?date.toLocaleTimeString('zh-CN',{hour:'2-digit',minute:'2-digit'}):
+      date.toDateString()===yesterday.toDateString()?'昨天':
+      date.toLocaleDateString('zh-CN',{month:'numeric',day:'numeric',...(date.getFullYear()!==today.getFullYear()?{year:'2-digit'}:{})});
+    return '<time datetime="'+date.toISOString()+'" title="'+esc(date.toLocaleString())+'">'+esc(label)+'</time>';
+  }
+  async function loadPrompts(page){
+    if(!page||page.pending||page!==promptPage)return;
+    page.pending=true;
+    const footer=page.node.querySelector('footer');
+    footer.textContent='正在读取提示词…';
+    try{
+      if(!BotRoom.handoffRoom().scope)await BotRoom.refreshRooms(true);
+      if(page!==promptPage)return;
+      page.scope||=BotRoom.handoffRoom().scope;
+      const result=await BotRoom.request('primary/prompts',{scope:page.scope,bot:page.id,cursor:page.next});
+      if(page!==promptPage)return;
+      if(page.scope!==BotRoom.handoffRoom().scope||result.scope!==page.scope||result.bot!==page.id){
+        closePrompts();return;
+      }
+      const list=page.node.querySelector('ol');
+      const avatar=myAvatar(data.account);
+      for(const row of result.prompts){
+        if(page.seen.has(row.key))continue;
+        page.seen.add(row.key);
+        const item=document.createElement('li');
+        item.innerHTML='<details><summary><span class="ad-prompt-face">'+avatar+'</span><span class="ad-prompt-text">'+esc(row.text)+'</span>'+
+          promptTime(row.at)+'</summary></details>';
+        list.append(item);
+      }
+      page.next=result.nextCursor;
+      footer.innerHTML=page.next?btn('bot-prompts-more',page.id,'查看更早的提示词','ad-link'):page.seen.size?'':'还没有文字提示词';
+    }catch(e){
+      if(page===promptPage)footer.innerHTML=esc(e.message)+btn('bot-prompts-more',page.id,'重试','ad-link');
+    }finally{page.pending=false;}
+  }
+  function showPrompts(b){
+    closePrompts(false);
+    const node=document.createElement('section');
+    node.id='desk-prompts';
+    node.setAttribute('aria-label',b.name+' · 我的提示词');
+    node.innerHTML='<header>'+tool('bot-prompts-back',b.id,'chevron-right','返回 Bot 列表')+
+      btn('bot',b.id,bird(b)+'<strong>'+esc(b.name)+'</strong>','ad-prompt-bot','在 Codex 打开 '+b.name+' 的主对话')+
+      '<span>我的提示词</span></header><div class="ad-prompt-scroll"><ol></ol><footer role="status"></footer></div>';
+    const parent=$('#desk-sections');
+    const behind=[...parent.children].filter(el=>!el.inert);
+    for(const el of behind)el.inert=true;
+    parent.append(node);
+    promptPage={node,id:b.id,behind,scope:BotRoom.handoffRoom().scope,seen:new Set()};
+    node.querySelector('button').focus({preventScroll:true});
+    void loadPrompts(promptPage);
+  }
+  function paintBots(){
+    const cfg=promptPage&&window.BotProfile?.get(promptPage.id);
+    if(promptPage&&(!bot(promptPage.id)||cfg?.deleted||cfg?.config.enabled===false||
+       promptPage.scope&&promptPage.scope!==BotRoom.handoffRoom().scope))closePrompts(false);
+    $('#desk-bots').innerHTML='<header>Bots'+(window.BotTeam?.entry()||'')+tool('profile','','plus','添加 Bot')+'</header>'+data.bots.filter(b=>!window.BotProfile?.get(b.id)?.deleted).map(botGroup).join('');
   }
   function group(p,i){
     const open=isOpen(p.id,i<2);
@@ -428,7 +554,7 @@ window.AgentDesk = (() => {
         (card?'<span class="ad-line ad-context">'+badge+note+'</span>':note)+meta,'ad-jump',
         [w.title,label,receipt,done?when.toLocaleString():card&&updated?updated+'更新':'',
           summary,info,w.candidates?.join(' / ')].filter(Boolean).join(' · '),w.key===selectedKey?'aria-current="true"':'')+
-      (w.external?'':tool('manage',w.key,'more','管理工作 · '+w.title))+'</div>';
+      tool(w.external?'bind-work':'manage',w.key,'more',(w.external?'新建为 Bot · ':'管理工作 · ')+w.title)+'</div>';
   }
   function lane(key,title,rows,extra='',count=rows.length){
     const open=isOpen('lane:'+key,true)&&!(key==='needs'&&autoFolded);
@@ -682,7 +808,7 @@ window.AgentDesk = (() => {
   function paint(){
     window.BotRoom?.sync();
     controls();
-    $('#desk-bots').innerHTML='<header>Bots'+(window.BotTeam?.entry()||'')+tool('profile','','plus','添加 Bot')+'</header>'+data.bots.filter(b=>!window.BotPatrol?.get(b.id)?.deleted).map(botGroup).join('');
+    paintBots();
     boards();
     $('#desk-messages').innerHTML='<header>'+btn('filter','',unreadOnly?'仅未读':'全部消息','ad-link')+
       btn('read','','全部已读','ad-link')+'</header>'+(items.filter(w=>!unreadOnly||unread(w)).map(message).join('')||empty('暂无'+(unreadOnly?'未读':'')+'消息'));
@@ -696,10 +822,8 @@ window.AgentDesk = (() => {
     if(!filter)rows.sort((a,b)=>(b.state==='needs')-(a.state==='needs'));
     const count=s=>overview.filter(w=>w.state===s).length;
     const cards=['needs','running','waiting','done'].map(s=>btn('summary',s,status({state:s})+statuses[s]+'<b>'+(s==='running'?runningCount(count(s)):count(s))+'</b>','stat-card','','aria-pressed="'+(filter===s)+'"')).join('');
-    const team=data.bots.filter(b=>!window.BotPatrol?.get(b.id)?.deleted).map(b=>{
-      const work=all.filter(w=>w.owner===b);
-      const current=work.find(w=>w.state==='needs')||work.find(w=>w.state==='running')||work[0];
-      return btn('bot',b.id,bird(b)+'<span><strong>'+esc(b.name)+'</strong><small>'+esc(current?current.group+' · '+current.title:'还没有接手工作')+'</small></span>'+icon('chevron-right'),'ad-team');
+    const team=data.bots.filter(b=>!window.BotProfile?.get(b.id)?.deleted).map(b=>{
+      return btn('bot',b.id,bird(b)+'<span><strong>'+esc(b.name)+'</strong><small>'+esc(primaryState(b.id).text)+'</small></span>'+icon('chevron-right'),'ad-team');
     }).join('');
     const feed=rows.slice(0,30).map(w=>w.external?activityRow(w):'<div class="ad-event" data-work="'+esc(w.key)+'">'+
       btn('open',w.key,status(w)+'<span><strong>'+esc(w.title)+'</strong><small>'+esc(w.group)+' · '+esc(w.owner?.name||'我')+' · '+
@@ -812,17 +936,158 @@ window.AgentDesk = (() => {
       toast('个人资料已保存','i-user');
     };
   }
-  function profile(b,patrol=false){
-    const settings=b&&window.BotPatrol;
-    show(b?(patrol?b.name+' · 巡场提醒':'设置 '+b.name):'添加 Bot',(settings?'<details class="bp-identity"><summary>'+bird(b)+'<strong>'+esc(b.name)+'</strong><span>编辑资料</span></summary>':'')+field('name','名称',b?.name,24)+
-      (b?.id&&window.EggistA2A?'<button type="button" class="ad-link" data-a2a="manage" data-bot="'+esc(b.id)+'">对外答疑 · 上线与管理</button>':'')+
+  function bindOrigin(seed){
+    const panel=dialog.querySelector('.ad-origin'),slot=panel.querySelector('.ad-target');
+    const choices=[...panel.querySelectorAll('[data-origin]')],saveButton=dialog.querySelector('[data-desk=savebot]');
+    let mode,seq=0,scope='',projects=[],works=[],selected='';
+    const current=n=>panel.isConnected&&n===seq;
+    const hint=msg=>'<small>'+esc(msg)+'</small>';
+    const update=()=>{
+      const key=slot.querySelector('#ad-existing')?.value;
+      panel.origin={mode,scope,project:selected,...(mode==='inherit'?{work:key}:{})};
+      saveButton.disabled=(!selected||mode==='inherit'&&!key);
+    };
+    const problem=(target,e)=>{
+      target.innerHTML=hint(e.message||'暂时无法读取 Codex')+'<button type="button" class="ad-link">重新读取</button>';
+      target.querySelector('button').onclick=()=>change(mode);
+    };
+    async function chooseProject(){
+      const n=++seq,target=slot.querySelector('.ad-origin-work');
+      selected=val('project-origin');
+      const p=projects.find(v=>v.key===selected);
+      target.innerHTML='';update();
+      if(!p)return;
+      if(mode==='project'){
+        target.innerHTML=hint('保存时会在此项目新建空白 Work。')+hint(p.cwd);
+        return;
+      }
+      target.innerHTML=hint('正在读取可绑定的 Work…');
+      try{
+        const result=await BotRoom.request('primary/projects?'+new URLSearchParams({scope,project:selected}));
+        if(!current(n))return;
+        if(result.scope!==scope||result.project.key!==selected)throw Error('项目已变化，请重新选择');
+        works=result.works;
+        if(!works.length){target.innerHTML=hint('没有可绑定的 Work。已归档或已绑定的对话不会列出。');return;}
+        target.innerHTML=select('existing','已有 Work',works.map(w=>[w.key,w.title+
+          (w.at?' · '+new Date(w.at*1000).toLocaleString('zh-CN',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'}):'')]),'','选择 Work')+
+          hint('保留原对话和历史。保存后，这条 Work 只在 Bot 行显示。');
+        target.querySelector('select').onchange=update;
+        update();
+      }catch(e){if(current(n))problem(target,e);}
+    }
+    async function change(value){
+      const n=++seq;
+      mode=value;selected='';slot.innerHTML='';update();
+      for(const item of choices)item.setAttribute('aria-pressed',String(item.dataset.origin===mode));
+      if(mode==='inherit'&&seed){
+        slot.innerHTML=hint('正在核对 Codex Work…');
+        try{
+          const result=await BotRoom.request('primary/projects?'+new URLSearchParams({thread:seed.id}));
+          if(!current(n))return;
+          if(!result.work||!result.project||!result.scope)throw Error('未确认这条 Work，请重启 Eggist 后重试。');
+          const {project,work}=result;
+          slot.innerHTML='<div class="ad-bound"><strong>'+esc(seed.title||work.title)+'</strong>'+
+            hint(project.name+(work.confirmed?' · 按目录或项目记录匹配':''))+hint(work.cwd||project.cwd)+hint('保存后沿用这条 Work，保留全部历史。')+'</div>';
+          panel.origin={mode,scope:result.scope,project:project.key,work:work.key};
+          saveButton.disabled=false;
+        }catch(e){if(current(n))problem(slot,e);}
+        return;
+      }
+      slot.innerHTML=hint('正在读取 Codex 项目…');
+      try{
+        const result=await BotRoom.request('primary/projects');
+        if(!current(n))return;
+        scope=result.scope;projects=result.projects;
+        if(!projects.length){slot.innerHTML=hint('当前账号没有可用的本机 Codex 项目。');return;}
+        slot.innerHTML=select('project-origin','Codex 项目',projects.map(p=>[p.key,p.name+
+          (projects.some(v=>v!==p&&v.name===p.name)?' · '+p.cwd:'')]),'','选择项目')+'<div class="ad-origin-work"></div>';
+        slot.querySelector('select').onchange=chooseProject;
+      }catch(e){if(current(n))problem(slot,e);}
+    }
+    for(const item of choices)item.onclick=()=>change(item.dataset.origin);
+    change(seed?'inherit':'project');
+  }
+  // Keep the draft and project selection intact while the user switches apps.
+  function hookGuide(card){
+    const controller=new AbortController(),{signal}=controller;
+    const active=()=>dialog.open&&card.isConnected&&!signal.aborted;
+    const desktop=!!window.eggistDesk?.setupBotHook;
+    let state='loading',pending=false,timer,until=0,note='';
+    const labels={loading:'正在检查…',trusted:'已开启',review:'待信任',disabled:'已停用',missing:'未开启',unknown:'待检查'};
+    function draw(){
+      const ready=state==='trusted',waiting=state==='review'||state==='disabled';
+      const instructions=state==='disabled'?'在 Codex 设置 → Hooks 中启用 bot-prompt-hook.cjs。':
+        '在 Codex 设置 → Hooks 中找到 bot-prompt-hook.cjs，审核后选择信任。';
+      const text=ready?'职责和技能从下一条消息生效。':
+        waiting?instructions+'回到这里会自动检查。':
+        state==='unknown'?'暂时无法读取状态。请确认 Codex 已就绪后重试。':
+        state==='missing'?(desktop?'允许后将为本机所有 Bot 添加一个钩子，再前往 Codex 审核。可跳过，不影响保存。':'请在 Eggist 桌面端开启。可跳过，不影响保存。'):'';
+      card.dataset.state=state;
+      card.innerHTML='<div><strong>自动同步职责与技能</strong><span>'+labels[state]+'</span></div>'+
+        (text?'<p>'+text+'</p>':'')+(note&&!ready?'<p class="ad-hook-note">'+note+'</p>':'')+
+        (!ready&&state!=='loading'?'<footer>'+
+          (desktop&&(waiting||state==='missing')?'<button type="button" class="ad-primary" data-hook-open>'+
+            (waiting?'前往 Codex 设置':'开启同步')+'</button>':'')+
+          '<button type="button" class="ad-link" data-hook-check>重新检查</button></footer>':'');
+    }
+    async function check(){
+      if(!active()){controller.abort();return;}
+      if(pending)return;
+      pending=true;clearTimeout(timer);
+      try{
+        const res=await BotRoom.request('primary/hook').catch(()=>({}));
+        if(!active())return;
+        const next=Object.hasOwn(labels,res.status)&&res.status!=='loading'?res.status:'unknown';
+        if(next==='trusted'){until=0;note='';}
+        if(state!==next){state=next;draw();}
+      }finally{
+        pending=false;
+        if(active()&&until>Date.now())timer=setTimeout(check,3000);
+      }
+    }
+    card.onclick=async e=>{
+      if(pending||!active())return;
+      if(e.target.closest('[data-hook-check]')){note='';draw();return check();}
+      if(!e.target.closest('[data-hook-open]'))return;
+      pending=true;clearTimeout(timer);
+      let result;
+      try{
+        const launch=window.eggistDesk.setupBotHook();
+        card.querySelector('[data-hook-open]').disabled=true;
+        result=await launch;
+      }catch{result='unavailable';}finally{pending=false;}
+      if(!active())return;
+      note=({cancelled:'已跳过，可随时在 Bot 设置里开启。',configError:'无法安全更新 hooks.json，请检查文件格式和写入权限。',
+        conflict:'发现其他安装目录的同名钩子。请先在 Codex 检查旧配置，未重复添加。',
+        openError:'未能打开 Codex。请手动打开设置 → Hooks，审核 bot-prompt-hook.cjs。',
+        unavailable:'请切回 Eggist 桌面窗口后重试。'})[result]||'';
+      if(result==='added'||result==='opened'){
+        until=Date.now()+120000;
+        if(state==='missing')state='review';
+      }
+      draw();
+      if(until>Date.now())void check();
+    };
+    window.addEventListener('focus',check,{signal});
+    dialog.addEventListener('close',()=>{clearTimeout(timer);controller.abort();},{once:true});
+    draw();void check();
+  }
+  function profile(b,seed){
+    const settings=b&&window.BotProfile;
+    const source=b?'':'<section class="ad-origin"><strong>绑定来源</strong><div role="group" aria-label="绑定来源">'+
+      [['project','绑定项目'],['inherit','绑定 Work']].map(([k,v])=>
+        '<button type="button" data-origin="'+k+'">'+v+'</button>').join('')+
+      '</div><div class="ad-target" aria-live="polite"></div></section>';
+    const guide='<section class="ad-hook" aria-live="polite"></section>';
+    show(b?'设置 '+b.name:seed?'新建为 Bot':'添加 Bot',(settings?'<details class="bp-identity"><summary>'+bird(b)+'<strong>'+esc(b.name)+'</strong><span>编辑资料</span></summary>':source+guide)+field('name','名称',b?.name||seed?.title?.slice(0,24),24)+
       avatarPicker(b)+
-      select('home','关联的 Codex 原对话（可选）',all.map(w=>[w.key,w.group+' / '+w.title]),b?.home,'不关联')+
-      field('brief','职责与工作习惯',b?.brief,1800,5)+empty('点 Bot 的头像或名字回到主对话，点「＋」另开对话。新职责用于新会话和后续交接，已创建的线程保留原说明。')+
-      btn('savebot',b?.id||'','保存','ad-primary')+(settings?'</details><div class="bp-panel"></div>':window.BotPatrol?.recycle(data.bots)||''));
+      field('brief','职责与工作习惯',b?.brief??(seed?'继续跟进「'+seed.title+'」的工作。':''),1800,5)+
+      btn('savebot',b?.id||'','保存','ad-primary')+(settings?'</details>'+guide+'<div class="bp-panel"></div>':window.BotProfile?.recycle(data.bots)||''));
+    if(dialog.querySelector('.ad-hook'))hookGuide(dialog.querySelector('.ad-hook'));
     bindAvatarPicker();
+    if(!b)bindOrigin(seed);
     dialog.scrollTop=0;
-    if(settings)window.BotPatrol.mount(dialog.querySelector('.bp-panel'),b,patrol);
+    if(settings)window.BotProfile.mount(dialog.querySelector('.bp-panel'),b);
   }
   function manage(w){
     const mark=data.marks[w.key]||{};
@@ -831,13 +1096,14 @@ window.AgentDesk = (() => {
     const linked=all.filter(t=>data.marks[t.key]?.sourceKey===w.key);
     show(w.title,empty(w.group+' · '+statuses[w.state]+' · '+(w.owner?.name||'我'))+
       row('open',w.key,'arrow-up-right','在 Codex 打开')+
+      btn('bind-work',w.key,'新建为 Bot','ad-option')+
       (mark.managed?btn('managed',w.key,'继续 Codex 项目工作','ad-link'):'')+
       linked.map(t=>btn('managed',t.key,'Codex 项目对话 · '+esc(t.owner?.name||'Bot')+' · '+esc(t.title),'ad-link')).join('')+
       (mark.pending?empty('排队结果待核实，请先检查原对话。')+btn('checked',w.key,'已核对，解除发送锁','ad-link','','data-request="'+esc(mark.pending.requestId)+'"'):'')+
       (mark.queuedStamp===w.stamp?empty('已提交队列，尚未确认执行'):'')+
       (mark.sourceKey&&work(mark.sourceKey)?btn('manage',mark.sourceKey,'查看原工作','ad-link'):'')+
       (mark.participants?.length?empty('参与者 · '+mark.participants.map(id=>bot(id)?.name).filter(Boolean).join('、')):'')+
-      '<h4>交接给</h4>'+data.bots.filter(b=>window.BotPatrol?.get(b.id)?.config.enabled!==false).map(b=>btn('handoff',w.key,bird(b)+esc(b.name)+(w.owner===b?icon('check'):''),'ad-option','','data-bot="'+esc(b.id)+'"')).join('')+
+      '<h4>交接给</h4>'+data.bots.filter(b=>window.BotProfile?.get(b.id)?.config.enabled!==false).map(b=>btn('handoff',w.key,bird(b)+esc(b.name)+(w.owner===b?icon('check'):''),'ad-option','','data-bot="'+esc(b.id)+'"')).join('')+
       (w.owner?row('self',w.key,'message','由我继续'):'')+
       select('state','工作状态',[['auto','跟随 Codex'],['needs','等你确认'],['waiting','等待中'],['done','已完成']],data.marks[w.key]?.stamp===w.stamp?data.marks[w.key]?.state:'auto')+
       field('reason','备注或等待原因',w.reason,160)+btn('status',w.key,'保存状态','ad-primary')+
@@ -856,9 +1122,35 @@ window.AgentDesk = (() => {
   function search(text){
     const match=s=>s.toLowerCase().includes(text.trim().toLowerCase());
     $('#ad-results').innerHTML=(!text&&!directory?row('directory','','folder','全部项目'):'')+
-      data.bots.filter(b=>!window.BotPatrol?.get(b.id)?.deleted&&match(b.name)).map(b=>btn('bot',b.id,bird(b)+esc(b.name),'ad-option')).join('')+
+      data.bots.filter(b=>!window.BotProfile?.get(b.id)?.deleted&&match(b.name)).map(b=>btn('bot',b.id,bird(b)+esc(b.name),'ad-option')).join('')+
       data.projects.filter(p=>match(p.name)).map(p=>row('locate',p.id,'folder',p.name)).join('')+
       all.filter(w=>match(w.title+' '+w.group)).slice(0,60).map(w=>workRow(w,true)).join('')||empty('没有匹配结果');
+  }
+  async function openBot(id){
+    if(openingBot===id)return;
+    if(!window.BotRoom||!bot(id))throw Error('Bot 未就绪，请刷新后重试');
+    if(window.BotProfile?.get(id)?.config.enabled===false){profile(bot(id));return;}
+    openingBot=id;
+    AgentDesk.paintBots();
+    try{
+      if(!BotRoom.handoffRoom().scope)await BotRoom.refreshRooms(true);
+      const {scope}=BotRoom.handoffRoom();
+      if(openingBot!==id)return;
+      if(!scope)throw Error('无法确认 Codex 账号，请检查登录后重试');
+      const result=await BotRoom.request('primary',{bot:id,scope});
+      if(openingBot!==id)return;
+      if(scope!==BotRoom.handoffRoom().scope||result.scope!==scope||result.bot!==id||
+        !/^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i.test(result.threadId))
+        throw Error('无法确认主对话，请刷新后再试');
+      const url='codex://threads/'+result.threadId;
+      if(window.eggistDesk)await window.eggistDesk.open(url);
+      else location.href=url;
+      if(dialog.open)dialog.close();
+      if(result.warnings?.length)toast(result.warnings[0],'i-message');
+      void refreshActivity();
+    }finally{
+      if(openingBot===id){openingBot='';AgentDesk.paintBots();}
+    }
   }
   async function launch(p,w,prompt){
     const completion=w&&completedRows().find(row=>row.key===w.key);
@@ -884,6 +1176,7 @@ window.AgentDesk = (() => {
   function markOpened(w,current){
     if(w && current && unread(w) && readStamp(current)===readStamp(w)){
       prefs['read:'+w.key]=readStamp(w);
+      scheduleFailures();
       const selector='['+(w.external?'data-live':'data-work')+'="'+CSS.escape(w.key)+'"]';
       if(w.state==='needs'){
         prefs.recentNeeds=[...(prefs.recentNeeds||[]).filter(key=>key!==w.key),w.key].slice(-needsLimit);
@@ -1009,9 +1302,9 @@ window.AgentDesk = (() => {
         Store.state.sidebarOpen=true;Store.state.sidebarCollapsed=false;renderSidebar();paint();break;
       case 'filter':unreadOnly=!unreadOnly;paint();break;
       case 'read':items.forEach(w=>prefs['read:'+w.key]=readStamp(w));
-        completedRows().forEach(w=>prefs['done:'+w.id]=w.at);persist();paint();break;
+        completedRows().forEach(w=>prefs['done:'+w.id]=w.at);scheduleFailures();persist();paint();break;
       case 'read-done':await readDone();break;
-      case 'needs-all':show('全部待处理',needsQueue().all.map(activityRow).join(''));break;
+      case 'needs-all':show('全部待处理','<div class="ad-all-needs">'+needsQueue().all.map(activityRow).join('')+'</div>');break;
       case 'summary':filter=k===filter?'':k;home();break;
       case 'directory':
         dialog.close();planning=false;messages=false;controls();switchList(!directory);
@@ -1054,32 +1347,31 @@ window.AgentDesk = (() => {
         break;
       }
       case 'import':await importProjects();break;
-      case 'botnew':
-        prefs['fold:'+k]=true;persist();
-        dialog.close();Store.state.sidebarOpen=false;
-        window.BotRoom.open(k,null,'chat');break;
-      case 'botchat':
-        dialog.close();Store.state.sidebarOpen=false;
-        window.BotRoom.open(id,null,'chat',{projectId:k});break;
-      case 'patrol':profile(b,true);break;
+      case 'bot':await openBot(k);break;
+      case 'bot-prompts':if(b)showPrompts(b);break;
+      case 'bot-prompts-more':void loadPrompts(promptPage);break;
+      case 'bot-prompts-back':closePrompts();break;
+      case 'bind-work':{
+        const row=w||[...visiting,...waiting,...completedRows(),...(activity?.uncertain||[])].find(t=>t.id===k);
+        if(!row?.id)throw Error('这条 Work 已变化，请刷新后重试');
+        profile(null,row);break;
+      }
       case 'profile':profile(b);break;
       case 'savebot':{
-        const main=work(val('home'));
         const avatar=dialog.querySelector('[name="ad-avatar"]:checked').value;
-        await save({action:'bot',bot:k,name:val('name'),avatar,avatarColor:val('avatar-color'),brief:val('brief'),key:main?.key,project:main?.project});break;
+        const origin=dialog.querySelector('.ad-origin')?.origin;
+        if(!k&&!origin)throw Error('请选择项目或已有 Work');
+        await save({action:'bot',bot:k,name:val('name'),avatar,avatarColor:val('avatar-color'),brief:val('brief'),origin});break;
       }
-      case 'botwork':
-        dialog.close();Store.state.sidebarOpen=false;
-        window.BotRoom.openWork(id,w);break;
       case 'managed':{
         const room=await window.BotRoom.findRoom(k);
         dialog.close();Store.state.sidebarOpen=false;
         window.BotRoom.open(room.bot,null,room.mode,room);break;
       }
-      case 'bot':case 'assist':case 'takeover':
+      case 'assist':case 'takeover':
         if(!window.BotRoom){reveal(k);break;}
         dialog.close();Store.state.sidebarOpen=false;
-        window.BotRoom.open(a==='bot'?k:id,a==='bot'?null:w,a==='takeover'?'work':a==='assist'?'assist':'home');break;
+        window.BotRoom.open(id,w,a==='takeover'?'work':'assist');break;
       case 'checked':await save({...owner('checked'),requestId:el.dataset.request});break;
       case 'locate':reveal(k);break;
       case 'project':projectSettings(p);break;
@@ -1154,9 +1446,11 @@ window.AgentDesk = (() => {
       live(key){return act({dataset:{desk:'live',key}}).catch(fail)},
       message(id,text,projectId){
         changeTab('0');Store.state.sidebarOpen=false;
-        if(!text)return window.BotRoom.open(id);
+        if(!text)return openBot(id).catch(fail);
         const linked=project(projectId)?.connected;
-        window.BotRoom.open(id,null,linked?'work':'chat',linked?{workProjectId:projectId}:undefined);
+        // Explicit assignments still need a target project. An unlinked plan
+        // must not create a second private conversation behind the Bot row.
+        window.BotRoom.open(id,null,'work',linked?{workProjectId:projectId}:undefined);
         const field=$('#view-bots .br-input');
         if(field&&!field.value){
           field.value=text;field.dispatchEvent(new Event('input',{bubbles:true}));field.focus();
@@ -1182,26 +1476,29 @@ window.AgentDesk = (() => {
       if(item && work(item.dataset.work)){e.preventDefault();manage(work(item.dataset.work));}
     });
     document.addEventListener('click',countAwayClick,true);
-    document.addEventListener('click',e=>{
-      const jump=e.target.closest('.ad-jump');
-      if(!jump&&!e.target.closest('button,a,[role=button],[data-nav],[data-action],input,textarea'))return;
-      selectedKey=jump?.dataset.key||'';
-      for(const el of document.querySelectorAll('.ad-jump[aria-current]'))el.removeAttribute('aria-current');
-      if(jump)jump.setAttribute('aria-current','true');
+    document.addEventListener('keydown',e=>{
+      if(e.key==='Escape'&&promptPage&&!dialog.open&&!e.defaultPrevented){
+        e.preventDefault();e.stopPropagation();closePrompts();
+      }
     },true);
+    document.addEventListener('click',e=>selectRow(e.target),true);
+    document.addEventListener('focusin',e=>{
+      if(selectedKey&&!e.target.closest('.ad-jump[aria-current]'))selectRow();
+    });
+    document.addEventListener('keydown',e=>{if(e.key==='Escape'||e.key==='Tab')selectRow();},true);
+    window.addEventListener('blur',()=>selectRow());
+    window.addEventListener('eggist-reset',()=>selectRow());
     document.addEventListener('click',async e=>{
       if(e.target===dialog && !busy){dialog.close();return;}
       if(tiny&&e.target.closest('.side-nav [data-nav],#project-list button'))void expand();
       const el=e.target.closest('[data-desk]');
       if(!el)return;
-      if(el.dataset.desk==='open'||el.dataset.desk==='live'){
+      if(el.dataset.desk==='open'||el.dataset.desk==='live'||el.dataset.desk==='bot'){
         e.preventDefault();
         try{await act(el);}catch(err){fail(err);}
         return;
       }
       if(busy)return;
-      if(tiny&&!inTinyChat()&&el.closest('#desk-bots')&&['bot','botwork','botchat','botnew'].includes(el.dataset.desk))
-        tinyOrigin={action:el.dataset.desk,key:el.dataset.key};
       e.preventDefault();
       busy=true;el.disabled=true;
       try{await act(el);}catch(err){fail(err);void refresh();}
@@ -1232,6 +1529,7 @@ window.AgentDesk = (() => {
       focusTimer=setTimeout(()=>{if(document.hasFocus()){poll();refreshActivity();}},350);
     });
     window.addEventListener('eggist-reset',()=>{
+      closePrompts(false);openingBot='';
       document.body.classList.remove('tiny-bot-open');
       tinyOrigin=null;updateVisitButtons();
       prefs={};persist();void refresh();
@@ -1239,7 +1537,5 @@ window.AgentDesk = (() => {
   }
   return {init,refresh,refreshRecords,bird,profile,avatars,home,boards,locate,expand,importProjects,inTinyChat,showTinyChat,backToBots,
     inspect:(w,b)=>b?handoff(w,b):manage(w),
-    roomData:()=>({bots:data.bots,projects:data.projects,marks:data.marks,all,statuses}),paintBots:()=>{
-      $('#desk-bots').innerHTML='<header>Bots'+(window.BotTeam?.entry()||'')+tool('profile','','plus','添加 Bot')+'</header>'+data.bots.filter(b=>!window.BotPatrol?.get(b.id)?.deleted).map(botGroup).join('');
-    }};
+    roomData:()=>({bots:data.bots,projects:data.projects,marks:data.marks,all,statuses}),paintBots};
 })();

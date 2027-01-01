@@ -67,6 +67,7 @@ function sync(show,tiny,snapshot,all,error,extra=[],pending=new Map()){
  active=show;
  if(!show){
   billing.stop();stopPan?.();
+  $('.ep-calendar:popover-open')?.hidePopover();
   if(pop.open)pop.close();
   root.hidden=rail.hidden=true;
   resizeStudio.disconnect();lastStamp='';return;
@@ -79,7 +80,7 @@ function sync(show,tiny,snapshot,all,error,extra=[],pending=new Map()){
  root.hidden=false;rail.hidden=compact;
  data=snapshot;reviews=pending;works=all.map(w=>reviews.get(w.key)||w);loadError=error;extraWork=extra;
  if(editing||pop.open||stopPan){waitingSync=true;return}
- const stamp=JSON.stringify([tiny,compact,snapshot.revision,error,new Date().toDateString(),[...works,...extra].map(w=>[w.key,w.state,w.attention,w.reviewAt,w.startedAt,w.owner?.id,w.sourceId,w.title]),snapshot.bots.map(b=>window.BotPatrol?.get(b.id)?.deleted)]);
+ const stamp=JSON.stringify([tiny,compact,snapshot.revision,error,new Date().toDateString(),[...works,...extra].map(w=>[w.key,w.state,w.attention,w.reviewAt,w.startedAt,w.owner?.id,w.sourceId,w.title]),snapshot.bots.map(b=>window.BotProfile?.get(b.id)?.deleted)]);
  if(stamp===lastStamp){
   if(mode==='board')paintColumns();
   return;
@@ -196,7 +197,7 @@ function load(){
  projects=data.projects.map(p=>p.name).concat('个人计划');
  projectIds=data.projects.map(p=>p.id).concat('personal');
  human.name=data.account?.name||data.account?.computerName||'我';
- agents=data.bots.map(b=>({...b,role:b.brief,deleted:!!window.BotPatrol?.get(b.id)?.deleted})).concat(human);
+ agents=data.bots.map(b=>({...b,role:b.brief,deleted:!!window.BotProfile?.get(b.id)?.deleted})).concat(human);
  if(!currentId&&automatic)currentId=data.projects.find(hasCollaboration)?.id||'';
  project=Math.max(0,projectIds.indexOf(currentId));
  currentId=projectIds[project];
@@ -582,6 +583,123 @@ const billing=(()=>{
    (activeWorks.length?'<div class="ep-bill-grid">'+activeWorks.map(w=>workCard(w,p)).join('')+'</div>':'<div class="empty">这个项目本期暂无用量</div>')+
    (idle.length?'<details class="ep-bill-inactive"><summary>本期无用量的 Work（'+idle.length+'）</summary><div class="ep-bill-grid">'+idle.map(w=>workCard(w,p)).join('')+'</div></details>':'')+'</section>';
  }
+ // Quota windows are half-open. A reset partway through a local day
+ // splits that date between two bands, including on 23/25-hour days.
+ const endOf=c=>c.endAt??c.resetsAt;
+ const monthOf=d=>d.getFullYear()*12+d.getMonth();
+ const rangeText=c=>date(c.startAt)+' – '+date(endOf(c));
+ const usage=c=>Number.isFinite(c.usedPercent)?pct(c.usedPercent):'暂无记录';
+ function dayPosition(ms){
+  const d=new Date(ms),y=d.getFullYear(),m=d.getMonth(),n=d.getDate();
+  const start=+new Date(y,m,n);
+  return Date.UTC(y,m,n)/dayMs+(ms-start)/(new Date(y,m,n+1)-start);
+ }
+ const hues=[265,179,302,22,225,329];
+ function color(i){
+  const used=cycles[i].usedPercent;
+  if(!Number.isFinite(used))return '#d9dee8';
+  return 'oklch('+(91-.46*used)+'% '+(.045+.0011*used)+' '+hues[i%hues.length]+')';
+ }
+ function positionCalendar(){
+  const panel=$('.ep-calendar:popover-open');
+  if(!panel)return;
+  const trigger=$('[data-bill-period]').getBoundingClientRect();
+  const center=trigger.left+trigger.width/2;
+  panel.style.left=Math.max(8,Math.min(innerWidth-panel.offsetWidth-8,center-panel.offsetWidth/2))+'px';
+  panel.style.top=Math.max(8,Math.min(trigger.bottom+6,innerHeight-panel.offsetHeight-8))+'px';
+ }
+ function drawCalendar(panel,month){
+  const year=Math.floor(month/12),m=month%12,first=new Date(year,m,1);
+  const lead=(first.getDay()+6)%7,days=new Date(year,m+1,0).getDate();
+  const start=dayPosition(+first)-lead,today=new Date().toDateString();
+  const prev=month>monthOf(new Date(cycles.at(-1).startAt));
+  const next=month<monthOf(new Date(endOf(cycles[0])-1));
+  panel.dataset.month=month;
+  const arrow=(step,title,enabled)=>'<button type="button" class="icon" data-month-step="'+step+'" aria-label="'+title+'" '+(enabled?'':'disabled')+'>'+icon('chevron-right')+'</button>';
+  const cells=Math.ceil((days+lead)/7)*7;
+  const ranges=cycles.map((c,i)=>({i,a:dayPosition(c.startAt)-start,b:dayPosition(endOf(c))-start}))
+   .filter(r=>r.b>0&&r.a<cells&&r.b>r.a).reverse();
+  // Very short cycles also get a full-size touch target below the month.
+  const brief=ranges.filter(({a,b})=>b-a<.75).map(({i})=>{
+   const c=cycles[i];
+   return '<button type="button" data-cycle="'+i+'"><i style="background:'+color(i)+'"></i>'+rangeText(c)+' · '+usage(c)+'</button>';
+  }).join('');
+  let rows='';
+  for(let week=0;week<days+lead;week+=7){
+   let dates='',bands='';
+   for(let k=week;k<week+7;k++){
+    const d=new Date(year,m,1-lead+k);
+    const live=ranges.some(r=>r.a<k+1&&r.b>k);
+    dates+='<span class="'+(d.getMonth()!==m?'outside':live?'':'blank')+'"'+(d.toDateString()===today?' aria-current="date"':'')+'>'+d.getDate()+'</span>';
+   }
+   for(const {i,a,b} of ranges){
+    const left=Math.max(a-week,0),right=Math.min(b-week,7);
+    if(right<=left)continue;
+    const c=cycles[i],label=(i?'':'当前额度周，')+rangeText(c)+'，已用 '+usage(c);
+    const middle=(Math.max(0,a)+Math.min(cells,b))/2;
+    const labelWidth=Number.isInteger(c.usedPercent) ? 0.93 : 1.6;
+    const showValue=middle>=week&&middle<week+7&&right-left>=labelWidth;
+    bands+='<button type="button" data-cycle="'+i+'" aria-label="'+label+'" aria-pressed="'+(i===weeksAgo)+'"'+
+     ' style="left:'+left*100/7+'%;width:'+(right-left)*100/7+'%;--band:'+color(i)+'">'+
+     '<span class="'+(a<week?'continues ':'')+(b>week+7?'more ':'')+(c.usedPercent>=68?'dark':'')+'">'+
+     (showValue?usage(c):'')+'</span></button>';
+   }
+   rows+='<div class="ep-week">'+dates+bands+'</div>';
+  }
+  panel.innerHTML='<div class="ep-month">'+arrow(-1,'上个月',prev)+'<strong aria-live="polite">'+year+' 年 '+(m+1)+' 月</strong>'+
+   arrow(1,'下个月',next)+'<button type="button" data-cycle="0" class="ep-current">当前额度周</button></div>'+
+   '<div class="ep-week ep-weekdays" aria-hidden="true">'+Array.from('一二三四五六日',n=>'<span>'+n+'</span>').join('')+'</div>'+rows+
+   (brief?'<div class="ep-brief">'+brief+'</div>':'')+'<div class="ep-cycle-info" aria-live="polite"></div>'+
+   '<div class="ep-legend"><span>额度使用率</span>低<i></i>高</div>';
+  const preview=i=>{
+   const c=cycles[i],info=panel.querySelector('.ep-cycle-info');
+   info.innerHTML=c?'<i style="background:'+color(i)+'"></i>'+rangeText(c)+'<b>'+usage(c)+'</b>':'本月暂无额度记录';
+  };
+  const initial=ranges.find(r=>r.i===weeksAgo)??ranges.at(-1);
+  preview(initial?.i);
+  panel.onpointerover=panel.onfocusin=e=>{
+   const item=e.target.closest('[data-cycle]');
+   if(item)preview(+item.dataset.cycle);
+  };
+  panel.onpointerleave=()=>preview(initial?.i);
+  positionCalendar();
+ }
+ function updatePeriod(){
+  const trigger=$('[data-bill-period]'),panel=$('.ep-calendar');
+  trigger.disabled=!bill;
+  const startYear=bill&&new Date(bill.startAt).getFullYear(),endYear=bill&&new Date(endOf(bill)).getFullYear();
+  const caption=weeksAgo&&bill?startYear+'/'+date(bill.startAt).split(' ')[0]+' – '+
+   (startYear!==endYear?endYear+'/':'')+date(endOf(bill)).split(' ')[0]:'当前额度周';
+  trigger.querySelector('.cut').textContent=caption;
+  trigger.setAttribute('aria-label','选择账期，'+caption);
+  trigger.title=caption;
+  if(!bill){if(panel.matches(':popover-open'))panel.hidePopover();return}
+  const activeMonth=()=>monthOf(new Date(weeksAgo?endOf(bill)-1:Date.now()));
+  panel.onbeforetoggle=e=>{
+   if(e.newState==='open')drawCalendar(panel,activeMonth());
+  };
+  panel.ontoggle=()=>{
+   if(panel.matches(':popover-open')){
+    positionCalendar();
+    panel.querySelector('.ep-week [aria-pressed=true]')?.focus({preventScroll:true});
+   }
+  };
+  panel.onclick=e=>{
+   const button=e.target.closest('button');
+   if(!button)return;
+   if(button.hasAttribute('data-month-step')){
+    const step=+button.dataset.monthStep;
+    drawCalendar(panel,+panel.dataset.month+step);
+    (panel.querySelector('[data-month-step="'+step+'"]:enabled')||panel.querySelector('.ep-month button:enabled')).focus({preventScroll:true});
+   }else if(button.hasAttribute('data-cycle')){
+    panel.hidePopover();
+    billing.period(+button.dataset.cycle);
+    trigger.focus({preventScroll:true});
+   }
+  };
+  if(panel.matches(':popover-open'))drawCalendar(panel,+panel.dataset.month);
+ }
+ window.addEventListener('resize',positionCalendar);
  function paint(){
   if(!visible())return;
   const body=$('.ep-bill'),refresh=$('[data-ep="bill-refresh"]');
@@ -590,15 +708,7 @@ const billing=(()=>{
   columns=billSize();
   body.setAttribute('aria-busy',String(!!loading));refresh.disabled=!!loading;
   $('.ep-bill-time').textContent=loading?'读取中…':bill?date(bill.asOf,false)+' 更新':'';
-  const picker=$('[data-bill-period]');
-  picker.disabled=!!loading;
-  const shortDate=ms=>new Date(ms).toLocaleDateString('zh-CN',{year:'numeric',month:'2-digit',day:'2-digit'});
-  picker.innerHTML=cycles.length?cycles.map((cycle,i)=>{
-   const text=i===0?'当前额度周':shortDate(cycle.startAt)+' – '+shortDate(cycle.endAt);
-   return '<option value="'+i+'" '+(weeksAgo===i?'selected':'')+'>'+text+'</option>';
-  }).join(''):'<option>当前额度周</option>';
-  picker.disabled=!!loading||cycles.length<2;
-  picker.title=cycles.length===1?'本机暂无其他额度周记录':'选择额度周';
+  updatePeriod();
   body.innerHTML=bill?'<div class="ep-bill-inner">'+summary()+breakdown()+'</div>':
     failed?'<div class="empty" role="alert">暂时无法读取额度记录，请稍后重试。<div class="flex">'+btn('bill-refresh','重新读取','outline')+'</div></div>':
     '<div class="empty" role="status">正在读取账期额度和 Work 用量…</div>';
@@ -653,7 +763,7 @@ const billing=(()=>{
  const observer=new ResizeObserver(()=>{if(visible()&&columns!==billSize())paint()});
  observer.observe($('.studio'));
  return {refresh,show,stop,period(value){
-  if(loading||weeksAgo===value)return;
+  if(weeksAgo===value)return;
   if(!cycles[value])return;
   stop();selected=undefined;$('.ep-bill').scrollTop=0;
   choose(value);paint();
@@ -665,7 +775,9 @@ const billing=(()=>{
   if(i<0)return false;
   selectProject(i,false);return true;
  },view:()=>heading('用量账单','', '<div class="flex"><small class="ep-bill-time"></small>'+ib('bill-refresh','refresh','刷新账单')+'</div>')+
-   '<label class="ep-history">历史账单<select data-bill-period aria-label="选择账期"></select></label>'+
+   '<div class="ep-history">历史账单<button type="button" data-bill-period aria-label="选择账期" aria-haspopup="dialog" popovertarget="ep-calendar">'+
+   icon('calendar')+cut('当前额度周')+icon('chevron-down')+'</button>'+
+   '<div id="ep-calendar" class="ep-calendar" popover="auto" role="dialog" aria-label="选择额度周期"></div></div>'+
    '<div class="body ep-bill" aria-label="账期用量"></div>'};
 })();
 
@@ -930,7 +1042,6 @@ pop.addEventListener('input',e=>{
 });
 root.addEventListener('change',e=>{
  if(e.target.hasAttribute('data-ep-project'))changeProject(+e.target.value);
- if(e.target.hasAttribute('data-bill-period'))billing.period(+e.target.value);
  if(e.target.hasAttribute('data-bill-picker'))billing.selectProject(+e.target.value);
 });
 pop.addEventListener('submit',e=>{

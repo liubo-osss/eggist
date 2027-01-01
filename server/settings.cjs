@@ -78,8 +78,8 @@ class SettingsStore{
   validateState(clean(out.state));
   if(out.agentDesk!=null)require('./agent-desk.cjs').validate(out.agentDesk);
   if(out.botSessions!=null)require('./bot-sessions.cjs').validateArchive(out.botSessions);
-  if(out.botPatrol!=null)require('./bot-patrol.cjs').validate(out.botPatrol);
-  if(out.botWatch!=null)require('./bot-watch.cjs').validate(out.botWatch);
+  if(out.botPatrol!=null)require('./bot-profile.cjs').validate(out.botPatrol);
+  if(out.botWatch!=null)require('./bot-scope.cjs').validate(out.botWatch);
   for(const key of ["workProjects","workBoard","projectAI"])if(out[key]!==null&&(!out[key]||typeof out[key]!=="object"||out[key].version!==1||!Array.isArray(out[key].projects)))throw bad("WORK 或 AI 存档结构无效");
   for(const key of ["workBoard","projectAI"])if(out[key]!==null&&(!out[key].threads||typeof out[key].threads!=="object"||Array.isArray(out[key].threads)))throw bad("工作会话索引无效");
   for(const key of ["codex","chatgpt"])if(out[key]!==null&&(typeof out[key]!=="object"||Array.isArray(out[key])))throw bad("会话存档结构无效");

@@ -2,7 +2,7 @@
 const fs=require('node:fs'),path=require('node:path');
 const {randomUUID:uid,createHash}=require('node:crypto');
 const codec=require('./jsonl.cjs');
-const {scopeFor}=require('./bot-watch.cjs');
+const {scopeFor}=require('./bot-scope.cjs');
 const {secret}=require('./bot-memory.cjs');
 const {speak}=require('./bot-team-model.cjs');
 const check=(v,msg='请检查表单内容')=>{if(!v)throw Object.assign(Error(msg),{httpStatus:409});};
@@ -67,8 +67,8 @@ class Team {
   }
   save(d){codec.write(this.file(d.scope),d);}
   roster(scope){
-    const patrol=this.store.patrol,db=patrol.read(),desk=this.store.desk.read();
-    const bots=desk.bots.map(b=>({...b,entry:patrol.entry(scope,b.id,db)})).filter(b=>!b.entry.deleted&&b.entry.config.enabled);
+    const profiles=this.store.profiles,db=profiles.read(),desk=this.store.desk.read();
+    const bots=desk.bots.map(b=>({...b,entry:profiles.entry(scope,b.id,db)})).filter(b=>!b.entry.deleted&&b.entry.config.enabled);
     return {bots,people:[...bots,...roles],desk};
   }
   projects(account){
@@ -95,15 +95,6 @@ class Team {
   overview(d,roster,account){
     const {bots}=roster;
     const primary=bots.find(b=>b.id===d.primary);
-    const alerts=new Map();
-    if(primary){
-      const projects=this.projects(account);
-      for(const b of bots)for(const item of b.entry.items){
-        if(item.read||!projects.some(p=>p.id===item.project&&p.generation===item.generation))continue;
-        if(!alerts.has(item.id))alerts.set(item.id,{id:item.id,title:item.title,why:item.why,group:item.group,from:[]});
-        alerts.get(item.id).from.push(b.name);
-      }
-    }
     const offers=[];
     const offer=(key,name,reason,trigger,steps)=>{
       if(!d.ignored.includes(key)&&!d.skills.some(x=>x.offer===key))offers.push({key,name,reason,trigger,steps});
@@ -116,16 +107,16 @@ class Team {
     }
     const last=d.groups.find(g=>g.messages.filter(x=>x.by==='user').length>=2);
     if(primary&&last)offer('review','双向评审','「'+last.name+'」已经有多轮讨论，可以把评审方法留作下次使用。','manual','先说明方案的主要收益，再提出有依据的反对意见，最后给出一个可验证的决定和验证办法。');
-    return {alerts:[...alerts.values()],offers};
+    return {offers};
   }
   view(scope,account,brief=false){
     const d=this.read(scope),{bots,desk}=this.roster(scope);
-    const {alerts,offers}=this.overview(d,{bots,desk},account);
+    const {offers}=this.overview(d,{bots,desk},account);
     const live=d.runs.filter(r=>r.status==='running');
-    const counts={active:live.length,unread:d.runs.filter(r=>!r.read&&r.status!=='running').length,suggested:offers.length,alerts:alerts.length};
+    const counts={active:live.length,unread:d.runs.filter(r=>!r.read&&r.status!=='running').length,suggested:offers.length};
     const primary=bots.some(b=>b.id===d.primary)?d.primary:'';
     if(brief)return {scope,primary,counts};
-    return {scope,primary,counts,alerts,offers,bots:bots.map(({id,name,avatar})=>({id,name,avatar})),roles,
+    return {scope,primary,counts,offers,bots:bots.map(({id,name,avatar})=>({id,name,avatar})),roles,
       skills:d.skills.map(({seen,...s})=>s),groups:d.groups,runs:d.runs.map(r=>({...r,...this.jobs.get(r.id)?.progress}))};
   }
   preview(account,key){
@@ -198,7 +189,7 @@ class Team {
         const offer=this.overview(d,roster,account).offers.find(o=>o.key===b.offer);
         check(!b.offer||offer,'这条建议已被处理');
         const source=b.source===true||['needs','done','failed'].includes(b.trigger);
-        check(!source||bot.entry.config.source!=='none','请先启用该 Bot 的近期 Work 连接器');
+        check(!source||bot.entry.config.source!=='none','该 Bot 未获准读取近期 Work');
         const fields={name:clean(b.name,50),steps:clean(b.steps,4000),bot:b.bot,trigger:b.trigger,time:b.time,source,enabled,
           slot:slot(b.trigger,b.time,Date.now()),seen:enabled&&source?this.works(account,bot,desk).map(x=>x.event):[]};
         if(skill)Object.assign(skill,fields);
@@ -208,7 +199,7 @@ class Team {
       case 'run':{
         check(skill&&!locked(skill.id),'该技能不存在或正在运行');
         const bot=requireBot(skill.bot);
-        check(!skill.source||bot.entry.config.source!=='none','工作连接器已关闭');
+        check(!skill.source||bot.entry.config.source!=='none','未获准读取近期 Work');
         return this.launch(d,account,skill,[{id:bot.id}],{prompt:b.text?clean(b.text,8000):'按技能要求执行一次。',steps:skill.steps,
           works:skill.source?this.works(account,bot,desk).slice(0,20):undefined});
       }

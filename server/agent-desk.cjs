@@ -188,6 +188,7 @@ class AgentDesk {
     const d=this.read(),p=this.projects().find(x=>x.id===b.project);
     const w=p?.works.find(x=>x.key===b.key);
     const bot=d.bots.find(x=>x.id===b.bot);
+    let origin,editedBot;
     if(b.action==='open'){
       check(p && (!b.key || w),'找不到项目或对话');
       await this.verify(p,w);
@@ -224,13 +225,19 @@ class AgentDesk {
       check(name && !d.bots.some(x=>x!==bot && x.name.toLowerCase()===name.toLowerCase()),'请输入不重复的 Bot 名称');
       check(brief,'请填写 Bot 的职责');
       check(bot||d.bots.length<50,'最多添加 50 个 Bot');
-      const home=b.key?w?.key:'';
-      check(!b.key||home,'请选择有效的主聊天');
-      check(!home||!d.bots.some(x=>x!==bot&&x.home===home),'这条主聊天已绑定其他 Bot');
+      check(bot||b.origin,'请绑定 Codex 项目或已有 Work');
+      check(bot||b.key===undefined,'请通过 Codex 主 Work 绑定');
+      const home=bot?.home||'';
       const avatar=avatars.resolve(b.avatar??bot?.avatar).id;
       const priorColor=avatar===avatars.resolve(bot?.avatar).id?bot?.avatarColor:undefined;
       const item={name,brief,home,avatar,avatarColor:avatars.color(avatar,b.avatarColor??priorColor)};
-      if(bot)Object.assign(bot,item);else d.bots.push({id:randomUUID(),...item});
+      if(b.origin!==undefined){
+        check(!bot&&!b.key&&this.primary,'只能在添加 Bot 时选择主 Work 的来源');
+        origin=await this.primary.prepare(b.origin);
+        check(b.revision===this.manager.revision()+'-'+this.read().revision,'工作区已更新，请刷新后重试',409);
+      }
+      editedBot=bot?.id||randomUUID();
+      if(bot)Object.assign(bot,item);else d.bots.push({id:editedBot,...item});
     } else if(b.action==='home'){
       check(p && (!b.key||w),'请选择本项目的对话');
       if(w)d.homes[p.id]=w.key;else delete d.homes[p.id];
@@ -262,7 +269,7 @@ class AgentDesk {
         this.sending.add(w.key);
         try{
           await this.verify(p,w,true);
-          const policy=this.patrol?.require(this.manager.index().find(x=>x.id===p.id)?.account,bot.id);
+          const policy=this.profiles?.require(this.manager.index().find(x=>x.id===p.id)?.account,bot.id);
           check(!policy?.config.readOnly,'只读 Bot 不可向原工作排队');
           check(this.read().revision===d.revision,'交接内容已变化，请重试',409);
           const requestId=randomUUID();
@@ -291,8 +298,25 @@ class AgentDesk {
       } else check(false,'未知操作');
     }
     d.revision++;
-    codec.write(this.file,d);
-    return this.snapshot();
+    // No await between the revision check, reservation and desk write. Only
+    // create a native Work after the Bot has a durable identity.
+    const reserved=origin&&this.primary.save(origin.scope,editedBot,undefined,origin.row);
+    try{codec.write(this.file,d);}
+    catch(error){
+      if(reserved)this.primary.save(origin.scope,editedBot,reserved,null);
+      throw error;
+    }
+    if(!editedBot||!this.primary)return this.snapshot();
+    let warnings=[];
+    try{
+      if(origin?.row.phase==='planned'){
+        const result=await this.primary.open(origin.account,origin.scope,editedBot);
+        warnings=result.warnings;
+      }else warnings=this.primary.sync({bot:editedBot});
+    }catch(e){
+      warnings=[e.httpStatus?e.message:origin?.row.phase==='planned'?'已保存 Bot，请检查 Codex 后点击它继续创建主 Work':'已保存 Bot，配置同步未完成，请重新打开 Bot'];
+    }
+    return {...this.snapshot(),botNotice:warnings[0]};
   }
 }
 module.exports={AgentDesk,summarize,validate};

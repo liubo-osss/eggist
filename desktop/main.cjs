@@ -271,6 +271,28 @@ ipcMain.handle('eggist-tiny',(event,value)=>{
 });
 const {launcher:chatGPTLauncher,createTarget}=require('./chatgpt-target.cjs');
 const chatGPTTarget=createTarget(app.getPath('userData'));
+let hookSetupPending=false;
+ipcMain.handle('eggist-bot-hook',async event=>{
+ validateSender(event);
+ if(hookSetupPending||!win.isVisible()||!win.isFocused()||!app.isPackaged||process.platform!=='win32')return 'unavailable';
+ hookSetupPending=true;
+ try{
+  return await require('./bot-hook-setup.cjs').setup({
+   home:path.resolve(process.env.CODEX_HOME||path.join(os.homedir(),'.codex')),
+   runtime:path.join(process.resourcesPath,'runtime','node.exe'),
+   confirm:async()=>{
+    const choice=await dialog.showMessageBox(win,{
+      type:'question',message:'允许 Eggist 添加 Bot 自动同步？',
+      detail:'将在当前用户的 Codex hooks.json 中添加一条 UserPromptSubmit 钩子。已有文件会先备份。\n\n每次发消息时，本机脚本会检查对话和目录，仅向绑定的 Bot 提供职责和技能，不保存你的消息。\n\n接下来请在 Codex 设置 → Hooks 中审核并信任 bot-prompt-hook.cjs。',
+      buttons:['允许并前往 Codex','暂不开启'],defaultId:1,cancelId:1
+    });
+    validateSender(event);
+    return choice.response===0;
+   },
+   open:()=>chatGPTTarget.settings()
+  });
+ }finally{hookSetupPending=false;}
+});
 ipcMain.handle('eggist-chatgpt-target',(event,value)=>{
  validateSender(event);
  return chatGPTTarget.channel(value);
