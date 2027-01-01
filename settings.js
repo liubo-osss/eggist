@@ -1,6 +1,6 @@
 (function(root){
  "use strict";
- const KEY="eggist.preferences.v1",defaults={language:"system",defaultChatModel:"",defaultAgent:"chatgpt"};
+ const KEY="eggist.preferences.v1",defaults={language:"system"};
  let value={...defaults};try{value={...defaults,...JSON.parse(localStorage.getItem(KEY)||"{}")};}catch{}
  const base=location.protocol==="file:"?"http://localhost:41783":"";
  const request=async(route,body,method=body?"POST":"GET")=>{
@@ -33,10 +33,8 @@
  }
  const copy={
   settings:["设置","Settings"],general:["通用","General"],language:["界面语言","Language"],system:["跟随系统","System default"],ai:["AI","AI"],
-  model:["默认对话模型","Default chat model"],agent:["默认 Agent 平台","Default agent platform"],
-  effect:["只影响之后新建的对话和 Work，已有的不变。","Applies to new chats and Work only. Existing ones stay as they are."],
   data:["数据与存档","Data & saves"],local:["本机存档","Local save"],saved:["已保存到本机","Saved locally"],browser:["仅保存在浏览器","Saved in browser"],
-  export:["导出存档","Export save"],exportButton:["导出","Export"],exportHint:["Eggist JSONL 整库，含原生会话、白板和附件，仅与可信的人分享","Eggist JSONL with sessions, boards and media. Share only with trusted people."],
+  export:["导出存档","Export save"],exportButton:["导出","Export"],exportHint:["Eggist JSONL 整库，含项目、原生会话、附件及历史存档，仅与可信的人分享","Eggist JSONL with projects, sessions, media and previous saves. Share only with trusted people."],
   import:["导入存档","Import save"],importHint:["从 Eggist .jsonl 整库恢复，会替换当前数据","Restore an Eggist .jsonl archive. Replaces current data."],choose:["选择文件…","Choose file…"],
   clear:["清空本机数据","Clear local data"],clearButton:["清空…","Clear…"],clearHint:["删除全部项目和用量记录，偏好设置保留","Deletes all projects and usage records. Preferences are kept."],
   footer:["先有蛋 Eggist · v0.9.4 · 本地优先","Eggist · v0.9.4 · Local-first"],done:["完成","Done"],cancel:["取消","Cancel"],back:["返回","Back"],close:["关闭","Close"],
@@ -63,24 +61,24 @@
  const esc=s=>String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
  const ico=name=>'<svg aria-hidden="true"><use href="#i-'+name+'"/></svg>';
  const bytes=n=>!Number.isFinite(n)?"—":n>=1024*1024?(n/1024/1024).toFixed(1)+" MB":(n/1024).toFixed(1)+" KB";
- let dialog=null,screen="main",menu=null,models=[],health=null,storage=null,preview=null,fileInfo=null,busy=false,notice="",lastFocus=null,checking=false;
+ let dialog=null,screen="main",menu=null,health=null,storage=null,preview=null,fileInfo=null,busy=false,notice="",lastFocus=null,checking=false;
  let probeVersion=0,translatePending=false,observer=null;
  const originals=new WeakMap();
- const staticUI={"首页":"Home","项目":"Projects","白板":"Board","对话":"Chat","成果库":"Results","工作区":"Workspace","双栏":"Split view","设置":"Settings","已用":"Used","刷新 Codex 额度和工作记录":"Refresh Codex usage and work records","已保存到本机":"Saved locally","已保存到本地":"Saved locally","新建项目":"New project","新建对话":"New chat","发送 (Enter)":"Send (Enter)","收起侧栏":"Collapse sidebar","展开侧栏":"Expand sidebar","查找 IDEA":"Find an idea","查找 IDEA ⌘F":"Find an idea ⌘F","选择":"Select","抓手":"Pan","放大":"Zoom in","缩小":"Zoom out","撤销":"Undo","重做":"Redo","今天我们要调研些什么？":"What would you like to explore?","描述这项工作…":"Describe this task…","开始工作":"Start work","项目内修改":"Project changes","只读":"Read only","选择工作项目":"Choose a work project","工作内容":"Work prompt","暂无项目":"No projects","今天，想探索什么？":"What would you like to explore today?"};
+ const staticUI={"首页":"Home","设置":"Settings","已用":"Used","刷新 Codex 额度和工作记录":"Refresh Codex usage and work records","收起侧栏":"Collapse sidebar","展开侧栏":"Expand sidebar"};
  function translateApp(){
   if(!root.document)return;
   document.documentElement.lang=language();
-  const targets=document.querySelectorAll(".side-nav,.project-child,.topbar,.board-controls,#save-text,.sidebar-foot,.sidebar-open-button,#dock,.chat-empty h1,#wb-composer");
+  const targets=document.querySelectorAll(".side-nav,.sidebar-foot,.sidebar-open-button");
   for(const target of targets){
    const walker=document.createTreeWalker(target,NodeFilter.SHOW_TEXT);
    while(walker.nextNode()){
-    const n=walker.currentNode;if(n.parentElement?.closest(".p-name,#crumb>b,.project-thread,.m-name,.wb-path,.user-name,[contenteditable],.card,.msg,.wb-detail"))continue;
+    const n=walker.currentNode;
     const raw=n.textContent.trim(),source=originals.get(n)||(Object.hasOwn(staticUI,raw)?raw:null);if(!source)continue;
     originals.set(n,source);const next=language()==="en"?staticUI[source]:source;if(n.textContent!==next)n.textContent=next;
    }
   }
   for(const el of document.querySelectorAll("button[aria-label],button[title],textarea[placeholder],input[type=search][placeholder]")){
-   if(el.closest(".egg-settings,.card,.project-thread"))continue;
+   if(el.closest(".egg-settings"))continue;
    for(const attr of ["aria-label","title","placeholder"]){const raw=el.getAttribute(attr);if(!raw)continue;el._eggI18n ||= {};const source=el._eggI18n[attr]||(Object.hasOwn(staticUI,raw)?raw:null);if(source){el._eggI18n[attr]=source;const next=language()==="en"?staticUI[source]:source;if(raw!==next)el.setAttribute(attr,next);}}
   }
  }
@@ -94,19 +92,13 @@
   finally{busy=false;render();}
  }
  async function hydrate(){try{value={...defaults,...await request("preferences")};localStorage.setItem(KEY,JSON.stringify(value));}catch{}translateSoon();return get();}
- function defaultChatSelection(fallback={}){return value.defaultChatModel?{kind:"chat",provider:"deepseek",modelId:value.defaultChatModel,effort:null}:fallback;}
- function payload(){
-  return {dataVersion:2,storageEpoch:Store.state.storageEpoch,projects:Store.snapshotProjects(),activeProjectId:Store.state.activeProjectId,usage:structuredClone(Store.state.usage),notifications:structuredClone(Store.state.notifications),modelId:Store.state.modelId,aiSelection:Store.state.aiSelection,savedAt:new Date().toISOString()};
- }
- function isBusy(){return !!Store.state.generating||Store.state.projects.some(p=>p.board.cards.some(c=>c.work?.runId||c.aiBinding?.runId||c.messages?.some(m=>m.pending)));}
- async function flush(){if(isBusy())throw Error(tr("busy"));return await Store.flush();}
+ function requireIdle(){if(root.BotRoom?.isBusy())throw Error(tr("busy"));}
  async function probe(){
   const version=++probeVersion;checking=true;render();
-  const result=await Promise.allSettled([Api.listModels(),fetch(base+"/work-projects/health",{cache:"no-store",signal:AbortSignal.timeout(20000)}).then(r=>r.json()),request("storage")]);
+  const result=await Promise.allSettled([fetch(base+"/work-projects/health",{cache:"no-store",signal:AbortSignal.timeout(20000)}).then(r=>r.json()),request("storage")]);
   if(version!==probeVersion)return;
-  models=result[0].status==="fulfilled"&&result[0].value.status==="ready"?result[0].value.data:[];
-  health=result[1].status==="fulfilled"?result[1].value:{connected:false};
-  storage=result[2].status==="fulfilled"?result[2].value:null;
+  health=result[0].status==="fulfilled"?result[0].value:{connected:false};
+  storage=result[1].status==="fulfilled"?result[1].value:null;
   checking=false;render();
  }
  function button(label,action,cls="",icon=""){return '<button type="button" data-setting-action="'+action+'" class="es-button '+cls+'"'+(busy?" disabled":"")+'>'+(icon?ico(icon):"")+esc(label)+'</button>';}
@@ -114,8 +106,8 @@
  function subtitle(text,kind=""){return '<small class="es-sub '+kind+'">'+esc(text)+'</small>';}
  function dropdown(kind,text,disabled=false){return '<div class="es-dropdown-host"><button type="button" class="es-select" data-setting-menu="'+kind+'" aria-expanded="'+(menu===kind)+'" aria-label="'+esc(tr(kind))+'"'+(disabled||busy?" disabled":"")+'><span>'+esc(text)+'</span>'+ico("chevron-down")+'</button>'+(menu===kind?options(kind):"")+'</div>';}
  function options(kind){
-  const choices=kind==="language"?[["system",tr("system")],["zh-CN","简体中文"],["en","English"]]:kind==="model"?models.map(m=>[m.id,m.name||m.id]):[["chatgpt","ChatGPT",!health?.connected],["codex","Codex",!health?.connected]];
-  const selected=kind==="language"?value.language:kind==="model"?(value.defaultChatModel||Store.state.modelId||models[0]?.id):value.defaultAgent;
+  const choices=[["system",tr("system")],["zh-CN","简体中文"],["en","English"]];
+  const selected=value.language;
   return '<div class="es-options" role="menu" aria-label="'+esc(tr(kind))+'">'+choices.map(([id,label,disabled])=>'<button type="button" role="menuitemradio" aria-checked="'+(selected===id)+'" data-setting-choice="'+kind+'" data-value="'+esc(id)+'"'+(disabled?" disabled":"")+'>'+esc(label)+(selected===id?ico("check"):disabled?'<small>'+esc(tr("needsLogin"))+'</small>':"")+'</button>').join("")+(kind!=="language"?'<div class="es-menu-line"></div>'+button(tr("refresh"),"recheck","","refresh"):"")+'</div>';
  }
  let chatGPTChannel=null,chatGPTMessage="",chatGPTError=false,channelVersion=0;
@@ -146,21 +138,18 @@
   }finally{busy=false;render();}
  }
  function main(){
-  const chosen=models.find(m=>m.id===value.defaultChatModel);
-  const modelName=chosen?.name||chosen?.id||value.defaultChatModel||models[0]?.name||models[0]?.id||tr("unselected");
-  const mStatus=checking?subtitle(tr("checking")):models.length?'<small class="es-sub is-ready">● '+esc(language()==="en"?"Connected · "+models.length+" models":"已连接 · "+models.length+" 个模型")+'</small>':'<small class="es-sub is-offline">● '+esc(tr("offline"))+' · <button type="button" data-setting-action="recheck">'+esc(tr("refresh"))+'</button></small>'+subtitle(tr("offlineHint"));
-  const aStatus=checking?subtitle(tr("checking")):health?.connected?'<small class="es-sub is-ready">● '+esc((value.defaultAgent==="codex"?"Codex":"ChatGPT")+" "+tr("ready"))+'</small>':'<small class="es-sub">● '+esc(tr("noAgent"))+' · <button type="button" data-setting-action="recheck">'+esc(tr("refresh"))+'</button></small>';
+  const aStatus=subtitle(tr(checking?"checking":health?.connected?"ready":"noAgent"),health?.connected?"is-ready":"");
   let localBytes=0;try{for(let i=0;i<localStorage.length;i++){const key=localStorage.key(i);if(key.startsWith("eggist"))localBytes+=(key.length+(localStorage.getItem(key)||"").length)*2;}}catch{}
   const nearFull=localBytes>4*1024*1024;
-  const localRight='<div class="es-storage-state">'+(!nearFull?'<span class="es-badge '+(storage?.exists?"is-green":"")+'">'+ico("check")+esc(tr(storage?.exists?"saved":"browser"))+'</span>':'')+'<span>'+esc(bytes(nearFull?localBytes:storage?.exists?storage.bytes:new Blob([JSON.stringify(payload())]).size))+(nearFull?" / ~5 MB":"")+'</span></div>';
+  const localRight='<div class="es-storage-state">'+(!nearFull?'<span class="es-badge '+(storage?.exists?"is-green":"")+'">'+ico("check")+esc(tr(storage?.exists?"saved":"browser"))+'</span>':'')+'<span>'+esc(bytes(nearFull?localBytes:storage?.exists?storage.bytes:localBytes))+(nearFull?" / ~5 MB":"")+'</span></div>';
   return '<div class="es-groups"><section><p class="es-label">'+esc(tr("general"))+'</p><div class="es-card">'+chatGPTField()+field(tr("language"),"",dropdown("language",value.language==="system"?tr("system"):value.language==="en"?"English":"简体中文"))+'</div></section>'+
-   '<section><p class="es-label">AI</p><div class="es-card">'+(root.eggistSetup?field(language()==='en'?'AI connections':'AI 连接','',button(language()==='en'?'Configure':'配置','connections')):'')+field(tr("model"),mStatus,dropdown("model",modelName,checking||!models.length))+field(tr("agent"),aStatus,dropdown("agent",health?.connected?(value.defaultAgent==="codex"?"Codex":"ChatGPT"):tr("unselected"),checking||!health?.connected))+'</div><p class="es-note">'+esc(tr("effect"))+'</p></section>'+
+   '<section><p class="es-label">AI</p><div class="es-card">'+(root.eggistSetup?field(language()==='en'?'AI connections':'AI 连接','',button(language()==='en'?'Configure':'配置','connections')):'')+field("Codex",aStatus,button(tr("refresh"),"recheck"))+'</div></section>'+
    '<section><p class="es-label">'+esc(tr("data"))+'</p><div class="es-card">'+field(tr("local"),nearFull?subtitle(tr("nearFull")):"",localRight)+(nearFull?'<div class="es-meter"><span style="width:'+Math.min(100,localBytes/(5*1024*1024)*100)+'%"></span></div>':'')+
    (storage?.sessions?.length?field(tr("native"),subtitle(tr("nativeHint"))+'<select aria-label="'+esc(tr("native"))+'" id="es-native" style="width:100%;max-width:290px">'+storage.sessions.map(n=>'<option value="'+esc(n)+'">'+esc(n.slice(8,27).replace('T',' ')+' · '+n.slice(-14,-6))+'</option>').join('')+'</select>',button("JSONL","native")):"")+
    field(tr("export"),subtitle(tr("exportHint")),button(tr("exportButton"),"export","","download"))+field(tr("import"),subtitle(tr("importHint")),button(tr("choose"),"choose","","file-import"))+
    field(tr("clear"),subtitle(tr("clearHint")),button(tr("clearButton"),"clear","is-danger","trash"))+'</div></section></div>';
  }
- function countsHTML(counts){return '<div class="es-card es-counts">'+[["projects","projects"],["usage","usage"],["notifications","notifications"]].map(([name,key])=>field(tr(name),"",'<span>'+Number(counts?.[key]||0)+(language()==="en"?"":key==="projects"?" 个":" 条")+'</span>')).join("")+'</div>';}
+ function countsHTML(counts){return '<div class="es-card es-counts">'+[["projects","workProjects"],["usage","usage"],["notifications","notifications"]].map(([name,key])=>field(tr(name),"",'<span>'+Number(counts?.[key]||0)+(language()==="en"?"":key==="workProjects"?" 个":" 条")+'</span>')).join("")+'</div>';}
  function importScreen(){
   const bad=screen==="invalid";
   const meta=fileInfo||{};
@@ -175,7 +164,7 @@
   const oldBody=dialog.querySelector(".es-body"),scroll=oldBody?.scrollTop||0;
   const active=document.activeElement,focusMenu=dialog.contains(active)?active.dataset.settingMenu||active.dataset.settingChoice:null,focusAction=dialog.contains(active)?active.dataset.settingAction:null;
   const title=screen==="main"?tr("settings"):screen==="clear"?tr("clear"):tr("importTitle");
-  let content=screen==="main"?main():screen==="clear"?clearScreen():screen==="import"||screen==="invalid"?importScreen():'<div class="es-success"><span>'+ico("check")+'</span><h2>'+esc(tr("imported"))+'</h2><p>'+esc(tr("importFinish",{n:preview?.counts.projects||0}))+'</p></div>';
+  let content=screen==="main"?main():screen==="clear"?clearScreen():screen==="import"||screen==="invalid"?importScreen():'<div class="es-success"><span>'+ico("check")+'</span><h2>'+esc(tr("imported"))+'</h2><p>'+esc(tr("importFinish",{n:preview?.counts.workProjects||0}))+'</p></div>';
   const footerText=screen==="main"||screen==="success"?tr("footer"):screen==="clear"?tr("destructive"):screen==="invalid"?tr("invalidHint"):tr("localOnly");
   const actions=screen==="main"?button(tr("done"),"close","is-primary"):screen==="success"?button(tr("done"),"finish-import","is-primary"):screen==="clear"?button(tr("cancel"),"back")+button(tr("clear"),"confirm-clear","is-danger-solid"):screen==="invalid"?button(tr("back"),"back")+button(tr("retryFile"),"choose","is-primary","file-import"):button(tr("cancel"),"back")+button(tr("replace"),"confirm-import","is-primary");
   dialog.innerHTML='<header class="es-header">'+(screen!=="main"&&screen!=="success"?'<button type="button" class="es-back" data-setting-action="back" aria-label="'+esc(tr("back"))+'">'+ico("chevron-left")+'</button>':"")+'<h1 id="egg-settings-title">'+esc(title)+'</h1><button type="button" class="es-close" data-setting-action="close" aria-label="'+esc(tr("close"))+'">'+ico("x")+'</button></header><div class="es-body">'+content+(notice&&screen!=="invalid"?'<div class="es-notice" role="status">'+esc(notice)+'</div>':'')+'</div><footer class="es-footer"><small>'+esc(footerText)+'</small><div>'+actions+'</div></footer><input type="file" accept=".jsonl,application/x-ndjson" class="es-file-input" hidden>';
@@ -187,18 +176,18 @@
  async function readFile(file){
   if(busy)return;menu=null;fileInfo={name:file.name,size:file.size};preview=null;notice="";busy=true;
   try{
-   await flush();
+   requireIdle();
    const r=await fetch(base+"/settings/import/preview",{method:"POST",headers:{"Content-Type":"application/x-ndjson"},body:file});
    const data=await r.json();
    if(!r.ok)throw Error(tr("badJson"));
-   Store.prepareSnapshot(data.state);delete data.state;preview=data;screen="import";
+   delete data.state;preview=data;screen="import";
   }catch(e){screen="invalid";notice=errorText(e.message);}
   finally{busy=false;render();}
  }
  async function exportSave(){
   if(busy)return;busy=true;menu=null;notice="";render();
   try{
-   await flush();
+   requireIdle();
    const response=await fetch(base+"/settings/export",{method:"POST",cache:"no-store"});
    if(!response.ok)throw Error((await response.json()).message);
    const blob=await response.blob();
@@ -219,16 +208,15 @@
   }
   if(name==="export")return exportSave();
   if(name==="recheck"){menu=null;return probe();}
-  if(name==="clear"){menu=null;await flush();storage=await request("storage");screen="clear";notice="";render();return;}
+  if(name==="clear"){menu=null;requireIdle();storage=await request("storage");screen="clear";notice="";render();return;}
   if(name==="finish-import"){location.reload();return;}
   if(name==="confirm-import"||name==="confirm-clear"){
-   if(busy)return;if(isBusy())throw Error(tr("busy"));busy=true;render();
+   if(busy)return;requireIdle();busy=true;render();
    try{
-    // The preview revision was captured after a flush. Do not enqueue another save here.
-    const result=await request(name==="confirm-import"?"import/confirm":"clear",name==="confirm-import"?{token:preview.token}:{revision:storage.revision});
+    await request(name==="confirm-import"?"import/confirm":"clear",name==="confirm-import"?{token:preview.token}:{revision:storage.revision});
     root.dispatchEvent(new Event("eggist-reset"));
     if(name==="confirm-clear"){for(const key of Object.keys(localStorage))if(key.startsWith("eggist")&&key!==KEY)localStorage.removeItem(key);}
-    Store.replaceSnapshot(result.state);
+    if(name==="confirm-import")await root.AgentDesk?.refresh();
     if(name==="confirm-import"){screen="success";notice="";}else location.reload();
    }finally{busy=false;render();}
   }
@@ -240,7 +228,7 @@
     const b=e.target.closest("[data-setting-action]"),drop=e.target.closest("[data-setting-menu]"),choice=e.target.closest("[data-setting-choice]");
     if(b){action(b.dataset.settingAction).catch(error=>{notice=error.message;render();});return;}
     if(drop){menu=menu===drop.dataset.settingMenu?null:drop.dataset.settingMenu;render();dialog.querySelector('[data-setting-menu="'+drop.dataset.settingMenu+'"]')?.focus();return;}
-    if(choice){const key={language:"language",model:"defaultChatModel",agent:"defaultAgent"}[choice.dataset.settingChoice];menu=null;set({[key]:choice.dataset.value});return;}
+    if(choice){menu=null;set({language:choice.dataset.value});return;}
     if(!e.target.closest(".es-dropdown-host")&&menu){menu=null;render();}
    });
    dialog.addEventListener("keydown",e=>{
@@ -256,7 +244,7 @@
   }
   dialog.showModal();render();dialog.querySelector(".es-body").scrollTop=0;probe();
  }
- root.AppPreferences={get,set,language,tr,defaultChatSelection,hydrate,translateApp};
+ root.AppPreferences={get,set,language,tr,hydrate,translateApp};
  root.AppSettings={open,probe};
  let storageCheck=null;
  window.addEventListener("eggist-disk-saved",()=>{if(!dialog?.open||storageCheck)return;storageCheck=request("storage").then(data=>{storage=data;render();}).catch(()=>{}).finally(()=>storageCheck=null);});

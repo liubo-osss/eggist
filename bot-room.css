@@ -1,4 +1,3 @@
-body[data-view=bots] #topbar{display:none}
 #tiny-bot-nav{display:none}
 /* Keep the parent mounted so both scrollable lists retain their positions. */
 body.is-tiny.tiny-bot-open[data-view=bots] #app #sidebar{visibility:hidden;pointer-events:none}

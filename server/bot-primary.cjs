@@ -79,7 +79,7 @@ class PrimaryIndex{
         const state=field==='needs'?'needs':field==='active'?'running':field==='completed'?'done':
           field==='ended'&&['failed','stopped'].includes(t.outcome)?t.outcome:field;
         states.set(t.id,{bot,id:t.id,scope:scopes.get(t.id),state,attention:t.attention,at:t.at,startedAt:t.startedAt,
-          unread:snapshot.unreadById?.[t.id]===true});
+          unread:snapshot.unreadById?.[t.id]});
         return false;
       });
     }
