@@ -1,7 +1,8 @@
 'use strict';
 window.createWorkspaceDesktop=function(){
  const native=window.eggistDesk?.workspaceDesktop;
- let pane,stream,timer,mirror,epoch=0,source=null,live=false,job=0,working=false;
+ const desktopName='GPT 的桌面（测试版）';
+ let pane,stream,timer,unsubscribe,revision=0,epoch=0,source=null,live=false,job=0,working=false;
  const get=s=>pane.querySelector(s);
  const by=key=>get('[data-screen="'+key+'"]');
  const button=(id,text,cls='outline')=>'<button type="button" data-screen="'+id+'" class="'+cls+'">'+text+'</button>';
@@ -9,17 +10,13 @@ window.createWorkspaceDesktop=function(){
   return '<div class="body scroll ep-desktops">'+
    '<div class="ed-switch" aria-label="选择桌面" role="group">'+
    '<button type="button" data-screen="home"><span class="ed-tile ed-local"></span><span><b>我的桌面</b><small>返回本机工作</small></span></button>'+
-   '<button type="button" data-screen="gpt"><span class="ed-tile ed-ai"><img src="./assets/models/openai.svg" alt=""></span><span><b>GPT 的桌面</b><small class="ed-state">未连接</small></span></button></div>'+
-   '<section class="ed-stage" aria-label="GPT 桌面预览">'+
-   '<div class="ed-bar"><div class="flex"><i class="dot"></i><b>GPT 的桌面</b><small class="ed-name cut"></small></div>'+
+   '<button type="button" data-screen="gpt"><span class="ed-tile ed-ai"><img src="./assets/models/openai.svg" alt=""></span><span><b>'+desktopName+'</b><small class="ed-state">未连接</small></span></button></div>'+
+   '<div class="ed-shelf" hidden><div class="ed-list" aria-label="应用桌面"></div>'+button('add','添加应用')+'</div>'+
+   '<section class="ed-stage" aria-label="'+desktopName+'预览">'+
+   '<div class="ed-bar"><div class="flex"><i class="dot"></i><b>'+desktopName+'</b><small class="ed-name cut"></small></div>'+
     '<div class="ed-actions">'+button('folders','文件夹')+button('pip','小窗')+button('full','全屏查看')+button('back','返回我的桌面')+'</div></div>'+
    '<div class="ed-frame"><video muted autoplay playsinline hidden></video><img class="ed-shot" alt="GPT 桌面画面" hidden>'+
-   '<div class="ed-welcome"><h2>连接 GPT 的桌面</h2><p></p><div class="ed-actions">'+(native?button('chrome','连接 Chrome','primary'):'')+button('connect',native?'选择应用窗口':'选择窗口')+'</div></div>'+
-   '<div class="ed-pair" hidden><h3>连接常用的 Chrome</h3>'+
-    '<p>首次使用请在 chrome://extensions 中打开开发者模式，选择「加载已解压的扩展程序」，载入下方目录。</p>'+
-    button('chrome-folder','打开扩展目录')+'<p>用常用 Chrome 打开目标网页。点击 Eggist 扩展或按 Ctrl + Shift + Y，粘贴配对码，连接后切到其他标签页。</p>'+
-    '<div class="ed-actions"><input readonly aria-label="一次性配对码">'+button('copy','复制配对码','primary')+'</div>'+
-    '<small>仅本机有效，3 分钟内使用。请勿分享配对码。</small></div>'+
+   '<div class="ed-welcome"><h2>连接应用窗口</h2><p></p><div class="ed-actions">'+button('connect','连接应用','primary')+'</div></div>'+
    '<div class="ed-picker" hidden><label>画面来源<select aria-label="画面来源"></select></label><p></p><div class="ed-actions">'+button('cancel','取消')+button('use','连接','primary')+'</div></div></div>'+
    '<div class="ed-task" hidden><div class="ed-entry"><input aria-label="给 GPT 的任务" maxlength="3000" placeholder="让 GPT 在这个窗口做什么？">'+button('ask','交给 GPT','primary')+'</div>'+
     '<div class="ed-decision" aria-live="polite" hidden><span></span><div class="ed-actions">'+button('abort','停止任务')+button('approve','确认执行','primary')+'</div></div>'+
@@ -30,62 +27,89 @@ window.createWorkspaceDesktop=function(){
   if(pane===el)return;
   stop();pane=el;
   pane.onclick=e=>{
-   const action=e.target.closest('[data-screen]')?.dataset.screen;
+   const control=e.target.closest('[data-screen]');
+   const action=control?.dataset.screen;
    if(!action)return;
    const current=pane;
-   handle(action).catch(err=>{if(pane===current)note(clean(err))});
+   handle(action,control.dataset.desktop).catch(err=>{if(pane===current)note(clean(err))});
   };
   state('idle');
+  if(native){
+   unsubscribe=window.eggistDesk.onDesktopsChanged?.(removed=>{
+    if(pane!==el)return;
+    if(removed&&source?.desktop===removed){release();state('idle');note('应用桌面已移除，原应用仍在运行。')}
+    refreshList();
+   });
+   refreshList();
+  }
+ }
+ async function refreshList(){
+  const n=++revision;
+  let rows;
+  try{rows=await native('desktops')}catch{return}
+  if(!pane||n!==revision)return;
+  const list=get('.ed-list'),scroll=list.scrollLeft;
+  get('.ed-shelf').hidden=!rows.length;
+  list.replaceChildren(...rows.map(row=>{
+   const entry=document.createElement('div'),open=document.createElement('button'),remove=document.createElement('button');
+   const name=document.createElement('b'),hint=document.createElement('small');
+   name.textContent=row.name;
+   hint.textContent=[row.status==='live'?'预览中':'',row.agent?'来自 '+row.agent:'',row.hasTask?'任务草稿':'',row.title!==row.name?row.title:''].filter(Boolean).join(' · ')||'点击预览';
+   entry.className='ed-item';
+   open.type=remove.type='button';
+   open.title=row.title;open.dataset.screen='open';open.dataset.desktop=row.id;
+   open.setAttribute('aria-pressed',String(row.status==='live'));
+   open.append(name,hint);
+   remove.textContent='移除';remove.setAttribute('aria-label','移除桌面 '+row.name);
+   remove.dataset.screen='remove';remove.dataset.desktop=row.id;
+   entry.append(open,remove);return entry;
+  }));
+  list.scrollLeft=scroll;
  }
  function note(text){get('[role=status]').textContent=text}
  function clean(err){return (err?.message||'操作未完成').split('Error: ').at(-1).slice(0,200)}
  function state(mode,reason){
   live=mode==='live';
   pane.dataset.state=mode;
-  const selecting=mode==='pick',busy=mode==='wait',pairing=mode==='pair';
+  const selecting=mode==='pick',busy=mode==='wait';
   const fs=document.fullscreenElement===get('.ed-stage');
-  get('.ed-state').textContent=({idle:'未连接',pick:'选择来源',wait:'正在连接',pair:'等待配对',live:'实时预览',lost:'已中断'})[mode];
+  get('.ed-state').textContent=({idle:'未连接',pick:'选择来源',wait:'正在连接',live:'实时预览',lost:'已中断'})[mode];
   const label=source?.count===0?' · 当前未识别到控件':source?.count>0?' · '+source.count+' 个控件':'';
   get('.ed-name').textContent=(source?.name||'')+label;
   get('video').hidden=!live||!stream;
   get('.ed-shot').hidden=!live||!!stream;
-  get('.ed-welcome').hidden=live||selecting||pairing;
-  get('.ed-pair').hidden=!pairing;
+  get('.ed-welcome').hidden=live||selecting;
   get('.ed-task').hidden=!native||!live||source?.kind==='vm'||source?.previewOnly;
   get('.ed-picker').hidden=!selecting;
-  get('h2').textContent=busy?'正在连接…':mode==='lost'?'画面已中断':'连接 GPT 的桌面';
-  get('.ed-welcome p').textContent=reason||(busy?'正在等待第一帧画面。':native?'Chrome 沿用当前登录状态，适用于 Confluence 和 Figma 网页版。也可选择微信、QQ、LetsVPN、WorkBuddy 等应用窗口。':'请选择独立的虚拟机窗口，仅共享窗口画面。');
-  if(native)by('chrome').hidden=busy;
+  get('h2').textContent=busy?'正在连接…':mode==='lost'?'画面已中断':'连接应用窗口';
+  get('.ed-welcome p').textContent=reason||(busy?'正在等待第一帧画面。':native?'选择已打开的窗口，沿用应用中的登录状态。你可以实时查看画面，也可以让 GPT 操作支持的控件。':'请选择一个应用窗口进行预览。');
   by('connect').hidden=busy;
-  by('connect').textContent=native?'应用窗口或虚拟机':'选择窗口';
-  by('gpt').disabled=selecting||busy||pairing;
-  by('stop').hidden=!live&&!busy&&!pairing;
+  by('add').disabled=selecting||busy;
+  by('gpt').disabled=selecting||busy;
+  by('stop').hidden=!live&&!busy;
   by('full').hidden=!live||fs;
   by('back').hidden=!fs;
-  by('pip').hidden=!live||fs||(!stream&&source?.kind!=='chrome')||!document.pictureInPictureEnabled;
+  by('pip').hidden=!live||fs||!stream||!document.pictureInPictureEnabled;
   by('folders').hidden=!live||fs||source?.kind!=='vm';
-  by('ask').disabled=source?.kind==='chrome'&&!source.ready;
+  by('ask').disabled=source?.count===undefined;
   if(fs)return note('按 Esc 返回工作区。');
   if(!live)return note('仅预览时画面留在本机。');
   if(source.kind==='window'){
-   if(source.previewOnly)return note('此窗口暂时仅支持预览。网页版请使用「连接 Chrome」。');
-   if(source.count===0)return note('可让 GPT 查看画面。请将应用恢复到正常大小，或尝试网页版。');
+   if(source.previewOnly)return note('此窗口暂时仅支持预览。');
+   if(source.count===0)return note('可让 GPT 查看画面。请将应用恢复到正常大小后重新连接。');
    return note(source.count?'应用可能弹窗或自行切换焦点。仅支持可识别的控件。':'正在本机检查可操作控件…');
   }
-  if(source.kind==='chrome')return note(source.ready?'后台标签页已就绪':'请切到 Chrome 的其他标签页，当前已暂停');
   note('断开预览不会关闭虚拟机。');
  }
  function release(){
   ++epoch;clearTimeout(timer);
   if(!pane)return;
   ++job;working=false;
-  get('.ed-pair input').value='';get('.ed-entry input').value='';
+  get('.ed-entry input').value='';
   get('.ed-decision span').textContent='';get('.ed-decision').hidden=true;get('.ed-entry').hidden=false;
   if(document.fullscreenElement===get('.ed-stage'))document.exitFullscreen().catch(()=>{});
   if(document.pictureInPictureElement===get('video'))document.exitPictureInPicture().catch(()=>{});
   for(const track of stream?.getTracks()||[])track.stop();
-  for(const track of mirror?.feed.getTracks()||[])track.stop();
-  mirror=null;
   if(source&&native)native('disconnect').catch(()=>{});
   source=null;stream=null;live=false;
   get('video').srcObject=null;get('.ed-shot').removeAttribute('src');
@@ -93,6 +117,7 @@ window.createWorkspaceDesktop=function(){
  }
  function stop(){
   if(!pane)return;
+  ++revision;unsubscribe?.();unsubscribe=null;
   release();pane.onclick=null;pane=null;
  }
  function lost(message){
@@ -106,7 +131,7 @@ window.createWorkspaceDesktop=function(){
    const list=await native('list');
    if(seq!==epoch)return;
    const select=get('select');select.replaceChildren();
-   for(const [type,label,items] of [['vm','VirtualBox 虚拟机',list.machines],['window','已打开的窗口',list.windows]]){
+   for(const [type,label,items] of [['window','已打开的窗口',list.windows],['vm','VirtualBox 虚拟机',list.machines]]){
     if(!items?.length)continue;
     const group=document.createElement('optgroup');group.label=label;
     for(const item of items){
@@ -123,7 +148,7 @@ window.createWorkspaceDesktop=function(){
    select.onchange=()=>{
     by('use').disabled=!select.value;
     if(!select.value){
-     hint.textContent='选择已打开的应用窗口。网页任务请使用「连接 Chrome」。';
+     hint.textContent='选择要连接的应用窗口。桌面列表会保留到退出 Eggist。';
      return;
     }
     hint.textContent=select.selectedOptions[0]?.dataset.kind==='vm'?'可以启动已关闭的虚拟机。画面将按秒刷新。':
@@ -152,13 +177,15 @@ window.createWorkspaceDesktop=function(){
  }
  async function connect(kind,id){
   const seq=++epoch;
-  source={kind,id};state('wait');
+  const saved=kind==='open-desktop';
+  source={kind:saved?'window':kind,id,desktop:saved?id:null};state('wait');
   try{
    if(native){
     const info=await native(kind,id);
     if(seq!==epoch)return;
     if(!info){release();state('idle');return}
-    source.name=info.name;
+    source.name=info.name;source.desktop=info.desktop;
+    if(info.task)get('.ed-entry input').value=info.task;
     if(kind==='vm')return frames(seq);
    }
    const media=await navigator.mediaDevices.getDisplayMedia({
@@ -185,67 +212,10 @@ window.createWorkspaceDesktop=function(){
     }catch{if(seq===epoch&&!working){source.previewOnly=true;state('live')}}
    }
   }catch(e){
-   if(seq===epoch)lost(e.name==='NotAllowedError'?'未获得窗口共享许可，请选择要查看的窗口。':'连接失败，请检查桌面来源并重试。');
+   if(seq===epoch)lost(saved&&e.message?.includes('原窗口')?'窗口已关闭或标题已改变，请移除后重新连接。':e.name==='NotAllowedError'?'未获得窗口共享许可，请选择要查看的窗口。':'连接失败，请检查桌面来源并重试。');
   }
- }
- async function pair(){
-  const seq=++epoch;
-  source={kind:'chrome',ready:false};state('wait','正在创建本机连接…');
-  try{
-   const code=await native('chrome');
-   if(seq!==epoch)return;
-   get('.ed-pair input').value=code;state('pair');
-   watchChrome(seq);
-  }catch{if(seq===epoch)lost('无法创建本机连接，请重试。')}
- }
- async function watchChrome(seq){
-  try{
-   const frame=await native('chrome-frame');
-   if(seq!==epoch)return;
-   if(frame?.closed)return lost('配对已过期或网页已断开。请重新连接。');
-   if(frame?.img){
-    const shot=get('.ed-shot');
-    if(shot.src!==frame.img){shot.src=frame.img;await shot.decode()}
-    if(seq!==epoch)return;
-    if(mirror)paintMirror(shot);
-    const refresh=!live||source.ready!==frame.ready||source.count!==frame.count;
-    source.count=frame.count;
-    source.name=frame.origin;source.ready=frame.ready;
-    if(refresh){
-     get('.ed-pair input').value='';
-     if(!frame.ready&&working)finish('已暂停操作，请重新提交任务。');
-     state('live');
-    }
-   }else if(live){
-    lost('Chrome 画面已停止更新，请重新连接。');return;
-   }
-  }catch{if(seq===epoch)lost('连接已中断，请重新配对。');return}
-  if(seq===epoch)timer=setTimeout(()=>watchChrome(seq),480);
- }
- function paintMirror(shot){
-  const {canvas}=mirror;
-  if(canvas.width!==shot.naturalWidth||canvas.height!==shot.naturalHeight){
-   canvas.width=shot.naturalWidth;canvas.height=shot.naturalHeight;
-  }
-  canvas.getContext('2d').drawImage(shot,0,0);
- }
- async function picture(){
-  const video=get('video'),seq=epoch;
-  if(document.pictureInPictureElement)return document.exitPictureInPicture();
-  if(source.kind==='chrome'){
-   if(!mirror){
-    const canvas=document.createElement('canvas');
-    mirror={canvas,feed:canvas.captureStream(3)};
-    video.srcObject=mirror.feed;
-   }
-   paintMirror(get('.ed-shot'));
-   await video.play();
-   if(seq!==epoch)return;
-  }
-  return video.requestPictureInPicture();
  }
  function image(){
-  if(source.kind==='chrome')return;
   const video=get('video'),canvas=document.createElement('canvas');
   if(!video.videoWidth||video.readyState<2)throw Error('请等待窗口画面就绪');
   const k=Math.min(1,1320/video.videoWidth,950/video.videoHeight);
@@ -279,23 +249,28 @@ window.createWorkspaceDesktop=function(){
    const a=await native(approve?'next-step':'plan',{goal:approve?undefined:goal,img:image()});
    if(n!==job)return;
    if(a.kind==='blocked'||a.kind==='done')return finish((a.kind==='done'?'GPT 回复 · ':'需要协助 · ')+a.note);
-   const verb={type:'替换输入框内容',click:'点击',select:'选择',scroll:a.direction<0?'向上滚动':'向下滚动'}[a.kind];
+   const verb={type:'替换输入框内容',click:'点击',select:'选择'}[a.kind];
    decision(a.note+'\n'+verb+(a.label?'「'+a.label+'」':'')+(a.text?' → '+a.text:''),true);
   }catch(e){if(n===job)finish(clean(e))}
  }
- async function handle(cmd){
+ async function handle(cmd,id){
+  if(['open','add','remove'].includes(cmd)){
+   if(working)return note('请先完成或停止当前任务。');
+   if(pane.dataset.state==='wait')return;
+   if(cmd==='remove')return native('remove-desktop',id);
+   if(cmd==='open'&&source?.desktop===id&&live)return get('.ed-stage').requestFullscreen();
+   release();
+   return cmd==='open'?connect('open-desktop',id):choose();
+  }
   switch(cmd){
-   case 'chrome':return pair();
-   case 'chrome-folder':return native('chrome-folder');
-   case 'copy':await navigator.clipboard.writeText(get('.ed-pair input').value);note('已复制，请粘贴到 Chrome 的 Eggist 扩展中。');return;
    case 'ask':return step(false);
    case 'approve':return step(true);
    case 'abort':return finish('任务已停止。已发出的动作请核对结果。');
    case 'connect':return choose();
    case 'gpt':
-    if(!live)return native?pair():choose();
+    if(!live)return choose();
    case 'full':return get('.ed-stage').requestFullscreen();
-   case 'pip':return picture();
+   case 'pip':return document.pictureInPictureElement?document.exitPictureInPicture():get('video').requestPictureInPicture();
    case 'folders':{
     const seq=epoch;
     try{

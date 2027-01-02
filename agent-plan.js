@@ -27,7 +27,7 @@ const face=(i,size=32)=>'<span class="face'+(agents[i].virtual?' ep-virtual':'')
   '<span class="ep-workface">'+safe(Array.from(agents[i].name)[0]||'W')+'</span>':bridge.bird(agents[i]))+'</span>';
 const who=i=>'<span class="who">'+face(i,23)+cut(agents[i].name)+'</span>';
 const seg=(items,value,title)=>'<div class="seg" role="group" aria-label="'+title+'">'+items.map(([id,s])=>btn(id,s,'','','aria-pressed="'+(id===value)+'"')).join('')+'</div>';
-const viewSwitcher=()=>seg([['desktop','桌面'],['board','看板'],['billing','账单']],mode,'工作区视图');
+const viewSwitcher=()=>seg([['billing','账单'],['board','看板'],['desktop','桌面']],mode,'工作区视图');
 const heading=(title,context,action='')=>'<header class="head"><div class="flex ep-title"><h1>'+title+'</h1>'+context+'</div>'+
  viewSwitcher()+action+'</header>';
 const sendTask=()=>btn('new',icon('plus')+'派发任务','primary');

@@ -75,19 +75,30 @@ function virtualBox(executable,execute=run){
 }
 
 function install(win,validate){
- const {desktopCapturer,dialog,ipcMain}=require('electron');
+ const {app,desktopCapturer,dialog,ipcMain}=require('electron');
  const contents=win.webContents,session=contents.session,channel='eggist-workspace-desktop';
  const exe=process.platform==='win32'&&path.join(process.env.ProgramW6432||process.env.ProgramFiles||'C:\\Program Files','Oracle','VirtualBox','VBoxManage.exe');
  const box=exe&&fs.existsSync(exe)?virtualBox(exe):null;
  const light=require('./light-session.cjs').createSession();
  let bound=null,pending=null,busy=false,reading=false,generation=0,permitUntil=0;
  let offered=new Map();
- function disconnect(){generation++;bound=null;pending=null;permitUntil=0;offered.clear();light.reset()}
+ let selected=null;
+ const {createCatalog,serve}=require('./app-desktops.cjs');
+ const catalog=createCatalog(windows,removed=>{
+  if(removed&&selected===removed)disconnect();
+  if(!contents.isDestroyed())contents.send('eggist-desktops-changed',removed);
+ });
+ const stopSkill=serve(app.getPath('userData'),catalog);
+ function disconnect(){
+  generation++;bound=null;pending=null;selected=null;permitUntil=0;offered.clear();light.reset();catalog.stop();
+ }
  // Only a user-picked application window can be streamed. Never capture a monitor or audio.
  session.setDisplayMediaRequestHandler((req,done)=>{
   const source=pending;
   pending=null;
   if(!source||source.until<Date.now()||req.frame!==contents.mainFrame||!req.userGesture||!req.videoRequested||req.audioRequested||!win.isFocused())return done({});
+  if(!catalog.has(source.desktop))return done({});
+  catalog.activate(source.desktop);
   light.bind(source.window.id);
   done({video:source.window});
  });
@@ -101,7 +112,7 @@ function install(win,validate){
   validate(event);
   if(action==='disconnect'){disconnect();return}
   if(action==='cancel-task'){light.cancel();return}
-  if(action==='chrome-frame')return light.frame();
+  if(action==='desktops')return catalog.rows();
   if(action==='window-controls')return light.count();
   if(action==='next-step')return light.propose({img:id?.img});
   if(action==='plan'||action==='approve'){
@@ -122,11 +133,7 @@ function install(win,validate){
   }
   if(!win.isFocused()||busy)throw Error('请返回 Eggist 后重试');
   if(action==='home'){win.minimize();return}
-  if(action==='chrome-folder'){
-   const error=await require('electron').shell.openPath(path.join(__dirname,'chrome'));
-   if(error)throw Error('无法打开扩展目录');return;
-  }
-  if(action==='chrome'){disconnect();return light.pair()}
+  if(action==='remove-desktop')return catalog.remove(id);
   busy=true;
   const ticket=generation;
   try{
@@ -136,15 +143,24 @@ function install(win,validate){
     if(ticket===generation)offered=new Map(choices?.map(w=>[w.id,w.name]));
     return {installed:!!box,machines,windows:choices?.map(({id,name})=>({id,name}))??null};
    }
-   if(action==='window'){
-    const source=(await windows()).find(w=>w.id===id);
-    if(!source||offered.get(id)!==source.name)throw Error('窗口已变化，请重新选择');
+   if(action==='window'||action==='open-desktop'){
+    const choices=await windows();
+    if(ticket!==generation)return null;
+    let source,task='';
+    if(action==='open-desktop'){
+     ({source,task}=catalog.resolve(id,choices));
+     selected=id;
+    }else{
+     source=choices.find(w=>w.id===id);
+     if(!source||offered.get(id)!==source.name)throw Error('窗口已变化，请重新选择');
+     selected=catalog.add(source).id;
+    }
     offered.clear();
     // getDisplayMedia is requested on a separate explicit click after the list is displayed.
     if(ticket!==generation)return null;
     permitUntil=Date.now()+4000;
-    pending={window:source,until:permitUntil};
-    return {name:source.name};
+    pending={window:source,until:permitUntil,desktop:selected};
+    return {name:source.name,desktop:selected,task};
    }
    if(action==='vm'&&box){
     const machine=await box.connect(id,async(name,boot)=>{
@@ -196,7 +212,7 @@ function install(win,validate){
   }finally{busy=false}
  });
  contents.on('did-start-navigation',(_event,_url,inPlace,main)=>{if(main&&!inPlace)disconnect()});
- contents.once('destroyed',()=>{disconnect();ipcMain.removeHandler(channel);session.setDisplayMediaRequestHandler(null)});
+ contents.once('destroyed',()=>{stopSkill();disconnect();ipcMain.removeHandler(channel);session.setDisplayMediaRequestHandler(null)});
  return {consumePermission(){
   const allowed=win.isFocused()&&Date.now()<permitUntil;
   permitUntil=0;
