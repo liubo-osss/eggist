@@ -429,9 +429,12 @@ window.AgentDesk = (() => {
     if((b.id==='pico'&&b.name==='Pico')||(b.id==='momo'&&b.name==='Momo'))b={...b,name:avatars.resolve(b.avatar).name};
     const current=primaryState(b.id),notice=window.BotRoom?.badge(b.id);
     const done=current.state==='done'&&window.BotProfile?.get(b.id)?.config.enabled!==false;
-    const label=(done?'主对话':current.text)+(window.BotTeam?.primary()===b.id?' · 主智能体':'');
+    const running=current.state==='running';
+    const label=(done||running?'主对话':current.text)+(window.BotTeam?.primary()===b.id?' · 主智能体':'');
     return '<div class="ad-group" id="group-'+esc(b.id)+'"><div class="ad-head">'+
-      btn('bot',b.id,primaryAvatar(b,current)+'<span class="ad-bot-identity"><strong>'+esc(b.name)+'</strong><span data-primary-state="'+(done?'idle':esc(current.state))+'">'+esc(label)+'</span></span>',
+      btn('bot',b.id,primaryAvatar(b,current)+'<span class="ad-bot-identity"><strong>'+esc(b.name)+'</strong><span'+
+        (running?'':' data-primary-state="'+(done?'idle':esc(current.state))+'"')+'>'+esc(label)+'</span></span>'+
+        (running?'<span data-primary-state="running">'+esc(current.text)+'</span>':''),
         'ad-toggle ad-bot-open','在 Codex 打开 '+b.name+' 的主对话 · '+current.text+(current.notice?' · 未读':''),openingBot===b.id?'aria-busy="true"':'')+
       (done?btn('bot-prompts',b.id,'已完成'+icon('chevron-right'),
         'ad-bot-done','已完成 · 查看给 '+b.name+' 的提示词','data-primary-state="done"'):'')+

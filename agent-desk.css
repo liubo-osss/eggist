@@ -68,7 +68,20 @@
 .ad-toggle.ad-bot-open{width:auto;flex:1 1 auto;min-width:0;padding-right:2px}
 .ad-bot-identity{display:grid;min-width:0;gap:2px;line-height:1.25;text-align:left}
 .ad-bot-identity>span{color:var(--ink-3);font-size:11px;font-weight:400;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.ad-bot-identity [data-primary-state=running],.ad-bot-identity [data-primary-state=opening]{color:#2563cc}
+.ad-bot-identity [data-primary-state=opening]{color:#2563cc}
+.ad-bot-open>[data-primary-state=running]{
+  flex:none;margin-left:auto;padding:3px 9px;border-radius:999px;
+  background:#2456c9;color:#fff;font-size:12px;font-weight:600;line-height:16px;white-space:nowrap;
+}
+.ad-bot-open:has(>[data-primary-state=running])>.ad-bird{
+  outline:2px solid #2456c9;outline-offset:2px;
+}
+@media(prefers-reduced-motion:no-preference){
+  .ad-bot-open:has(>[data-primary-state=running])>.ad-bird{animation:ad-working 1.8s ease-in-out infinite}
+  @keyframes ad-working{
+    50%{outline-offset:1px;outline-color:#81a9ff}
+  }
+}
 .ad-bot-identity [data-primary-state=needs]{color:#a35000;font-weight:500}
 .ad-bot-identity [data-primary-state=failed]{color:#b42318;font-weight:500}
 .ad-bot-done{display:inline-flex;align-items:center;gap:3px;flex:none;min-height:32px;padding:0 5px;color:#08795c;font-size:12px;white-space:nowrap;border-radius:8px}
