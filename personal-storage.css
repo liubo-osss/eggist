@@ -130,7 +130,7 @@ dialog .actions .btn{height:36px}
 :scope.tiny .brand h2{font-size:18px}
 :scope.tiny #count{font-size:12px;margin-left:0}
 :scope.tiny .tools{display:contents}
-:scope.tiny .search{grid-column:1/-1;grid-row:2;width:100%;background:#f7f7f8;border:0}
+:scope.tiny .search{grid-column:1;grid-row:2;width:100%;background:#f7f7f8;border:0;min-width:0}
 :scope.tiny .btn{padding:0 10px;gap:5px}
 :scope.tiny .expand{gap:8px;padding:12px 0}
 :scope.tiny .expand .tile-folder{background:#f5f5f7;color:#333}
@@ -205,11 +205,17 @@ label.pack-row{cursor:pointer}
 .sheet span:first-child{color:var(--tone);font-weight:650;font-size:3.8cqw;border-bottom:1px solid var(--line);padding-bottom:2cqw}
 .sheet svg{display:inline-block;vertical-align:middle;width:4cqw;height:4cqw;margin-right:2cqw}
 .ps-links{margin:20px 0;color:var(--muted)}
+.vault-info{margin-top:12px;padding:6px 10px;background:#f4f5fe;color:#4545ab;font-size:13px;white-space:normal;text-align:left}
+.vault-info svg{margin-left:auto;width:14px;height:14px}
+.scroll .row>.text{flex:1;padding:8px 0}
+.scroll .row>.link{flex:none}
 .pending{max-width:100%}.pending span{overflow:hidden;text-overflow:ellipsis}
 dialog{margin:auto;overflow:auto;background:white}
 dialog:not([open]){display:none}
 input[type=checkbox]{flex:none;padding:0}
-:scope.tiny :is(.views,.sort){display:none}
+:scope.tiny .views{display:none}
+:scope.tiny .sort{display:flex;grid-column:2;grid-row:2;max-width:118px}
+:scope.tiny .sort select{font-size:12px;width:100%}
 :scope.tiny .group{gap:4px}
 :scope.tiny #batch{gap:4px}
 @media(max-width:510px){dialog .actions .btn{padding:0 8px;font-size:12px}.pack-row{font-size:13px}.option small{font-size:11px}}

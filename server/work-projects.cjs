@@ -10,11 +10,14 @@ const localRequest = require("./codexHarness/index.cjs").isLocalRequest;
 const bad = (message,status=400)=>Object.assign(Error(message),{httpStatus:status});
 const hash = value=>createHash("sha256").update(value).digest("hex");
 
-const {ProjectDiscovery,legacyHints}=require("./work-project-discovery.cjs");
+const {ProjectDiscovery,desktopMembership}=require("./work-project-discovery.cjs");
+const directory=require("./work-directory.cjs");
 const HOST=hash(os.hostname()+":"+path.resolve(process.env.CODEX_HOME||path.join(os.homedir(),".codex")));
 class WorkProjects {
-  constructor({dir=process.env.EGGIST_DATA_DIR || path.join(os.homedir(),".eggist"),client=new AppServerClient(),discover,hints=legacyHints}={}) {
-    this.file=path.join(dir,"work-projects.jsonl");this.client=client;this.pending=null;this.hints=hints;this.previews=new Map();
+  constructor({dir=process.env.EGGIST_DATA_DIR || path.join(os.homedir(),".eggist"),client=new AppServerClient(),discover,hints,codexHome,membership}={}) {
+    this.file=path.join(dir,"work-projects.jsonl");this.client=client;this.pending=null;this.previews=new Map();
+    this.codexHome=codexHome;
+    this.membership=membership||(()=>hints?{hints:hints(),owners:new Map(),blocked:new Set()}:desktopMembership(codexHome));
     this.primary=new (require('./bot-primary.cjs').PrimaryIndex)(path.join(dir,'bot-sessions'));
     this.discovery=discover?null:new ProjectDiscovery();
     this.discover=discover||(()=>this.discovery.list());
@@ -127,7 +130,8 @@ class WorkProjects {
     return [...all.values()];
   }
   async candidates() {
-    const account=await this.account(),projects=await this.discover(),threads=await this.threads(),linked=this.index();
+    const account=await this.account(),[projects,threads]=await Promise.all([this.discover(),this.threads()]),linked=this.index();
+    if(this.discovery&&await this.account(this.discovery.client)!==account)throw bad("项目目录账号不一致，请重新连接",409);
     if(await this.account()!==account)throw bad("账号已切换，请重新读取",409);
     return {account,warning:"历史会话缺少项目归属时，需要预览确认。",projects:projects.map(p=>({
       ...p,threads:threads.filter(t=>t.projectId===p.id),key:hash(account+":"+HOST+":"+p.id),
@@ -138,14 +142,19 @@ class WorkProjects {
     if(!Array.isArray(keys)||!keys.length)throw bad("请选择项目");
     const c=await this.candidates(),chosen=c.projects.filter(p=>keys.includes(p.key));
     if(chosen.length!==new Set(keys).size)throw bad("项目列表已变化，请重新选择");
-    const saved=this.read().projects,hints=this.hints();
+    const saved=this.index(),state=this.membership(),hints=state.hints;
+    const resolve=directory.membership(c,directory.projectRows(this,c),state);
     const projects=chosen.map(p=>{
       const hint=hints.find(h=>h.id===p.id)||{};
       const extra=extraRoots[p.key]||[];
       if(!Array.isArray(extra)||extra.length>30||extra.some(r=>!normalized(r)))throw bad("历史目录必须是本机绝对路径");
       const roots=[...new Set([...p.roots,...(hint.roots||[]),...saved.filter(l=>l.account===c.account&&l.host===HOST&&l.sourceId===p.id).flatMap(l=>l.historicalRoots||[]),...extra])];
-      const threads=c.allThreads.filter(t=>t.projectId===p.id||(!t.projectId&&
-        (roots.some(r=>normalized(r)===normalized(t.cwd))||(hint.threadIds||[]).includes(t.id))));
+      const threads=c.allThreads.flatMap(t=>{
+        const match=resolve(t);
+        if(match.blocked||match.owner&&match.owner!==p.id)return [];
+        if(!match.owner&&!match.options?.includes(p.id)&&!roots.some(r=>normalized(r)===normalized(t.cwd))&&!(hint.threadIds||[]).includes(t.id))return [];
+        return [{...t,ambiguous:match.options?.length>1,catalogOnly:match.basis==='desktop'}];
+      });
       const merges=saved.filter(l=>l.account===c.account&&(!l.host||l.host===HOST)&&(l.sourceId!==p.id||!l.host)&&
         (l.roots||[l.cwd]).some(r=>roots.some(x=>normalized(x)===normalized(r))));
       return {...p,historicalRoots:roots,threads:threads.map(t=>({...t,confirmed:t.projectId===p.id,locallyConfirmed:saved.some(l=>l.account===c.account&&l.host===HOST&&l.sourceId===p.id&&(l.confirmedThreadIds||[]).includes(t.id)),stored:saved.some(l=>l.account===c.account&&(!l.host||l.host===HOST)&&l.threads?.[t.id])})),
@@ -155,7 +164,7 @@ class WorkProjects {
     for(const [k,v] of this.previews)if(v.expires<Date.now())this.previews.delete(k);
     if(this.previews.size>30)this.previews.delete(this.previews.keys().next().value);
     this.previews.set(token,snapshot);
-    return {token,projects:projects.map(p=>({...p,threads:p.threads.map(t=>({id:t.id,title:t.name||t.preview||"未命名会话",cwd:t.cwd,archived:t.archived,confirmed:t.confirmed,locallyConfirmed:t.locallyConfirmed,stored:t.stored}))}))};
+    return {token,projects:projects.map(p=>({...p,threads:p.threads.map(t=>({id:t.id,title:t.name||t.preview||"未命名会话",cwd:t.cwd,archived:t.archived,confirmed:t.confirmed,ambiguous:t.ambiguous,catalogOnly:t.catalogOnly,locallyConfirmed:t.locallyConfirmed,stored:t.stored}))}))};
   }
   async turns(threadId) {
     let cursor;const chunks=[],seen=new Set();
@@ -193,7 +202,11 @@ class WorkProjects {
     const threads={};let failure="";
     for(const t of candidate.threads){
       const old=project.threads?.[t.id];
-      if(old?.rollout && typeof old.rollout==="string" && old.rollout.startsWith("sessions/") && !old.rollout.includes("..") && fs.existsSync(path.join(path.dirname(this.file),old.rollout)) && old.updatedAt===t.updatedAt && old.archived===t.archived && old.status?.type!=="active" && t.status?.type!=="active" && (old.synced||old.turns && (old.projectionVersion===2||(!old.turns.length&&old.messages?.length))))continue;
+      const complete=old&&old.updatedAt===t.updatedAt&&old.archived===t.archived&&old.status?.type!=='active'&&t.status?.type!=='active'&&old.synced;
+      const native=typeof old?.rollout==='string'&&old.rollout.startsWith('sessions/')&&!old.rollout.includes('..')&&fs.existsSync(path.join(path.dirname(this.file),old.rollout));
+      // Legacy non-UUID records cannot have a native rollout. Their complete
+      // projection is sufficient until the source changes.
+      if(complete&&(native||!/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(t.id)))continue;
       try{
         const {thread}=await this.client.call("thread/read",{threadId:t.id,includeTurns:false});
         if((thread.projectId&&thread.projectId!==project.sourceId)||thread.id!==t.id || normalized(thread.cwd)!==normalized(t.cwd) || thread.ephemeral)throw bad("会话目录不匹配");
@@ -217,13 +230,19 @@ class WorkProjects {
     if(this.pending)return this.pending;
     this.pending=(async()=>{
       const c=await this.candidates(),updates=[];
+      const resolve=directory.membership(c,directory.projectRows(this,c),this.membership());
       for(const p of this.index().filter(p=>p.connected)){
         const candidate=p.host===HOST&&c.projects.find(x=>x.id===p.sourceId);
         if(candidate){
           const confirmed=new Set(p.confirmedThreadIds||[]);
-          candidate.pendingCount=c.allThreads.filter(t=>!t.projectId&&!confirmed.has(t.id)&&(p.historicalRoots||candidate.roots).some(r=>normalized(r)===normalized(t.cwd))).length;
+          const catalogOnly=new Set(p.catalogOnlyIds||[]);
+          candidate.pendingCount=c.allThreads.filter(t=>{
+            const match=resolve(t);
+            return !t.projectId&&!confirmed.has(t.id)&&!match.blocked&&(!match.owner||match.basis==='directory'&&match.owner===p.sourceId)&&
+              (p.historicalRoots||candidate.roots).some(r=>normalized(r)===normalized(t.cwd));
+          }).length;
           const conflicts=c.allThreads.filter(t=>confirmed.has(t.id)&&t.projectId&&t.projectId!==p.sourceId);
-          candidate.threads=c.allThreads.filter(t=>t.projectId===p.sourceId||(!t.projectId&&confirmed.has(t.id)));
+          candidate.threads=c.allThreads.filter(t=>t.projectId===p.sourceId||(!t.projectId&&confirmed.has(t.id)&&!catalogOnly.has(t.id)&&resolve(t).owner===p.sourceId));
           if(conflicts.length)candidate.conflict="部分会话的官方归属已变化，已暂停这些会话的同步";
         }
         try{
@@ -246,6 +265,7 @@ class WorkProjects {
     const c=await this.candidates();
     if(c.account!==preview.account)throw bad("账号已切换，请重新预览",409);
     if(!Array.isArray(keys)||!keys.length||new Set(keys).size!==keys.length)throw bad("请选择项目");
+    const resolve=directory.membership(c,directory.projectRows(this,c),this.membership());
     const choices=keys.map(key=>{
       const old=preview.projects.find(p=>p.key===key),now=c.projects.find(p=>p.key===key);
       if(!old||!now||JSON.stringify(old.roots)!==JSON.stringify(now.roots)||old.name!==now.name)throw bad("项目已变化，请重新预览",409);
@@ -256,6 +276,8 @@ class WorkProjects {
       for(const t of selected){
         const fresh=c.allThreads.find(x=>x.id===t.id);
         if(!fresh||(fresh.projectId&&fresh.projectId!==now.id)||normalized(fresh.cwd)!==normalized(t.cwd))throw bad("会话归属或目录已变化，请重新预览",409);
+        const match=resolve(fresh);
+        if(match.blocked||match.owner&&match.owner!==now.id||match.basis==='desktop'||match.options?.length>1&&!t.ambiguous)throw bad("会话归属已变化，请重新预览",409);
       }
       return {now,historicalRoots:old.historicalRoots,ids:selected.map(t=>t.id),mergeIds};
     });
@@ -267,6 +289,7 @@ class WorkProjects {
         if(data.projects.some(p=>p.connected&&p.account===c.account&&p.host===HOST&&p.sourceId!==now.id&&!mergeIds.includes(p.id)&&(p.confirmedThreadIds||[]).includes(id)))throw bad("会话已关联其他项目，请先解除关联");
       }
     }
+    if(choices.some(({now,ids})=>preview.projects.find(p=>p.id===now.id).threads.some(t=>t.ambiguous&&ids.includes(t.id))))throw bad("请在 AGENT 的待确认列表中选择归属");
     if(fs.existsSync(this.file))fs.copyFileSync(this.file,this.file+"."+Date.now()+"."+randomUUID()+".bak");
     for(const {now:p,historicalRoots,ids,mergeIds} of choices){
       let target=data.projects.find(x=>x.account===c.account&&x.host===HOST&&x.sourceId===p.id);
@@ -374,6 +397,16 @@ module.exports=function({sendJson,readBody,picker=require("./folder-picker.cjs")
         }
         catch{throw bad("暂时无法读取本周账单，请检查 Codex 登录状态后重试",503);}
       }
+      else if(req.method==="GET"&&pathname==="/work-projects/directory"){
+        result=await directory.directory(manager);
+        if(new URL(req.url,"http://localhost").searchParams.has('counts')){
+          result={scope:result.scope,projects:result.projects.map(({sourceId,count,pending,stored,items})=>({sourceId,count,pending,stored,updatedAt:items[0]?.updatedAt||0}))};
+        }
+      }
+      else if(req.method==="POST"&&["/work-projects/record","/work-projects/confirm"].includes(pathname)){
+        if(!req.headers.origin||req.headers['content-type']?.split(';')[0]!=='application/json')throw bad('请在本机 AGENT 页面操作',403);
+        result=await (pathname.endsWith('/record')?directory.read:directory.confirm)(manager,body);
+      }
       else if(req.method==="GET"&&pathname==="/work-projects")result={projects:manager.list()};
       else if(req.method==="POST"&&pathname==="/work-projects/chat"){
         result=await require("./work-reader.cjs").query(manager,body);
@@ -394,8 +427,11 @@ module.exports=function({sendJson,readBody,picker=require("./folder-picker.cjs")
         const c=await manager.candidates();result={warning:c.warning,projects:c.projects.map(p=>({key:p.key,name:p.name,roots:p.roots,count:p.threads.length,linked:p.linked,otherSource:p.metadata?.["codex.chatGptBacking"]==="true"}))};
       }else if(req.method==="GET"&&pathname==="/work-projects/archive"){
         const id=new URL(req.url,"http://localhost").searchParams.get("id");
+        const current=manager.index().find(p=>p.id===id);
+        if(!current||((current.account||current.sourceId)&&(current.host!==HOST||current.account!==await manager.account())))throw bad("找不到当前账号的项目",404);
         const p=manager.read().projects.find(p=>p.id===id);
         if(!p)throw bad("找不到项目",404);
+        for(const reserved of manager.primary.entries().ids)delete p.threads[reserved];
         result={project:{...p,threads:Object.fromEntries(Object.entries(p.threads||{}).map(([id,t])=>[id,{...t,messages:t.turns?.length?messagesFor(t.turns,{media:ref=>{const cached=(t.messages||[]).flatMap(m=>[...(m.attachments||[]),...(m.parts||[]).filter(p=>p.image).map(p=>p.image)]).find(a=>a.resourceId&&ref.path&&a.sourcePath===ref.path);return cached||new (require("./content-media.cjs").MediaStore)(path.dirname(manager.file)).resolve(ref,{owner:"work:"+id});}}):t.messages}]))}};
       }else if(req.method==="POST"&&pathname==="/work-projects/preview")result=await manager.preview(body.keys,body.extraRoots);
       else if(req.method==="POST"&&pathname==="/work-projects/import")result={projects:await manager.import(body.keys,body)};

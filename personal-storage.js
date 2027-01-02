@@ -12,7 +12,7 @@ window.PersonalStorage=(()=>{
   const notify=s=>toast(s);
   const button=(act,label,primary=false)=>'<button class="btn'+(primary?' primary':'')+'" data-act="'+act+'">'+label+'</button>';
   const narrow=matchMedia('(max-width:760px)');
-  let desk,revision,loading=false,error='',locked=false,mode='grid',query='',order='time',active='',preferred='',anchor;
+  let desk,revision,loading=false,error='',locked=false,mode='grid',query='',order='agent',active='',preferred='',anchor;
   let state={projects:[],pending:[]},staged,packageId;
   const expanded=new Set(),selection=new Set();
   const project=id=>state.projects.find(p=>p.id===id);
@@ -47,8 +47,34 @@ window.PersonalStorage=(()=>{
         dialog.close();staged=null;selection.clear();expanded.clear();active=preferred='';
       }
       state=next;error='';
+      void directoryCounts(next);
     }catch(e){state={projects:[],pending:[]};error=e.message}
     finally{loading=false;render()}
+  }
+  async function directoryCounts(current){
+    try{
+      const r=await fetch('/work-projects/directory?counts=1',{cache:'no-store',signal:AbortSignal.timeout(30000)});
+      if(!r.ok)return;
+      const list=await r.json();
+      if(current!==state||list.scope!==current.scope)return;
+      for(const p of current.projects){
+        const agent=list.projects.find(v=>v.sourceId===p.id);
+        if(!agent)continue;
+        p.agent=agent;
+        for(const node of root.querySelectorAll('[data-storage-total="'+CSS.escape(p.id)+'"]'))node.textContent=totals(p);
+      }
+      if(!active&&order==='agent'&&root.querySelector('#ps-projects'))tiles();
+    }catch{/* Local records remain available when Codex is offline. */}
+  }
+  function totals(p){
+    const agent=p.agent;
+    return '本地存档 '+p.threads.length+' 条'+(agent&&agent.count!==p.threads.length?' · AGENT 已归属 '+agent.count+' 条':'')+
+      (agent?.pending?' · 待确认 '+agent.pending+' 条':'');
+  }
+  function projectName(p){
+    const same=state.projects.filter(v=>v.name===p.name),n=(p.roots||[p.cwd]).length;
+    const peers=same.filter(v=>(v.roots||[v.cwd]).length===n).sort((a,b)=>a.id.localeCompare(b.id));
+    return same.length>1?p.name+' · '+n+' 个目录'+(peers.length>1?'（'+(peers.indexOf(p)+1)+'）':''):p.name;
   }
   function updateMemoryCount(){
     const label=root.querySelector('.memory-count');
@@ -90,10 +116,13 @@ window.PersonalStorage=(()=>{
       '<div class="memory-count" aria-live="polite"></div></div></button>'+
       '<div class="platform">已同步的 Agent 平台<button id="sync" data-act="refresh" title="刷新项目">'+logo+'Codex <em class="'+(error?'warn':'')+'"></em>'+
       (error?'未连接':loading||!state.scope?'读取中':'已连接')+icon('refresh')+'</button></div></div>'+
+      (state.archive?(state.archive.error?'<p class="error">'+safe(state.archive.error)+'</p>':
+        '<button class="vault-info" data-act="vault">本机归档 · '+state.archive.works+' 条 Work · '+state.archive.documents.unique+' 份文档'+
+        (state.archive.failed||state.archive.incomplete?' · 部分未完成':'')+icon('chevron-right')+'</button>'):'')+
       state.pending.map(r=>'<button class="pending" data-act="pending" data-id="'+safe(r.id)+'">'+icon('file-import')+'待载入 · <span>'+safe(r.name)+'</span> · '+r.count+' 条'+icon('chevron-right')+'</button>').join('')+
       '<div class="bar"><div class="brand">'+logo+'<h2>Codex</h2><span id="count"></span></div><div class="tools">'+
       '<label class="search">'+icon('search')+'<input type="search" id="ps-query" placeholder="搜索项目" value="'+safe(query)+'"></label>'+
-      '<label class="sort"><select aria-label="项目排序"><option value="time">最近更新</option><option value="name">项目名称</option><option value="count">对话数量</option></select><i>'+icon('chevron-down')+'</i></label>'+
+      '<label class="sort"><select aria-label="项目排序"><option value="agent">归属 Work 数</option><option value="time">最近更新</option><option value="name">项目名称</option><option value="count">本地对话数</option></select><i>'+icon('chevron-down')+'</i></label>'+
       '<div class="switch views">'+action('grid','看板','grid')+action('list','列表','list')+'</div>'+
       button('import',icon('file-import')+'导入对话',true)+'</div></div><div id="ps-projects"></div>'+
       '<div class="between ps-links"><button class="link" data-act="link">'+icon('plus')+'从 Codex 同步项目</button>'+
@@ -107,6 +136,8 @@ window.PersonalStorage=(()=>{
   }
   function tiles(){
     const rows=state.projects.filter(p=>p.name.toLowerCase().includes(query.trim().toLowerCase()));
+    const recent=p=>p.agent?.updatedAt||p.threads[0]?.updatedAt||0;
+    if(order==='agent')rows.sort((a,b)=>(b.agent?.count||0)-(a.agent?.count||0)||recent(b)-recent(a));
     if(order==='name')rows.sort((a,b)=>a.name.localeCompare(b.name,'zh-CN'));
     if(order==='count')rows.sort((a,b)=>b.threads.length-a.threads.length);
     $('#count').textContent=state.scope?rows.length+' 个项目':'';
@@ -120,9 +151,9 @@ window.PersonalStorage=(()=>{
     return '<button class="more" aria-expanded="false" aria-haspopup="menu" data-act="menu" aria-label="管理 '+safe(p.name)+'">'+icon('more')+'</button>';
   }
   function tile(p,list){
-    const open=expanded.has(p.id),title=safe(p.name),rows=p.threads;
+    const open=expanded.has(p.id),title=safe(projectName(p)),rows=p.threads;
     const folder='<i class="tile-folder">'+icon('folder')+'</i>';
-    const text='<span class="text"><b>'+title+'</b><small>'+rows.length+' 条对话 · '+(p.error?'同步异常':when(rows[0]?.updatedAt))+'</small></span>';
+    const text='<span class="text"><b>'+title+'</b><small><span data-storage-total="'+safe(p.id)+'">'+totals(p)+'</span> · '+(p.error?'同步异常':when(rows[0]?.updatedAt))+'</small></span>';
     const attr=' data-project="'+safe(p.id)+'" class="c'+(Array.from(p.name).reduce((n,c)=>n+c.codePointAt(0),0)%6)+' ';
     if(list)return '<article'+attr+'entry"><div class="entrybar"><button class="expand" data-act="expand" aria-expanded="'+open+'">'+icon('chevron-right')+folder+text+'</button>'+
       action('open','打开 '+p.name,'arrow-up-right')+more(p)+'</div>'+(open?'<div class="children">'+rows.map(t=>'<button data-act="read" data-id="'+safe(t.id)+'">'+icon('message')+'<span>'+safe(t.title)+'</span>'+icon('chevron-right')+'</button>').join('')+'</div>':'')+'</article>';
@@ -134,10 +165,11 @@ window.PersonalStorage=(()=>{
   }
   function details(p){
     root.innerHTML='<div data-project="'+safe(p.id)+'"><div class="between subhead"><button data-act="back" class="back">'+icon('chevron-right')+'个人存储</button>'+more(p)+'</div>'+
-      '<h2>'+safe(p.name)+'</h2><div class="between group"><label class="selectAll"><input type="checkbox" id="ps-all"> 全选</label>'+
+      '<h2>'+safe(projectName(p))+'</h2><small data-storage-total="'+safe(p.id)+'">'+totals(p)+'</small><div class="between group"><label class="selectAll"><input type="checkbox" id="ps-all"> 全选</label>'+
       '<div id="batch">'+button('import','导入')+button('export','导出')+button('reload','载入 Codex',true)+'</div></div>'+
+      (p.documents?.length?button('documents','参考文档与图片 · '+p.documents.length):'')+
       p.threads.map(t=>'<div class="row"><input type="checkbox" aria-label="选择对话" value="'+safe(t.id)+'" '+(selection.has(t.id)?'checked':'')+'>'+
-      '<button class="identity" data-act="read" data-id="'+safe(t.id)+'"><i>'+icon('message')+'</i><span class="text"><b>'+safe(t.title)+'</b><small>'+(t.archived?'已归档 · ':'')+when(t.updatedAt)+'</small></span>'+icon('chevron-right')+'</button></div>').join('')+'</div>';
+      '<button class="identity" data-act="read" data-id="'+safe(t.id)+'"><i>'+icon('message')+'</i><span class="text"><b>'+safe(t.title)+'</b><small>'+(t.partial?'存档未完整 · ':t.vault?'已存原件 · ':t.archived?'已归档 · ':'')+when(t.updatedAt)+'</small></span>'+icon('chevron-right')+'</button></div>').join('')+'</div>';
     const inputs=[...root.querySelectorAll('.row input')],all=$('#ps-all');
     const update=()=>{
       selection.clear();
@@ -303,6 +335,48 @@ window.PersonalStorage=(()=>{
     catch(e){locked=false;modal('未完成', '<p class="error">'+safe(e.message)+'</p>',button('close','关闭'));await refresh()}
     finally{locked=false}
   }
+  async function downloadArchive({scope,id,threadId,documentId,name},preview=false){
+    const response=await fetch('/storage/archive/download',{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({scope,id,threadId,documentId})});
+    if(!response.ok)throw Error((await response.json()).message||'无法读取本机文件');
+    const data=await response.blob();
+    if(preview){
+      modal(safe(name),'<div class="messages"><p>'+safe(await data.text())+'</p></div>',button('close','关闭'));
+    }else sendDownload(data,name);
+  }
+  function archiveInfo(){
+    const a=state.archive;
+    if(!a||a.error)return;
+    const missing=a.documents.missing,skipped=a.documents.skipped;
+    const last=a.savedAt?new Date(a.savedAt).toLocaleString('zh-CN'):'尚无快照';
+    const text='<p class="note">'+a.works+' 条 Work 原件 · '+a.documents.unique+' 份参考文档 · '+a.images.unique+' 张图片</p>'+
+      '<code class="location">'+safe(a.directory)+'</code><p class="note">最近归档 '+safe(last)+'</p>'+
+      (a.failed||a.incomplete?'<p class="error">'+a.failed+' 条失败，'+a.incomplete+' 条未完整。原存档仍保留。</p>':'')+
+      '<p class="note">按会话引用统计，文档缺失 '+missing+' 次，跳过 '+skipped+' 次，读取失败 '+a.documents.failed+' 次。仅收录明确引用且可安全访问的本机文件。</p>'+
+      '<p class="note">继续归档会核对当前账号下已关联的项目，每次最多更新 10 条 Work。活动中的对话只保存完整记录。不会修改 Codex 对话。</p>';
+    modal('本机归档',text,button('close','关闭')+button('vault-save','继续归档',true));
+  }
+  function documents(p){
+    const files=p.documents||[];
+    const rows=files.map((d,i)=>'<div class="row"><div class="text"><b title="'+safe(d.title)+'">'+safe(d.title)+'</b><small>'+bytesText(d.size)+'</small></div>'+
+      (/\.(md|txt|csv|tsv|markdown)$/i.test(d.title)&&d.size<=2*1024*1024?'<button class="link" data-act="document-view" data-id="'+i+'">查看</button>':'')+
+      '<button class="link" data-act="document-download" data-id="'+i+'">导出</button></div>').join('');
+    modal('参考文档与图片','<div class="scroll">'+rows+'</div>',button('close','关闭'));
+  }
+  async function readRecord(p,threadId,cursor=0){
+    const t=p.threads.find(t=>t.id===threadId);
+    const page=await api('read',{id:p.id,threadId,cursor,vault:!!t.vault});
+    const body=page.messages.map(m=>'<small>'+(m.role==='user'?'我':'Codex')+'</small><p class="'+(m.role==='user'?'user':'assistant')+'">'+safe(m.text)+'</p>').join('');
+    modal(safe(t.title),(page.savedAt?'<p class="note">存档于 '+safe(new Date(page.savedAt).toLocaleString('zh-CN'))+(page.total?' · '+(cursor+1)+' / '+page.total:'')+'</p>':'')+
+      '<div class="messages">'+(body||'<p>原件中没有可显示的问答文本。</p>')+'</div>',
+      (t.vault?button('vault-raw','导出原件'):'')+(cursor?button('vault-prev','上一页'):'')+(page.nextCursor!=null?button('vault-next','下一页'):'')+button('close','关闭'));
+    const raw=dialog.querySelector('[data-act=vault-raw]');
+    if(raw)raw.onclick=()=>downloadArchive({scope:state.scope,id:p.id,threadId,name:page.rawName}).catch(e=>notify(e.message));
+    for(const n of [-1,1]){
+      const move=dialog.querySelector('[data-act=vault-'+(n<0?'prev':'next')+']');
+      if(move)move.onclick=()=>task('读取本机存档',()=>readRecord(p,threadId,cursor+n));
+    }
+  }
   async function click(e){
     const el=e.target.closest('[data-act]');
     if(!el||locked)return;
@@ -326,10 +400,19 @@ window.PersonalStorage=(()=>{
         return;
       case 'copy':await navigator.clipboard.writeText(p.cwd);el.textContent='已复制';return;
       case 'reveal':await window.eggistDesk.openStorageFolder(p.id);return dialog.close();
-      case 'read':return task('读取对话',async()=>{
-        const {messages}=await api('read',{id:p.id,threadId:id});
-        modal(p.threads.find(t=>t.id===id).title,'<div class="messages">'+messages.map(m=>'<small>'+(m.role==='user'?'我':'Codex')+'</small><p class="'+(m.role==='user'?'user':'assistant')+'">'+safe(m.text)+'</p>').join('')+'</div>',button('close','关闭'));
+      case 'read':return task('读取对话',()=>readRecord(p,id));
+      case 'vault':return archiveInfo();
+      case 'vault-save':return task('更新本机归档',async()=>{
+        const result=await api('archive/continue',{confirm:true});
+        await refresh();
+        modal('归档进度','<p class="note">已保存 '+result.saved+' 条，失败 '+result.failed+' 条，剩余 '+result.remaining+' 条待核对。</p>',
+          button('close','关闭')+(result.remaining?button('vault','查看归档',true):''));
       });
+      case 'documents':return documents(p);
+      case 'document-view':case 'document-download':{
+        const file=p.documents[+id];
+        return downloadArchive({scope:state.scope,id:p.id,threadId:file.threadId,documentId:file.id,name:file.title},act==='document-view');
+      }
       case 'import':return choose();
       case 'export':case 'zip':case 'reload':
         return task('读取 Codex 完整历史',async()=>{
@@ -381,5 +464,5 @@ window.PersonalStorage=(()=>{
   }
   for(const node of [root,popup,dialog])node.addEventListener('click',e=>click(e).catch(err=>modal('未完成','<p class="error">'+safe(err.message)+'</p>',button('close','关闭'))));
   const isBusy=()=>locked||dialog.open;
-  return {mount,isBusy,hasContext:()=>!!active||!!query||isBusy()};
+  return {mount,isBusy,downloadArchive,hasContext:()=>!!active||!!query||isBusy()};
 })();

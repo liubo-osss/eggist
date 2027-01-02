@@ -3,6 +3,7 @@ const fs=require('node:fs'),path=require('node:path');
 const {createHash,randomUUID}=require('node:crypto');
 const {messagesFor}=require('./codexHarness/history.cjs');
 const {isLocalRequest}=require('./codexHarness/index.cjs');
+const vault=require('./work-vault.cjs');
 const sha=x=>createHash('sha256').update(JSON.stringify(x)).digest('hex');
 const idPattern=/^[a-f0-9-]{36}$/;
 function check(ok,message,status=400){if(!ok)throw Object.assign(Error(message),{httpStatus:status})}
@@ -114,9 +115,10 @@ class Storage{
   }
   overview(ctx){
     const projects=[...this.entries(ctx).values()];
+    const archive=vault.overview(this.m,path.basename(ctx.dir),projects);
     for(const p of projects)p.threads.sort((a,b)=>b.updatedAt-a.updatedAt);
     projects.sort((a,b)=>(b.threads[0]?.updatedAt||0)-(a.threads[0]?.updatedAt||0));
-    return {projects,pending:this.records(ctx,'pending').map(r=>({id:r.id,name:r.name,count:r.count,time:r.time})),scope:path.basename(ctx.dir)};
+    return {projects,archive,pending:this.records(ctx,'pending').map(r=>({id:r.id,name:r.name,count:r.count,time:r.time})),scope:path.basename(ctx.dir)};
   }
   async original(ctx,id,archived=false){
     const {thread}=await this.m.client.call('thread/read',{threadId:id,includeTurns:false});
@@ -129,7 +131,7 @@ class Storage{
       native:{threadId:id,turns,archived,digest:sha(turns)}}};
   }
   async export(ctx,{id,ids}){
-    const p=this.entries(ctx).get(id);
+    const p=this.overview(ctx).projects.find(p=>p.id===id);
     check(p,'未找到当前账号的项目',404);
     const live=await this.m.threads(),lookup=new Map(live.map(t=>[t.id,t]));
     const known=new Map(p.threads.map(t=>[t.id,t]));
@@ -157,7 +159,7 @@ class Storage{
   local(ctx,{id,threadId}){
     const p=this.entries(ctx).get(id);
     check(p?.threads.some(t=>t.id===threadId),'该项目中没有这条对话',404);
-    const t=this.m.index().find(p=>p.account===ctx.account&&p.sourceId===id)?.threads[threadId];
+    const t=this.m.index().find(p=>p.account===ctx.account&&p.host===this.m.hostIdentity()&&p.sourceId===id)?.threads[threadId];
     if(t)return {messages:plain(this.m.indexedMessages(t))};
     const record=this.records(ctx,'placed').find(r=>r.verified&&r.threadId===threadId&&r.projectId===id);
     check(record,'找不到本机记录',404);
@@ -348,7 +350,15 @@ class Storage{
         case '/storage/list':result=this.overview(ctx);break;
         case '/storage/targets':result=await this.destinations(ctx);break;
         case '/storage/export':result=await this.export(ctx,body);break;
-        case '/storage/read':result=this.local(ctx,body);break;
+        case '/storage/read':
+          result=body.vault?await vault.page(this.m,body.scope,ctx.account,body.id,body.threadId,body.cursor):this.local(ctx,body);break;
+        case '/storage/archive/download':
+          await vault.download(this.m,body.scope,ctx.account,body,res);return;
+        case '/storage/archive/continue':
+          check(!this.busy&&body.confirm===true,'请先确认本机归档操作或等待当前任务完成',409);
+          this.busy=true;
+          try{result=await vault.save(this.m,{scope:body.scope,limit:10})}finally{this.busy=false}
+          break;
         case '/storage/save':result=this.save(ctx,body.pkg);break;
         case '/storage/pending':result=this.load(ctx,body.id);break;
         case '/storage/plan':result=await this.prepare(ctx,body);break;
@@ -356,7 +366,7 @@ class Storage{
         default:throw Object.assign(Error('未知存储操作'),{httpStatus:404});
       }
       sendJson(res,200,result);
-    }catch(e){sendJson(res,e.httpStatus||500,{message:e.message})}
+    }catch(e){if(!res.headersSent)sendJson(res,e.httpStatus||500,{message:e.message})}
   }
 }
 module.exports={Storage,sha,validChat};

@@ -23,16 +23,42 @@ class ProjectDiscovery {
   }
   close(){this.client.close();}
 }
-// Optional legacy hints only. These never create projects or confirm membership.
-function legacyHints(){
-  const codexDir=process.env.CODEX_HOME||path.join(os.homedir(),".codex");
+// Desktop settings are global. Only use them to annotate rows already returned
+// by the current account's thread/list, never as a source of additional Works.
+function desktopMembership(home=process.env.CODEX_HOME||path.join(os.homedir(),'.codex')){
+  const dbFile=path.join(home,'.codex-global-state.sqlite');
+  const fields=['local-projects','thread-project-assignments','thread-project-membership-host-ids',
+    'projectless-thread-ids','app-server-project-id-by-legacy-project-id-by-host'];
+  let state={},db;
+  const owners=new Map(),blocked=new Set(),hints=[];
   try{
-    const d=JSON.parse(fs.readFileSync(path.join(codexDir,".codex-global-state.json"),"utf8"));
-    const ids=d["app-server-project-id-by-legacy-project-id-by-host"]?.["local:"+codexDir]||{};
-    return Object.values(d["local-projects"]||{}).filter(p=>ids[p.id]).map(p=>({
-      id:ids[p.id],roots:p.rootPaths||[],
-      threadIds:Object.entries(d["thread-project-assignments"]||{}).filter(([,a])=>a.projectId===p.id).map(([id])=>id)
-    }));
-  }catch{return [];}
+    if(fs.statSync(dbFile,{throwIfNoEntry:false})){
+      db=new (require('node:sqlite').DatabaseSync)(dbFile,{readOnly:true});
+      const rows=db.prepare("SELECT key,value FROM settings WHERE scope='global' AND key IN (?,?,?,?,?)").all(...fields);
+      for(const row of rows)state[row.key]=JSON.parse(row.value);
+    }else{
+      const file=path.join(home,'.codex-global-state.json');
+      if(!fs.statSync(file,{throwIfNoEntry:false}))return {owners,blocked,hints};
+      state=JSON.parse(fs.readFileSync(file,'utf8'));
+    }
+    const mapping=state[fields[4]]?.['local:'+home]||{},locals=state[fields[0]]||{},hosts=state[fields[2]]||{};
+    for(const id of state[fields[3]]||[])blocked.add(id);
+    for(const [id,host] of Object.entries(hosts))if(host!=='local')blocked.add(id);
+    for(const [id,a] of Object.entries(state[fields[1]]||{})){
+      const target=mapping[a?.projectId];
+      if(blocked.has(id)||a?.projectKind!=='local'||hosts[id]!=='local'||typeof target!=='string'||
+        !target||locals[a.projectId]?.id!==a.projectId)blocked.add(id);
+      else owners.set(id,target);
+    }
+    for(const p of Object.values(locals)){
+      const id=mapping[p.id];
+      if(typeof id==='string'&&Array.isArray(p.rootPaths))
+        hints.push({id,roots:p.rootPaths,threadIds:[...owners].filter(([,owner])=>owner===id).map(([key])=>key)});
+    }
+    return {owners,blocked,hints};
+  }catch{
+    // A busy or damaged live database must never be overruled by an older JSON snapshot.
+    return {owners:new Map(),blocked:new Set(),hints:[],unavailable:true};
+  }finally{db?.close()}
 }
-module.exports={ProjectDiscovery,legacyHints};
+module.exports={ProjectDiscovery,desktopMembership,legacyHints:()=>desktopMembership().hints};
