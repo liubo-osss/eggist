@@ -256,10 +256,10 @@ window.AgentDesk = (() => {
     if(reopen)slide($('#desk-focus .ad-lane.needs .ad-fold-body'),true);
     if(arrived&&!directory&&!messages)$('#desk-projects').scrollTo({top:0,behavior:reducedMotion()?'instant':'smooth'});
   }
-  async function weeklyUsage(){
-    // Use the bundled worker even when a previous proxy is still running.
-    if(window.eggistDesk?.weeklyUsage)return window.eggistDesk.weeklyUsage();
-    const response=await fetch(base+'/work-projects/usage',{cache:'no-store',signal:AbortSignal.timeout(60000)});
+  async function weeklyUsage(action=''){
+    const response=await fetch(base+'/work-projects/usage'+(action?'?'+action+'=1':''),
+      {cache:'no-store',signal:AbortSignal.timeout(60000)});
+    if(response.status===404&&action!=='warm'&&window.eggistDesk?.weeklyUsage)return window.eggistDesk.weeklyUsage();
     if(!response.ok)throw Error('暂时无法读取 Codex 周额度');
     return response.json();
   }
@@ -382,8 +382,7 @@ window.AgentDesk = (() => {
     const count=items.filter(unread).length;
     $('#desk-tools').innerHTML=(data.account?btn('account','',myAvatar(data.account),'ad-self','我的账号 · '+(data.account.name||data.account.computerName)):'')+'<div class="ad-tabs">'+
       btn('tab','0','消息'+(count?'<i aria-label="'+count+' 条未读"></i>':''),'','','aria-pressed="'+!planning+'"')+
-      btn('tab','plan','工作区','','','aria-pressed="'+planning+'"')+
-      (planning||messages?'<button type="button" data-nav="home" title="个人存储">首页</button>':'')+'</div>'+
+      btn('tab','plan','工作区','','','aria-pressed="'+planning+'"')+'</div>'+
       tool('search','','search','搜索 Bot、项目与对话')+tool('tiny','',tiny?'arrows-diagonal':'arrows-diagonal-minimize-2',tiny?'展开窗口':'切换到 Tiny');
     $('#sidebar').classList.toggle('ad-inbox',messages);
     $('#desk-messages').hidden=!messages;
@@ -1362,7 +1361,7 @@ window.AgentDesk = (() => {
     }else{
       delete layer.dataset.sheet;
       if(tiny&&shellState.view==='home'){
-        const nav=planning||messages?'#desk-tools [data-nav=home]':wasStorage?'.side-nav [data-nav=home]':'.side-nav [data-nav=work-projects]';
+        const nav=planning||messages?'#desk-tools [data-desk=tab][aria-pressed=true]':wasStorage?'.side-nav [data-nav=home]':'.side-nav [data-nav=work-projects]';
         $(nav)?.focus({preventScroll:true});
       }
     }
@@ -1687,6 +1686,7 @@ window.AgentDesk = (() => {
       window.eggistDesk.tiny().then(applyTiny).catch(fail);
     }
     void refreshRecords();
+    if(window.eggistDesk)setTimeout(()=>void weeklyUsage('warm').catch(()=>{}),1200);
     let lastCheck=0;
     setInterval(()=>{
       if(!activity?.needs?.length&&Date.now()-lastCheck<4900)return;

@@ -440,7 +440,7 @@ root.addEventListener('focusin',e=>{
 // The account meter is official. Project and Work shares use one common
 // denominator, including unassigned conversations, across the same quota week.
 const billing=(()=>{
- let bill=null,selected,pendingProject,loading=null,failed=false,nextRead,columns=0,weeksAgo=0,cycles=[];
+ let bill=null,selected,pendingProject,loading=null,failed=false,nextRead,columns=0,weeksAgo=0,cycles=[],generation=0;
  const visible=()=>active&&mode==='billing'&&!!$('.ep-bill');
  const key=p=>p.sourceId??'';
  const number=n=>n.toLocaleString('en-US');
@@ -470,19 +470,45 @@ const billing=(()=>{
  const billSize=()=>$('.studio').clientWidth<600?2:3;
  const meter=(n,total)=>'<span class="ep-bill-meter" aria-hidden="true"><i style="width:'+(total?100*n/total:0)+'%"></i></span>';
  const raw=n=>'<span class="ep-bill-tokens">'+number(n)+' <span>Token</span></span>';
+ function warning(coverage,month=false){
+  if(!coverage)return '';
+  const parts=[];
+  if(coverage.compressed)parts.push('已排除 '+coverage.compressed+' 份压缩归档');
+  if(coverage.unreadable)parts.push(coverage.unreadable+' 份记录无法读取');
+  return parts.length?'<p class="ep-bill-warning">'+(month?'按文件月份或最近更新归类，':'当前账号全部记录中，')+
+   parts.join('，')+'。仅统计可读的未压缩记录。</p>':'';
+ }
+ function fiveHour(rows,month=false){
+  if(!rows?.length)return '<div class="ep-short-empty">'+(month?'当月':'本期')+'没有 5 小时额度记录</div>';
+  const peaks=new Map();
+  for(const s of rows){
+   const old=peaks.get(s.resetsAt);
+   if(!old||s.usedPercent>old.usedPercent||s.usedPercent===old.usedPercent&&s.at<old.at)peaks.set(s.resetsAt,s);
+  }
+  const list=[...peaks.values()].sort((a,b)=>b.usedPercent-a.usedPercent||a.at-b.at);
+  const hits=list.filter(s=>s.usedPercent===100);
+  return '<details class="ep-short"><summary>'+(month?'当月':'本期')+' 5 小时峰值 <b>'+pct(list[0].usedPercent)+'</b>'+
+   (hits.length?' · '+hits.length+' 个窗口触顶':'')+'</summary>'+
+   '<p>按'+(month?'本月':'本账期')+'实际采样时间统计，各窗口只列最高记录。提前切换不代表使用了重置卡。</p>'+
+   list.map(s=>'<div><time>'+date(s.at)+'</time> <b>'+pct(s.usedPercent)+'</b>'+
+    (s.earlyAt?'<span>'+date(s.earlyAt)+' 提前切换</span>':'')+'</div>').join('')+'</details>';
+ }
  function summary(){
   const {usedPercent:used,startAt,totalTokens,missing}=bill;
   const resetsAt=bill.endAt||bill.resetsAt;
-  const caption=weeksAgo?'当期记录':'本周已用';
+  const caption=weeksAgo?'周额度峰值':'本周已用';
   const known=used!=null;
+  if(bill.hasRecords===false)return '<div class="empty">本期无有效记录</div>';
   return '<div class="ep-bill-summary">'+
    '<div class="ep-bill-ring" style="--used:'+(used||0)+'%" role="img" aria-label="'+caption+(known?used+'%':'暂无记录')+'"><div><strong>'+(known?pct(used):'—')+'</strong><span>'+caption+'</span></div></div>'+
    '<div class="ep-bill-stats"><div class="ep-bill-label">Codex 周额度 <span>'+(weeksAgo?(bill.sampleAt?date(bill.sampleAt)+' 记录':'缺少额度记录'):'剩余 '+pct(100-used))+'</span></div>'+
    '<strong class="ep-bill-total">'+number(totalTokens)+' <span>本机 Token</span></strong>'+
    '<span class="ep-bill-period" title="'+date(startAt)+' 至 '+date(resetsAt)+'">'+date(startAt).split(' ')[0]+' – '+date(resetsAt)+(weeksAgo?' 结束':' 重置')+'</span></div></div>'+
-   '<details class="ep-bill-notes"><summary>统计说明</summary><p>账期为 '+date(startAt)+' 至 '+date(resetsAt)+'，按本地时间显示。账期以 Codex 记录的周额度重置时间划分，提前重置时从新一期开始。历史百分比取该期最后一次记录，可能低于最终消耗。只列出本机有记录的额度周期。Token 统计来自当前账号在本机的同期记录，包含归档对话。子任务合并到所属 Work。</p>'+
+   fiveHour(bill.fiveHour)+
+   (bill.endAt<bill.resetsAt-300000?'<p class="ep-short-empty">周额度已于 '+date(bill.endAt)+' 提前切换，原定 '+date(bill.resetsAt)+' 重置</p>':'')+
+   '<details class="ep-bill-notes"><summary>统计说明</summary><p>账期为 '+date(startAt)+' 至 '+date(resetsAt)+'，按本地时间显示。账期以 Codex 记录的周额度重置时间划分，提前重置时从新一期开始。历史百分比取该期周额度的最高记录，5 小时额度单独统计。仅统计当前账号在本机可读取的未压缩记录。子任务合并到所属 Work。</p>'+
    '<p>周额度分摊 = 当期已用百分比 × 该项 Token ÷ 本机总 Token。百分比保留至多两位小数，尾差按小数余数从大到小分配。模型、缓存和其他设备用量会影响实际消耗。项目按已确认的归属或唯一匹配的目录分组，其余列入「未归属」。</p></details>'+
-   (missing?'<p class="ep-bill-warning">有 '+missing+' 条对话在本期更新，但本机日志不可读。Token 和分摊仅覆盖可读取的记录。</p>':'');
+   (missing&&!cycles[0]?.coverage?'<p class="ep-bill-warning">有 '+missing+' 条对话在本期更新，但本机日志不可读。Token 和分摊仅覆盖可读取的记录。</p>':'');
  }
  function projectCard(p,index){
   const current=selected===key(p),activeCount=p.works.filter(w=>w.tokens>0).length;
@@ -545,13 +571,15 @@ const billing=(()=>{
   const year=Math.floor(month/12),m=month%12,first=new Date(year,m,1);
   const lead=(first.getDay()+6)%7,days=new Date(year,m+1,0).getDate();
   const start=dayPosition(+first)-lead,today=new Date().toDateString();
-  const prev=month>monthOf(new Date(cycles.at(-1).startAt));
+  const months=cycles[0]?.coverage?.months||{};
+  const monthKey=year+'-'+String(m+1).padStart(2,'0');
+  const prev=month>monthOf(new Date(cycles.at(-1).startAt))||Object.keys(months).some(k=>k<monthKey);
   const next=month<monthOf(new Date(endOf(cycles[0])-1));
   panel.dataset.month=month;
   const arrow=(step,title,enabled)=>'<button type="button" class="icon" data-month-step="'+step+'" aria-label="'+title+'" '+(enabled?'':'disabled')+'>'+icon('chevron-right')+'</button>';
   const cells=Math.ceil((days+lead)/7)*7;
   const ranges=cycles.map((c,i)=>({i,a:dayPosition(c.startAt)-start,b:dayPosition(endOf(c))-start}))
-   .filter(r=>r.b>0&&r.a<cells&&r.b>r.a).reverse();
+   .filter(r=>cycles[r.i].hasRecords!==false&&r.b>0&&r.a<cells&&r.b>r.a).reverse();
   // Very short cycles also get a full-size touch target below the month.
   const brief=ranges.filter(({a,b})=>b-a<.75).map(({i})=>{
    const c=cycles[i];
@@ -583,12 +611,14 @@ const billing=(()=>{
    arrow(1,'下个月',next)+'<button type="button" data-cycle="0" class="ep-current">当前额度周</button></div>'+
    '<div class="ep-week ep-weekdays" aria-hidden="true">'+Array.from('一二三四五六日',n=>'<span>'+n+'</span>').join('')+'</div>'+rows+
    (brief?'<div class="ep-brief">'+brief+'</div>':'')+'<div class="ep-cycle-info" aria-live="polite"></div>'+
-   '<div class="ep-legend"><span>额度使用率</span>低<i></i>高</div>';
+   '<div class="ep-legend"><span>周额度使用率</span>低<i></i>高</div>'+warning(months[monthKey],true)+
+   fiveHour(cycles.flatMap(c=>c.fiveHour||[]).filter(s=>monthOf(new Date(s.at))===month),true);
   const preview=i=>{
    const c=cycles[i],info=panel.querySelector('.ep-cycle-info');
-   info.innerHTML=c?'<i style="background:'+color(i)+'"></i>'+rangeText(c)+'<b>'+usage(c)+'</b>':'本月暂无额度记录';
+    info.innerHTML=c?'<i style="background:'+color(i)+'"></i>'+rangeText(c)+'<b>'+usage(c)+'</b>':'本月无有效记录';
   };
-  const initial=ranges.find(r=>r.i===weeksAgo)??ranges.at(-1);
+  const inMonth=ranges.filter(r=>r.b>lead&&r.a<lead+days);
+  const initial=inMonth.find(r=>r.i===weeksAgo)??inMonth.at(-1);
   preview(initial?.i);
   panel.onpointerover=panel.onfocusin=e=>{
    const item=e.target.closest('[data-cycle]');
@@ -637,16 +667,17 @@ const billing=(()=>{
   if(!visible())return;
   const body=$('.ep-bill'),refresh=$('[data-ep="bill-refresh"]');
   const open=body.querySelector('.ep-bill-notes[open]'),inactive=body.querySelector('.ep-bill-inactive[open]');
-  const y=body.scrollTop;
+  const y=body.scrollTop,short=body.querySelector('.ep-short[open]');
   columns=billSize();
   body.setAttribute('aria-busy',String(!!loading));refresh.disabled=!!loading;
-  $('.ep-bill-time').textContent=loading?'读取中…':bill?date(bill.asOf,false)+' 更新':'';
+  $('.ep-bill-time').textContent=bill?date(bill.asOf,true)+(loading?' · 更新中':' 更新'):loading?'读取中…':'';
   updatePeriod();
-  body.innerHTML=bill?'<div class="ep-bill-inner">'+summary()+breakdown()+'</div>':
+  body.innerHTML=bill?'<div class="ep-bill-inner">'+warning(cycles[0].coverage)+summary()+(bill.hasRecords===false?'':breakdown())+'</div>':
     failed?'<div class="empty" role="alert">暂时无法读取额度记录，请稍后重试。<div class="flex">'+btn('bill-refresh','重新读取','outline')+'</div></div>':
     '<div class="empty" role="status">正在读取账期额度和 Work 用量…</div>';
   if(open&&$('.ep-bill-notes'))$('.ep-bill-notes').open=true;
   if(inactive&&$('.ep-bill-inactive'))$('.ep-bill-inactive').open=true;
+  if(short&&body.querySelector('.ep-short'))body.querySelector('.ep-short').open=true;
   body.scrollTop=y;
   rail.querySelectorAll('[data-ep^="project:"]').forEach((el,i)=>el.classList.toggle('active',isSelected(projectIds[i])));
  }
@@ -666,42 +697,65 @@ const billing=(()=>{
   allocate(bill.projects,Math.round(bill.usedPercent*100));
   for(const p of bill.projects)allocate(p.works,p.points||0);
  }
- function stop(){clearTimeout(nextRead);nextRead=null}
- function refresh(){
+ let scopeTimer,suspended=false;
+ function stop(){clearTimeout(nextRead);nextRead=null;clearTimeout(scopeTimer)}
+ function watchScope(){
+  clearTimeout(scopeTimer);
+  const scope=cycles[0]?.scope;
+  if(!scope||!visible()||document.hidden)return;
+  scopeTimer=setTimeout(async()=>{
+   if(!visible()||document.hidden)return;
+   const result=await bridge.weeklyUsage('scope').catch(()=>null);
+   if(!visible()||document.hidden||cycles[0]?.scope!==scope)return;
+   if(result?.scope===scope){watchScope();return}
+   ++generation;stop();loading=null;cycles=[];bill=null;weeksAgo=0;selected=undefined;pendingProject=null;
+   if(result?.scope)refresh(true);
+   else{failed=true;paint()}
+  },15000);
+ }
+ function refresh(first=false){
   if(!visible()||loading)return loading;
   stop();failed=false;
-  if(!weeksAgo&&bill?.resetsAt<=Date.now())bill=null;
-  loading=Promise.resolve().then(()=>bridge.weeklyUsage()).then(result=>{
+  const seq=++generation,oldScope=cycles[0]?.scope,oldReset=weeksAgo?bill?.resetsAt:null;
+  if(first||!weeksAgo&&bill?.resetsAt<=Date.now())bill=null;
+  loading=Promise.resolve().then(()=>bridge.weeklyUsage(first?'':'refresh')).then(result=>{
+   if(seq!==generation)return;
    if(!result||!Array.isArray(result.projects)||!Number.isFinite(result.usedPercent)||result.resetsAt<=Date.now())throw Error('invalid week');
-   const previous=weeksAgo?bill?.resetsAt:null;
+   const changed=oldScope&&oldScope!==result.scope;
+   const previous=changed?null:first?oldReset:weeksAgo?bill?.resetsAt:null;
+   if(changed){selected=undefined;pendingProject=null}
    cycles=[result,...(result.history||[])];
    weeksAgo=previous?Math.max(0,cycles.findIndex(c=>Math.abs(c.resetsAt-previous)<300000)):0;
-   if(bill?.startAt!==cycles[weeksAgo].startAt)selected=undefined;
+   if(!first&&bill?.startAt!==cycles[weeksAgo].startAt)selected=undefined;
    choose(weeksAgo);
-  }).catch(()=>{bill=null;cycles=[];weeksAgo=0;failed=true}).finally(()=>{
-   loading=null;paint();
-   if(!weeksAgo&&visible()&&bill)nextRead=setTimeout(()=>{if(!document.hidden)refresh()},Math.min(120000,Math.max(500,bill.resetsAt-Date.now()+100)));
+  }).catch(()=>{if(seq===generation){bill=null;cycles=[];weeksAgo=0;failed=true}}).finally(()=>{
+   if(seq!==generation)return;
+   loading=null;paint();watchScope();
+   if(!weeksAgo&&visible()&&bill){
+    const delay=bill.cached&&Date.now()-bill.asOf>=60000?200:120000;
+    nextRead=setTimeout(()=>{if(!document.hidden)refresh()},Math.min(delay,Math.max(500,bill.resetsAt-Date.now()+100)));
+   }
   });
   paint();
   return loading;
  }
  function show(){
   if(!visible())return;
-  paint();
-  if(weeksAgo&&bill){if(Date.now()-bill.asOf>120000)refresh();return;}
-  if(!bill||Date.now()-bill.asOf>=60000||Date.now()>=bill.resetsAt)refresh();
-  else if(!loading){stop();nextRead=setTimeout(refresh,Math.min(60000,bill.resetsAt-Date.now()+100))}
+  // Each entry verifies the current account before painting cached content.
+  // A previous in-flight refresh must not block a newer visit.
+  suspended=false;loading=null;
+  refresh(true);
  }
  document.addEventListener('visibilitychange',()=>{if(visible())document.hidden?stop():show()});
  const observer=new ResizeObserver(()=>{if(visible()&&columns!==billSize())paint()});
  observer.observe($('.studio'));
- return {refresh,show,stop,period(value){
+ return {refresh,show,stop(){stop();suspended=true;generation++;loading=null},period(value){
   if(weeksAgo===value)return;
   if(!cycles[value])return;
   stop();selected=undefined;$('.ep-bill').scrollTop=0;
-  choose(value);paint();
-  if(!value)show();
- },resume(){if(!weeksAgo&&!nextRead&&!loading&&!failed)show()},isSelected,selectProject,selectLinked(id){
+  choose(value);paint();watchScope();
+  if(!value)nextRead=setTimeout(refresh,Math.min(60000,Math.max(500,bill.resetsAt-Date.now()+100)));
+ },resume(){if(suspended||!weeksAgo&&!nextRead&&!loading&&!failed)show()},isSelected,selectProject,selectLinked(id){
   if(id==='personal')return false;
   if(loading&&!bill){pendingProject=id;paint();return true}
   const i=bill?.projects.findIndex(p=>p.linkedId===id)??-1;

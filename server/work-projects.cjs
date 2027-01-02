@@ -361,7 +361,17 @@ module.exports=function({sendJson,readBody,picker=require("./folder-picker.cjs")
       }
       else if(req.method==="GET"&&pathname==="/work-projects/quota")result=await manager.quota();
       else if(req.method==="GET"&&pathname==="/work-projects/usage"){
-        try{result=await usage.snapshot();}
+        try{
+          const query=new URL(req.url||pathname,'http://localhost').searchParams;
+          if(query.has('scope'))result={scope:(await usage.identity()).scope};
+          else{
+            const cached=query.has('refresh')?null:await usage.preview();
+            if(query.has('warm')){
+              if(!cached)void usage.snapshot().catch(()=>{});
+              result={ready:!!cached};
+            }else result=cached||await usage.snapshot();
+          }
+        }
         catch{throw bad("暂时无法读取本周账单，请检查 Codex 登录状态后重试",503);}
       }
       else if(req.method==="GET"&&pathname==="/work-projects")result={projects:manager.list()};

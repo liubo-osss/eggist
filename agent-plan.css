@@ -2,7 +2,6 @@
 #sidebar.ad-planning :is(.side-nav,#desk-sections),#view-home.ad-planning>.page-scroll,#ep-pane[hidden],#ep-rail[hidden]{display:none}
 #sidebar #desk-tools{gap:3px}
 #sidebar #desk-tools .ad-tabs button{padding:0 9px}
-#sidebar #desk-tools .ad-tabs:has([data-nav=home]) button{padding:0 6px}
 #sidebar #desk-tools .ad-icon{width:27px}
 #sidebar #desk-tools .ad-icon[aria-pressed=true]{background:#edf2ff;color:#385beb}
 #ep-rail,#ep-pane{
@@ -180,6 +179,14 @@ dialog.drawer{
 .ep-bill-notes summary{margin:auto}
 .ep-bill-notes[open]{line-height:1.75}
 .ep-bill-notes p{margin-top:6px}
+.ep-short,.ep-short-empty{margin:10px auto 0;font-size:12px;color:var(--dim);line-height:1.6;text-align:center}
+.ep-short{width:fit-content;max-width:min(100%,480px)}
+.ep-short summary{cursor:pointer;color:var(--ink)}
+.ep-short[open]{width:min(100%,480px)}
+.ep-short p{margin:6px 0;text-align:left}
+.ep-short>div{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:4px 0;border-top:1px solid var(--line)}
+.ep-short b{color:var(--ink)}
+.ep-short span{margin-left:auto}
 .ep-bill-warning{color:#9a5702;font-size:12px}
 .ep-bill-heading{display:flex;align-items:center;justify-content:space-between;margin:10px 0;gap:8px}
 .ep-bill-heading h2{display:flex;align-items:center;gap:9px;min-width:0;font-size:16px}
