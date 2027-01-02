@@ -9,7 +9,7 @@ module.exports=function copyReleaseFiles(root,target){
   const retired=new Set(['assets/emoji','assets/agent-ball.js','server/project-ai.cjs',
     'server/work-board.cjs','server/localStore.cjs','server/title-service.cjs',
     'server/work-metrics.cjs','server/codexHarness/chat-project-store.cjs','server/folder-picker.cs',
-    'desktop/README.md','desktop/build.cjs','desktop/release-files.cjs']);
+    'desktop/README.md','desktop/build.cjs','desktop/package-virtualbox.cjs','desktop/release.cjs','desktop/release-files.cjs']);
   for(const dir of ['assets','server','desktop']){
     fs.cpSync(path.join(root,dir),path.join(target,dir),{recursive:true,filter:file=>
       !/^(?:\.env(?:\..*)?|node_modules|dist|\.git)$/.test(path.basename(file))&&

@@ -33,4 +33,5 @@ fs.writeFileSync(path.join(target,'package.json'),JSON.stringify({name:'eggist-d
 fs.mkdirSync(path.join(out,'resources','runtime'),{recursive:true});
 fs.copyFileSync(process.execPath,path.join(out,'resources','runtime','node.exe'));
 fs.copyFileSync(path.join(root,'desktop','eggist.ico'),path.join(out,'eggist.ico'));
+require('./package-virtualbox.cjs')(out);
 console.log('Built '+path.join(out,'Eggist.exe'));

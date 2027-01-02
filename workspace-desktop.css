@@ -47,6 +47,28 @@
  .ed-stage:fullscreen .ed-task small{color:#cbd4e7}
  .ed-frame p{color:var(--dim);font-size:13px;margin:9px 0 20px;line-height:1.7}
  .ed-picker{text-align:left}
+ .ed-frame:has(.ed-vms:not([hidden])){overflow:auto;display:flex;align-items:safe center;justify-content:center}
+ .ed-vms{width:min(94%,520px);padding:18px;background:#f7f9fd}
+ .ed-vms h3{margin:0;font-size:17px}
+ .ed-install{margin:14px 0 18px;padding:16px;border:1px solid #d9e3f7;border-radius:14px;background:white}
+ .ed-install small{color:#365dbe;font-weight:600}
+ .ed-install b{display:block;margin-top:8px;font-size:16px}
+ .ed-install p{margin:6px 0 12px;line-height:1.55}
+ .ed-install-result:not(:empty){margin-top:12px;font-size:13px;line-height:1.5;color:#904215}
+ .ed-install .link,.ed-help .link{font-size:12px;color:#365dbe;padding:6px 2px}
+ .ed-help{margin-top:7px}
+ .ed-vms .ed-host::first-line{color:#263654;font-weight:600;line-height:2}
+ .ed-stage:has(.ed-install:not([hidden])):has(.ed-vms:not([hidden])){min-height:575px}
+ .ed-vms .ed-host{white-space:pre-line;margin:8px 0 14px}
+ .ed-vms select,.ed-migration select{max-width:100%;padding:8px;border:1px solid #cfd6e4;background:white;border-radius:9px}
+ .ed-pool{padding:12px;border:1px solid var(--line);border-radius:12px;background:white;margin-bottom:14px}
+ .ed-pool select{width:100%}
+ .ed-pool small,.ed-config small{display:block;margin:8px 0;line-height:1.55}
+ .ed-migration{max-height:50%;overflow:auto;font-size:13px;line-height:1.6;padding:0 16px 8px}
+ .ed-migration code{display:block;user-select:text;overflow-wrap:anywhere;margin-bottom:8px}
+ .ed-stage:has(.ed-migration:not([hidden])){min-height:460px}
+ .ed-stage:has(.ed-vms:not([hidden])){min-height:445px}
+ .ed-stage:fullscreen .ed-migration{display:none}
  .ed-picker .ed-actions{justify-content:end}
  .ed-picker select{display:block;margin-top:8px;width:100%;padding:10px;background:white;border-radius:9px;border:1px solid #cfd6e4}
  &[data-state=live] .ed-state{color:var(--green)}

@@ -24,11 +24,12 @@ function registered(text){
 }
 function virtualBox(executable,execute=run){
  async function call(...args){
-  const {stdout}=await execute(executable,args,{windowsHide:true,timeout:args[0]==='startvm'?35000:5000,maxBuffer:1024*1024});
+  const {stdout}=await execute(executable,args,{windowsHide:true,timeout:args[2]==='screenshotpng'?5000:['startvm','controlvm','createmedium'].includes(args[0])?120000:12000,maxBuffer:1024*1024});
   return stdout;
  }
  function state(info){return /^VMState="([^"]+)"/m.exec(info)?.[1]}
  return {
+  call,
   async list(){return registered(await call('list','vms'))},
   async shares(id){
    if(!uuid.test(id))throw Error('虚拟机编号无效');
@@ -44,7 +45,7 @@ function virtualBox(executable,execute=run){
    if(!uuid.test(id)||!shareName.test(name))throw Error('共享目标无效');
    await call('sharedfolder','remove',id,'--name',name,'--transient');
   },
-  async connect(id,confirm){
+  async connect(id,confirm,mode='headless'){
    if(!uuid.test(id))throw Error('虚拟机编号无效');
    const found=(await this.list()).find(x=>x.id===id);
    if(!found)throw Error('虚拟机已移除，请重新选择');
@@ -52,8 +53,8 @@ function virtualBox(executable,execute=run){
    const boot=['poweroff','saved'].includes(status);
    if(!boot&&status!=='running')throw Error('请先在 VirtualBox 中恢复或启动此虚拟机');
    if(!await confirm(found.name,boot))return null;
-   if(boot)await call('startvm',id,'--type','headless');
-   return found;
+   if(boot)await call('startvm',id,'--type',mode);
+   return {...found,boot};
   },
   async frame(id){
    if(!uuid.test(id))throw Error('虚拟机编号无效');
@@ -77,8 +78,8 @@ function virtualBox(executable,execute=run){
 function install(win,validate){
  const {app,desktopCapturer,dialog,ipcMain}=require('electron');
  const contents=win.webContents,session=contents.session,channel='eggist-workspace-desktop';
- const exe=process.platform==='win32'&&path.join(process.env.ProgramW6432||process.env.ProgramFiles||'C:\\Program Files','Oracle','VirtualBox','VBoxManage.exe');
- const box=exe&&fs.existsSync(exe)?virtualBox(exe):null;
+ const {locate,createInstaller,findComponent}=require('./vm-installer.cjs');
+ let exe=null,box=null;
  const light=require('./light-session.cjs').createSession();
  let bound=null,pending=null,busy=false,reading=false,generation=0,permitUntil=0;
  let offered=new Map();
@@ -88,9 +89,59 @@ function install(win,validate){
   if(removed&&selected===removed)disconnect();
   if(!contents.isDestroyed())contents.send('eggist-desktops-changed',removed);
  });
- const stopSkill=serve(app.getPath('userData'),catalog);
+ const profile=app.getPath('userData');
+ const {createManager,browsers}=require('./vm-manager.cjs');
+ let manager=createManager({profile,box});
+ let vmTask=require('./vm-input.cjs').session({box});
+ async function refreshBox(){
+  if(bound||process.platform!=='win32')return;
+  const found=await locate();
+  if(!bound&&exe!==found){
+   exe=found;
+   box=exe?virtualBox(exe):null;
+   manager=createManager({profile,box});
+   vmTask=require('./vm-input.cjs').session({box});
+  }
+ }
+ async function checkBox(){await refreshBox();return manager.status()}
+ const installer=createInstaller({check:checkBox,notify(){
+  if(!contents.isDestroyed())contents.send('eggist-desktops-changed',null);
+ }});
+ async function vmStatus(){
+  const info=installer.active?await manager.status():await checkBox();
+  info.setup=installer.active||!info.installed?await installer.status():{mode:'installed',message:installer.message};
+  info.setup.componentVersion=findComponent()?.version||'';
+  return info;
+ }
+ let guide=null,saving=false;
+ const creator=require('./vm-create.cjs').creation({get manager(){return manager},profile,
+  confirm:(...args)=>confirm(...args),
+  async pick(title,iso){
+   const result=await dialog.showOpenDialog(win,{title,properties:iso?['openFile']:['openDirectory','createDirectory'],
+    ...(iso?{filters:[{name:'Windows 11 x64',extensions:['iso']}]}:{})});
+   return result.canceled?null:result.filePaths[0];
+  }
+ });
+ const stopSkill=serve(profile,{async dispatch(q){
+  if(q?.op==='vm-status')return vmStatus();
+  if(q?.op!=='vm-create')return catalog.dispatch(q);
+  if(busy||bound||selected)throw Error('请先在 Eggist 断开当前桌面或等待操作完成');
+  busy=true;
+  try{
+   await refreshBox();
+   const result=await creator.start({fromSkill:true,valid:()=>!contents.isDestroyed()});
+   return result||{state:'cancelled'};
+  }finally{
+   busy=false;
+   if(!contents.isDestroyed())contents.send('eggist-desktops-changed',null);
+  }
+ }});
+ function revokeGuide(){
+  const old=guide;guide=null;
+  if(old)old.revoke().catch(()=>console.warn('请在 VirtualBox 检查迁移共享'));
+ }
  function disconnect(){
-  generation++;bound=null;pending=null;selected=null;permitUntil=0;offered.clear();light.reset();catalog.stop();
+  vmTask.cancel();revokeGuide();generation++;bound=null;pending=null;selected=null;permitUntil=0;offered.clear();light.reset();catalog.stop();
  }
  // Only a user-picked application window can be streamed. Never capture a monitor or audio.
  session.setDisplayMediaRequestHandler((req,done)=>{
@@ -111,7 +162,16 @@ function install(win,validate){
  ipcMain.handle(channel,async(event,action,id)=>{
   validate(event);
   if(action==='disconnect'){disconnect();return}
-  if(action==='cancel-task'){light.cancel();return}
+  if(action==='cancel-task'){vmTask.cancel();light.cancel();return}
+  if(action==='vm-status')return vmStatus();
+  if(['vm-plan','vm-approve','vm-next'].includes(action)){
+   const vm=bound;
+   const active=()=>vm&&vm===bound&&!busy&&vm.control&&!guide&&win.isFocused()&&win.isVisible()&&!win.isMinimized();
+   if(!active()||id?.id!==vm.id)throw Error('请在 Eggist 恢复虚拟机后操作');
+   if(action==='vm-approve')return vmTask.approve(vm.id,active);
+   return vmTask.propose(vm.id,action==='vm-plan'?id.goal:undefined);
+  }
+  if(bound&&['next-step','plan','approve','window-controls','window','open-desktop'].includes(action))throw Error('请先断开虚拟机');
   if(action==='desktops')return catalog.rows();
   if(action==='window-controls')return light.count();
   if(action==='next-step')return light.propose({img:id?.img});
@@ -122,7 +182,7 @@ function install(win,validate){
    return light.propose({goal:id.goal,img:id.img});
   }
   if(action==='frame'){
-   if(!bound||bound.id!==id||reading||!win.isVisible()||win.isMinimized())return null;
+   if(saving||!bound||bound.id!==id||reading||!win.isVisible()||win.isMinimized())return null;
    reading=true;
    const current=bound;
    try{
@@ -132,11 +192,29 @@ function install(win,validate){
    finally{reading=false}
   }
   if(!win.isFocused()||busy)throw Error('请返回 Eggist 后重试');
+  if(action==='vm-component'){
+   const component=findComponent();
+   if(!component)throw Error('独立组件已移走，请点击刷新。');
+   require('electron').shell.showItemInFolder(component.file);
+   return;
+  }
+  if(action==='vm-oracle'||action==='vm-windows'){
+   return require('electron').shell.openExternal(action==='vm-oracle'?'https://www.oracle.com/virtualization/technologies/vm/downloads/virtualbox-downloads.html':'https://www.microsoft.com/zh-cn/software-download/windows11');
+  }
   if(action==='home'){win.minimize();return}
   if(action==='remove-desktop')return catalog.remove(id);
   busy=true;
   const ticket=generation;
   try{
+   if(action==='vm-install'){
+    if(bound||selected||id!==undefined||!win.isVisible()||win.isMinimized())throw Error('请在虚拟机管理页安装。');
+    return await installer.start();
+   }
+   if(action==='vm-create'||action==='vm-custom'){
+    if(bound||selected)throw Error('请先断开当前桌面');
+    await refreshBox();
+    return await creator.start({choose:action==='vm-custom',valid:()=>ticket===generation});
+   }
    if(action==='list'){
     const machines=box?await box.list().catch(()=>null):[];
     const choices=await windows().catch(()=>null);
@@ -162,14 +240,48 @@ function install(win,validate){
     pending={window:source,until:permitUntil,desktop:selected};
     return {name:source.name,desktop:selected,task};
    }
-   if(action==='vm'&&box){
+   if((action==='vm'||action==='vm-login')&&box){
+    if(bound||selected||pending)throw Error('请先断开当前桌面');
+    const manual=action==='vm-login';
     const machine=await box.connect(id,async(name,boot)=>{
-     const ok=await confirm(boot?'启动并查看虚拟机？':'查看正在运行的虚拟机？',name+'\n只读取此虚拟机的画面。退出预览后虚拟机仍会运行。',boot?'启动并查看':'查看');
+     const ok=await confirm(boot?(manual?'打开虚拟机安装和登录窗口？':'启动或恢复虚拟机？'):'连接正在运行的虚拟机？',
+      name+'\n'+(manual?'由你完成登录验证，暂停 GPT 输入。':'GPT 仅可操作无界面虚拟机，每步需确认。')+'断开预览后仍会运行。','连接');
      return ok&&ticket===generation;
-    }).catch(e=>{throw Error(e.code?'VirtualBox 连接失败，请检查虚拟机状态':e.message)});
+    },manual?'gui':'headless').catch(e=>{throw Error(e.code?'VirtualBox 连接失败，请检查虚拟机状态':e.message)});
     if(ticket!==generation||!machine)return null;
-    bound=machine;
-    return {name:machine.name};
+    const last=manager.read();
+    manager.remember(id,last.id===id&&last.verified);
+    light.reset();
+    const headless=machine.boot||/^SessionName="headless"/im.test(await box.call('showvminfo',id,'--machinereadable'));
+    if(ticket!==generation)return null;
+    bound={...machine,control:!manual&&headless};
+    return {name:machine.name,control:bound.control,manual,headless:!machine.boot&&headless};
+   }
+   if(action==='vm-save'&&box&&bound?.id===id){
+    if(guide)throw Error('请先结束账户迁移');
+    if(!await confirm('保存并暂停 '+bound.name+'？','将虚拟机内存保存到磁盘，下次可继续。已授权的文件夹请先核对。','保存并暂停')||ticket!==generation)return;
+    saving=true;vmTask.cancel();
+    try{
+     await manager.save(id);
+     if(ticket===generation)disconnect();
+     return true;
+    }catch(e){throw Error(e.code?'保存未确认，请在 VirtualBox 核对状态。':e.message)}
+    finally{saving=false}
+   }
+   if(action==='vm-migrate'&&box&&bound&&bound.id===id?.id&&!bound.control&&!guide&&Object.hasOwn(browsers,id.key)){
+    if(!await confirm('在 '+bound.name+' 中配置 '+browsers[id.key].name+'？',
+     '将只读共享一个安装向导。请在虚拟机运行，完成浏览器安装、默认应用选择和官方同步验证。不会读取本机密码、Cookie 或令牌。','生成向导')||ticket!==generation)return;
+    const next=await manager.migrate(id.id,id.key);
+    if(ticket!==generation){await next.revoke();return}
+    guide=next;
+    return guide.unc;
+   }
+   if(action==='vm-finish'&&guide&&bound?.id===id?.id){
+    const old=guide;await old.revoke();
+    if(ticket!==generation)return;
+    guide=null;
+    if(id.verified===true)manager.remember(id.id,true);
+    return true;
    }
    if(action==='folders'&&box&&bound&&bound.id===id){
     const target=bound;

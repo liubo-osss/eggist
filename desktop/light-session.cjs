@@ -76,4 +76,4 @@ function createSession({query=inspect,plan=ask}={}){
   }
  };
 }
-module.exports={createSession,validate};
+module.exports={createSession,validate,ask};

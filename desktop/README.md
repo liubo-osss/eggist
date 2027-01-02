@@ -16,4 +16,20 @@ Codex 功能使用本机已安装并登录的官方 Codex。在「工作区 → 
 
 升级后请验证顶部始终只有「消息」和「工作区」两个页签。检查「工作区」中的账单、看板与桌面，确认「GPT 的桌面（测试版）」显示完整。再切回「消息」，从左栏「个人存储」进入项目页，测试搜索项目、切换看板与列表、刷新及重新打开。若只看到兼容概览，请同时核对入口页面、脚本、样式和后台来自同一版本。保留用户数据，避免将不同版本的资源逐个覆盖到旧包。
 
+在「AGENT」中核对同名项目的目录和 Work 数量。用两个共用目录的测试项目验证，已有明确归属的 Work 只出现一次，未能区分的 Work 可以批量确认，Codex 中明确无项目的对话不会被自动分配。分别打开已存档和仅在 Codex 可见的对话，验证分页与返回操作。切换账号后应重新核对归属。
+
 发布副本自带 Electron 和 Node.js，只收录本目录的运行资源。不要把 `server/.env`、用户数据、日志和 `.git` 加入分发文件。当前版本为 Windows 免安装目录，需整体保留，不能只移动 `Eggist.exe`。
+
+## 可选的 VirtualBox 组件
+
+正式发布时在 `peace_and_love` 执行 `npm.cmd run release:desktop`。命令在 `dist/Release-时间戳/` 生成 Windows x64 整包、独立组件包和 `SHA256SUMS.txt`。整包已包含组件，用户解压后打开 `Eggist/Eggist.exe` 即可。仅需更新同版本介质时执行 `npm.cmd run release:component`，无需重新构建 Electron。两个命令都可以追加 `-- "新的输出目录"`，不会覆盖现有目录。
+
+发布命令优先使用本机缓存，文件缺失时从 Oracle 官网下载对应文件。两个文件的 SHA-256 都必须与项目固定值一致，缺失或损坏时停止发布。已有的异常文件保留在原处供核对。下载和打包不会启动安装程序。
+
+已有 Eggist 的用户可单独解压组件包，把其中的 `components/VirtualBox` 放到 `Eggist.exe` 所在目录的 `components` 下，保持路径为 `Eggist.exe` 同级的 `components/VirtualBox/`。如已有同名文件夹，先保留旧版备份，避免混合多个版本的文件。
+
+随包介质放在 `Eggist.exe` 同级的 `components/VirtualBox/` 下，包含官方基础版安装程序、对应版本的源码压缩包、`COPYING.txt` 和 `NOTICE.txt`。四个文件一起分发。Eggist 在「工作区 → 桌面 → 虚拟机管理」提供查看组件与一键安装入口。系统中已有 VirtualBox 时优先使用系统安装。移动这个文件夹只影响离线安装，不会卸载驱动或影响用户虚拟磁盘。
+
+从 `peace_and_love` 运行 `node desktop/build.cjs`。若存在 `dist/VBoxMedia-7.2.24/`，默认校验其中的 Oracle 安装程序与源码，然后生成独立组件目录。设置 `EGGIST_BUNDLE_VBOX=0` 生成仅在线安装版，设置为 `1` 则缺少介质时构建失败。单独构建组件可运行 `node desktop/package-virtualbox.cjs`，产物位于 `dist/VirtualBox-7.2.24/components/VirtualBox/`。构建脚本不会覆盖现有组件。
+
+同版本的完整目录可以单独复制到发布目录的 `components/` 下，返回管理页点击刷新即可。更换受信任版本时要核对 Oracle 官方校验清单，同步更新 `desktop/vm-installer.cjs` 的版本、文件名和校验值，重新测试签名检查和在线回退。未附带 Extension Pack 或 Windows 镜像。

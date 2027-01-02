@@ -94,6 +94,7 @@ function serve(profile,catalog){
    try{
     const request=JSON.parse(data);
     if(request.token!==token)return socket.destroy();
+    if(request.command?.op==='vm-create')socket.setTimeout(0);
     reply({ok:true,result:await catalog.dispatch(request.command)});
    }catch(err){reply({ok:false,error:err.message.slice(0,240)})}
   });
