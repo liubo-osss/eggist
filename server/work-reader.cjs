@@ -1,6 +1,4 @@
 "use strict";
-const fs = require("node:fs");
-const path = require("node:path");
 const {createHash} = require("node:crypto");
 const {messagesFor} = require("./codexHarness/history.cjs");
 
@@ -26,44 +24,14 @@ function transcript(messages) {
   }).filter(Boolean).join("\n\n");
 }
 
-// Imported archives can lag the latest whiteboard turn. Only join by the
-// imported project AND its known thread, never by a display name or directory.
-async function boardWorks(dir,projects) {
-  const map=new Map();
-  let state;
-  try { state=require("./jsonl.cjs").read(path.join(dir,"state.jsonl")); }
-  catch(e){return {map,partial:e.code!=="ENOENT"};}
-  const ids=new Set(projects.map(p=>p.id));
-  for(const board of state?.projects||[]){
-    for(const c of [...Object.values(board.workHistory||{}),...(board.board?.cards||[])]){
-      const w=c.work;
-      if(c.type!=="work" || !ids.has(c.workProjectId) || !w?.threadId)continue;
-      const id=key(c.workProjectId,w.threadId),old=map.get(id);
-      if(!old || stamp(w.completedAt)>=stamp(old.completedAt) || w.runId)map.set(id,w);
-    }
-  }
-  return {map,partial:false};
-}
-
-function record(p,id,t,board) {
-  const ref=key(p.id,id), w=board.get(ref);
-  const updated=stamp(t.updatedAt), latest=t.turns?.at(-1);
-  const newer=w && (w.runId || !t.messages?.length && !latest || stamp(w.completedAt)>=updated);
-  const status= (newer && w.status) || (t.status?.type==="active"?"active":latest?.status) || t.status?.type || t.status;
-  const meta={ref,project:key(p.id),name:p.name,title:t.title||"未命名工作",archived:!!t.archived,
-    status:statuses[status]||"状态未知",updated:Math.max(updated,stamp(w?.completedAt))};
+function record(p,id,t) {
+  const latest=t.turns?.at(-1);
+  const status=(t.status?.type==="active"?"active":latest?.status) || t.status?.type || t.status;
+  const meta={ref:key(p.id,id),project:key(p.id),name:p.name,title:t.title||"未命名工作",archived:!!t.archived,
+    status:statuses[status]||"状态未知",updated:stamp(t.updatedAt)};
   let body;
-  return {meta, text(){
-    if(body!==undefined)return body;
-    const messages=t.messages?.length?t.messages:messagesFor(t.turns||[]);
-    body=transcript(messages);
-    if(newer){
-      const history=w.history||[];
-      if(history.length && (!body || history.length>=messages.length))body=transcript(history)||body;
-      if(w.currentPrompt && !body.includes(w.currentPrompt))body+="\n用户："+w.currentPrompt;
-      if(w.result && !body.includes(w.result))body+="\nWork："+w.result;
-    }
-    return body.trim();
+  return {meta,text(){
+    return body ??= transcript(t.messages?.length?t.messages:messagesFor(t.turns||[])).trim();
   }};
 }
 
@@ -137,12 +105,11 @@ async function query(manager,request) {
     syncedAt:p.syncedAt||null,partial:!!p.error||!!p.pendingCount,linked:!!p.connected};}
   const summaries=selected.map(describe);
   if(ambiguous || (listing&&!requested.length))return {projects:summaries.slice(0,60),projectCount:summaries.length,rows:[],total:0,ambiguous,listing:true,partial:summaries.length>60};
-  const board=await boardWorks(path.dirname(manager.file),selected);
   const rows=[];
   const terms=mode==="context"?keywords(q,selected):[];
   for(const p of selected){
     for(const [id,t] of Object.entries(p.threads||{})){
-      const item=record(p,id,t,board.map),m=item.meta;
+      const item=record(p,id,t),m=item.meta;
       if(ref&&m.ref!==ref)continue;
       if(requested.length&&!requested.includes(m.ref)&&!requested.includes(m.project))continue;
       const title=norm(m.title);
@@ -184,6 +151,6 @@ async function query(manager,request) {
     return {...item.meta,text:content,partial:!content||content.length<body.length};
   });
   return {projects:summaries.slice(0,60),projectCount:summaries.length,total:rows.length,rows:results,
-    partial:board.partial||rows.length>results.length||summaries.length>60||results.some(r=>r.partial)||summaries.some(p=>p.partial)};
+    partial:rows.length>results.length||summaries.length>60||results.some(r=>r.partial)||summaries.some(p=>p.partial)};
 }
 module.exports={query};

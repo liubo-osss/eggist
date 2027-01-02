@@ -24,7 +24,7 @@ window.BotRoom=(()=>{
     }
     return stream?response:response.json();
   }
-  const isHere=()=>Store.state.view==='bots'&&current;
+  const isHere=()=>shellState.view==='bots'&&current;
   window.addEventListener('DOMContentLoaded',()=>void refreshRooms(true).catch(()=>{}),{once:true});
   const keyFor=c=>c.projectId||[c.bot,c.mode,c.workProjectId||'',c.source?.key||''].join(':');
   function badge(id){
@@ -316,7 +316,7 @@ window.BotRoom=(()=>{
   }
   const activities={command:'正在执行命令',file:'正在修改文件',mcp:'正在调用工具',tool:'正在调用工具',search:'正在搜索网页',
     reasoning:'正在思考',activity:'正在处理',plan:'正在更新计划',image:'正在处理图片',message:'正在回复'};
-  const partsHTML=parts=>ProjectAI.partsHTML(parts,text=>mdToHtml(text));
+  const partsHTML=parts=>ContentUI.parts(parts,text=>mdToHtml(text));
   function message(m){
     if(m.role==='user')return row('user',esc(m.text)+messageFilesHTML(m));
     const html=partsHTML(m.parts)||
@@ -678,7 +678,7 @@ window.BotRoom=(()=>{
     cancelRetry(current);
     window.BotProfile?.update({scope:''});
     rooms=[];current=null;loaded=false;projectsInScope.clear();drafts.clear();catalog=[];appliedId=++fetchId;version++;root.replaceChildren();
-    if(Store.state.view==='bots')setView('home');
+    if(shellState.view==='bots')setView('home');
   });
   setInterval(async()=>{
     if(polling||document.hidden||(!isHere()&&!jobs.size&&!rooms.some(r=>active(r.status))))return;
@@ -704,5 +704,6 @@ window.BotRoom=(()=>{
   },5000);
   setInterval(()=>{if(loaded&&!polling&&(document.hidden||!isHere()))void refreshRooms().catch(()=>{});},30000);
   return {open,refreshRooms,request,controls,resume,sync,badge,findRoom,
+    isBusy:()=>!!(voice?.busy()||current?.sending||jobs.size),
     handoffRoom:()=>({bot:isHere()?.bot,scope,project:current?.workProjectId})};
 })();

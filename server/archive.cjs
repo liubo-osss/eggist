@@ -24,9 +24,13 @@ function inventory(dir){
   }
   return {data,revision:sha().update(JSON.stringify(data)).digest("hex"),bytes:data.reduce((n,f)=>n+f.size,0)};
 }
-async function download(dir,res){
+async function download(dir,res,emptyStateFile){
   const {data,revision}=inventory(dir);
-  if(!data.some(f=>f.k===files.state))throw Error("请先保存白板");
+  // Earlier readers require a state entry even for Codex-only archives.
+  if(!data.some(f=>f.k===files.state)){
+    if(!emptyStateFile)throw Error("缺少存档兼容信息");
+    data.push({k:files.state,size:fs.statSync(emptyStateFile).size,source:emptyStateFile});
+  }
   const digest=sha();
   const emit=async row=>{
     const line=JSON.stringify(row)+"\n";digest.update(line);
@@ -35,9 +39,9 @@ async function download(dir,res){
   };
   res.writeHead(200,{"Content-Type":"application/x-ndjson","Content-Disposition":'attachment; filename="eggist-'+new Date().toISOString().slice(0,10)+'.jsonl"',"Cache-Control":"no-store"});
   await emit({app:"Eggist",schemaVersion:2,exportedAt:new Date().toISOString(),files:data.length});
-  for(const {k,size} of data){
+  for(const {k,size,source} of data){
     await emit({file:k,size});
-    for await(const b of fs.createReadStream(path.join(dir,k),{highWaterMark:384*1024}))await emit({chunk:b.toString("base64")});
+    for await(const b of fs.createReadStream(source||path.join(dir,k),{highWaterMark:384*1024}))await emit({chunk:b.toString("base64")});
   }
   if(inventory(dir).revision!==revision)throw Error("导出期间存档已更新，请重试");
   res.end(JSON.stringify({sha256:digest.digest("hex")})+"\n");

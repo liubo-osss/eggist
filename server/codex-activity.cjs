@@ -128,12 +128,12 @@ function inspectQuestion(line,scan){
     }
   }catch{} // Ignore incomplete records. Do not retain or log questions and answers.
 }
-async function lastTurn(file,size){
+async function lastTurn(file,size,threadId){
   const stream=await fs.open(file,'r');
   try{
     let pos=size,carry=Buffer.alloc(0),last=0,partial=true,turn=null,quota=null;
     const block=128*1024,scan={closed:new Map(),work:false,responded:false,followUp:false};
-    let pendingQuestion,repliedAt;
+    let pendingQuestion,repliedAt,progress;
     while(pos>0&&size-pos<32*1024*1024){
       const length=Math.min(block,pos);
       pos-=length;
@@ -168,6 +168,18 @@ async function lastTurn(file,size){
         }
         if(!Number.isFinite(at))continue;
         if(!last)last=at;
+        // A delivered prompt, usage sample or pending command is not proof of execution.
+        // Keep only timing from the newest successful action in this turn.
+        if(!turn&&!progress&&threadId&&kind==='item_completed'&&
+          (line.includes('"CommandExecution"')||line.includes('"FileChange"'))){
+          try{
+            const p=(event||JSON.parse(line.toString('utf8'))).payload;
+            if(p.thread_id===threadId&&uuid.test(p.turn_id)&&p.item?.status==='completed'&&
+               ['CommandExecution','FileChange'].includes(p.item.type)){
+              progress={turn:p.turn_id,at,start:Number.isFinite(p.started_at_ms)?p.started_at_ms:at};
+            }
+          }catch{} // Partial records cannot establish progress.
+        }
         if(!quota&&kind==='token_count'){
           try{quota=quotaSample((event||JSON.parse(line.toString('utf8'))).payload,at);}catch{}
         }
@@ -186,7 +198,10 @@ async function lastTurn(file,size){
         }
         if(starts.has(kind)){
           // Only an actual reply to a newer group can replace a retired one.
-          turn??={state:'running',at,last,...pendingQuestion,
+          if(!turn&&!event)try{event=JSON.parse(line.toString('utf8'));}catch{}
+          const turnId=event?.payload?.turn_id;
+          turn??={state:'running',at,last,...(uuid.test(turnId)?{turnId}:{}),...pendingQuestion,
+            ...(progress&&progress.turn===turnId&&progress.at>=at?{progressAt:progress.at,progressStart:progress.start}:{}),
             ...(repliedAt&&(!pendingQuestion||pendingQuestion.resumedAfterInput)?{repliedAt}:{})};
           return {...turn,quota};
         }
@@ -219,11 +234,11 @@ class CodexActivity{
     if(cached?.version===version)return cached.event;
     const real=await fs.realpath(file);
     if(!sessionPath(real).startsWith(sessionPath(root)+path.sep)||path.basename(real)!==path.basename(file))return null;
-    const event=await lastTurn(real,stat.size);
+    const event=await lastTurn(real,stat.size,t.id);
     if((event?.state==='running'||event?.completed)&&!t.projectId){
       event.roots=cached?.event?.roots||await workspaceRoots(real,t.id).catch(()=>[]);
     }
-    this.cache.set(t.id,{version,event});
+    this.cache.set(t.id,{version,event,real,size:stat.size,ino:stat.ino});
     return event;
   }
   async catalog(){
@@ -308,15 +323,27 @@ class CodexActivity{
     let missing=0;
     const reserved=this.primary?.entries().ids;
     const queue=[...threads.values()];
+    const observed=new Map();
     const inspect=async t=>{
       // Check older unread replies too. Keep them in this session after opening.
       const includeOlder=reserved?.has(t.id)||unreadById[t.id]===true||this.cache.get(t.id)?.keepOlder===true||
         (this.older.get(t.id)?.event&&this.older.get(t.id).updatedAt===t.updatedAt);
       let event=await this.event(t,root,now,includeOlder).catch(()=>null);
+      const flags=t.status?.activeFlags||[];
+      const flag=flags.includes('waitingOnApproval')?'waitingOnApproval':flags.find(f=>f==='waitingOnUserInput');
+      if(!reserved?.has(t.id)&&!t.attachedToThreadId){
+        const label=projectLabel(t,this.projects,event?.roots,true);
+        // Native flags alone have no request timestamp. Require a later action
+        // than the first observation of this flag on this particular turn.
+        const prior=this.observed?.get(t.id);
+        const since=flag&&prior?.flag===flag&&prior.record?.event?.turnId===event?.turnId?prior.since:now;
+        observed.set(t.id,{id:t.id,cwd:t.cwd,projectId:t.projectId,sourceId:label.sourceId,
+          flag,since,
+          record:event?.state==='running'?this.cache.get(t.id):undefined});
+      }
       if(event?.completed&&includeOlder)this.cache.get(t.id).keepOlder=true;
       const sample=event?.quota;
       if(sample&&sample.at<=now+minute&&now-sample.at<24*60*minute&&sample.resetAt>now&&sample.at>(quota?.at||0))quota=sample;
-      const flag=t.status?.activeFlags?.find(f=>['waitingOnApproval','waitingOnUserInput'].includes(f));
       if(flag||(event?.askedAt&&!event.resumedAfterInput)){
         const at=event?.askedAt||event?.at||t.updatedAt*1000;
         needs.push({id:t.id,title:clean(t.name)||'未命名对话',...projectLabel(t,this.projects,event?.roots,true),
@@ -353,11 +380,14 @@ class CodexActivity{
     uncertain.sort((a,b)=>a.id.localeCompare(b.id));
     completed.sort((a,b)=>b.at-a.at||a.id.localeCompare(b.id));
     needs.sort((a,b)=>b.at-a.at||a.id.localeCompare(b.id));
+    // Keep local log handles separate from all renderer and IPC payloads.
+    this.observed=observed;
     return {activityVersion:4,active,needs,uncertain,ended,completed,unreadById,receiptTokens,quota,missing,checked:threads.size};
   }
-  snapshot(){
+  async snapshot(fresh=false){
+    if(fresh&&this.pending)await this.pending;
     if(this.pending)return this.pending;
-    if(this.result&&Date.now()-this.time<(this.result.needs.length?500:1500))return Promise.resolve(this.result);
+    if(!fresh&&this.result&&Date.now()-this.time<(this.result.needs.length?500:1500))return Promise.resolve(this.result);
     this.pending=this.scan().then(result=>{
       this.result=result;this.time=Date.now();return result;
     }).finally(()=>{this.pending=null;});

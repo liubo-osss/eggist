@@ -333,9 +333,12 @@ module.exports=function({sendJson,readBody,picker=require("./folder-picker.cjs")
   const usage=new (require('./work-usage.cjs').WorkUsage)(manager,options.codexHome);
   const desk=new (require('./agent-desk.cjs').AgentDesk)(manager);
   const activity=new (require('./codex-activity.cjs').CodexActivity)(manager.discovery,undefined,manager.primary);
-  manager.isHandingOff=()=>desk.sending.size>0;
+  const guardian=new (require('./work-guardian.cjs').WorkGuardian)(desk,activity);
+  guardian.patrol=new (require('./guardian-patrol.cjs').GuardianPatrol)(guardian);
+  guardian.start();
+  manager.isHandingOff=()=>desk.sending.size>0||!!guardian.pending||!!guardian.patrol.pending;
   const timer=setInterval(()=>{try{if(manager.list().some(p=>p.connected))manager.refresh().catch(()=>{});}catch{}},60000);timer.unref();
-  return {manager,desk,close(){for(const controller of pickControllers)controller.abort();clearInterval(timer);manager.client.close();manager.discovery?.close();},async handle(req,res,pathname){
+  return {manager,desk,close(){guardian.close();for(const controller of pickControllers)controller.abort();clearInterval(timer);manager.client.close();manager.discovery?.close();},async handle(req,res,pathname){
     if(!pathname.startsWith("/work-projects"))return false;
     if(!localRequest(req)){sendJson(res,403,{message:"请从本机 Eggist 页面访问 WORK 项目"});return true;}
     res.setHeader("Cache-Control","no-store");
@@ -344,7 +347,8 @@ module.exports=function({sendJson,readBody,picker=require("./folder-picker.cjs")
       let result;
       if(req.method==="GET"&&pathname==="/work-projects/activity"){
         res.setHeader('Cache-Control','no-store');
-        result=manager.primary.project(await activity.snapshot());
+        const snapshot=manager.primary.project(await activity.snapshot());
+        result={...snapshot,guardian:guardian.view(snapshot)};
       }
       else if(req.method==="POST"&&pathname==="/work-projects/read-completed"){
         if(req.headers['content-type']?.split(';')[0]!=='application/json'||!req.headers.origin)throw bad("请在本机页面确认操作",403);
@@ -357,7 +361,17 @@ module.exports=function({sendJson,readBody,picker=require("./folder-picker.cjs")
       }
       else if(req.method==="GET"&&pathname==="/work-projects/quota")result=await manager.quota();
       else if(req.method==="GET"&&pathname==="/work-projects/usage"){
-        try{result=await usage.snapshot();}
+        try{
+          const query=new URL(req.url||pathname,'http://localhost').searchParams;
+          if(query.has('scope'))result={scope:(await usage.identity()).scope};
+          else{
+            const cached=query.has('refresh')?null:await usage.preview();
+            if(query.has('warm')){
+              if(!cached)void usage.snapshot().catch(()=>{});
+              result={ready:!!cached};
+            }else result=cached||await usage.snapshot();
+          }
+        }
         catch{throw bad("暂时无法读取本周账单，请检查 Codex 登录状态后重试",503);}
       }
       else if(req.method==="GET"&&pathname==="/work-projects")result={projects:manager.list()};

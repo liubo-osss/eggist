@@ -43,20 +43,21 @@ window.AgentDesk = (() => {
     if(key==='plan'&&(!window.AgentPlan||!getComputedStyle(document.documentElement).getPropertyValue('--eggist-planner'))){
       toast('工作区资源尚未就绪，请更新完整客户端后重试','i-message');return;
     }
+    tinyStorage=null;
     const leaving=planning;
     planning=key==='plan';
-    messages=key==='1';
+    messages=false;
     if(planning&&!leaving){
-      previousView=Store.state.view;
-      Store.state.sidebarOpen=false;
+      previousView=shellState.view;
+      shellState.sidebarOpen=false;
       setView('home');
-    }else if(!planning&&leaving&&Store.state.view==='home'&&previousView!=='home'){
+    }else if(!planning&&leaving&&shellState.view==='home'&&previousView!=='home'){
       setView(previousView);
     }
     paint();
   }
   function syncPlan(){
-    if(planning&&Store.state.view!=='home')planning=false;
+    if(planning&&shellState.view!=='home')planning=false;
     $('#sidebar').classList.toggle('ad-planning',planning);
     $('#view-home').classList.toggle('ad-planning',planning);
     if(data.revision&&!prefs.reviewSince){prefs.reviewSince=Date.now();persist()}
@@ -255,10 +256,10 @@ window.AgentDesk = (() => {
     if(reopen)slide($('#desk-focus .ad-lane.needs .ad-fold-body'),true);
     if(arrived&&!directory&&!messages)$('#desk-projects').scrollTo({top:0,behavior:reducedMotion()?'instant':'smooth'});
   }
-  async function weeklyUsage(){
-    // Use the bundled worker even when a previous proxy is still running.
-    if(window.eggistDesk?.weeklyUsage)return window.eggistDesk.weeklyUsage();
-    const response=await fetch(base+'/work-projects/usage',{cache:'no-store',signal:AbortSignal.timeout(60000)});
+  async function weeklyUsage(action=''){
+    const response=await fetch(base+'/work-projects/usage'+(action?'?'+action+'=1':''),
+      {cache:'no-store',signal:AbortSignal.timeout(60000)});
+    if(response.status===404&&action!=='warm'&&window.eggistDesk?.weeklyUsage)return window.eggistDesk.weeklyUsage();
     if(!response.ok)throw Error('暂时无法读取 Codex 周额度');
     return response.json();
   }
@@ -297,6 +298,7 @@ window.AgentDesk = (() => {
     if(next)settleRequests(next);
     activity=next;
     activityWarning=warning;
+    updateGuardian();
     window.updateQuotaSample?.(activity?.quota);
     ingest(data);
     animateCompletions(positions);
@@ -346,13 +348,26 @@ window.AgentDesk = (() => {
   }
   async function refresh(){
     const n=++serial;
+    let result;
     try{
-      const result=await api();
-      if(n!==serial)return;
-      const recovered=!!error;
-      error='';
+      result=await api();
+    }catch(e){
+      if(n===serial){
+        error=e instanceof TypeError||e.name==='TimeoutError'?'暂时无法读取工作区，请检查本机服务':e.message;
+        paint();
+      }
+      return;
+    }
+    if(n!==serial)return;
+    const recovered=!!error;
+    error='';
+    try{
       if(!result.unchanged)ingest(result);else if(recovered)paint();
-    }catch(e){if(n===serial){error='暂时无法读取工作区，请检查本机服务';paint();}}
+    }catch(e){
+      console.error('工作区界面加载失败',e);
+      error='工作区数据已收到，界面加载失败，请刷新客户端';
+      toast(error,'i-message');
+    }
   }
   async function save(body){
     const result=await api(body);
@@ -367,12 +382,12 @@ window.AgentDesk = (() => {
     const count=items.filter(unread).length;
     $('#desk-tools').innerHTML=(data.account?btn('account','',myAvatar(data.account),'ad-self','我的账号 · '+(data.account.name||data.account.computerName)):'')+'<div class="ad-tabs">'+
       btn('tab','0','消息'+(count?'<i aria-label="'+count+' 条未读"></i>':''),'','','aria-pressed="'+!planning+'"')+
-      btn('tab','plan','工作区','','','aria-pressed="'+planning+'"')+
-      '</div>'+btn('tab','1',icon('bell'),'ad-icon',messages?'返回消息':'收件箱','aria-pressed="'+messages+'"')+
+      btn('tab','plan','工作区','','','aria-pressed="'+planning+'"')+'</div>'+
       tool('search','','search','搜索 Bot、项目与对话')+tool('tiny','',tiny?'arrows-diagonal':'arrows-diagonal-minimize-2',tiny?'展开窗口':'切换到 Tiny');
     $('#sidebar').classList.toggle('ad-inbox',messages);
     $('#desk-messages').hidden=!messages;
     syncPlan();
+    syncTinyAgent();
   }
   function workRow(w,side=false){
     const main=!side&&data.homes[w.project]===w.key;
@@ -387,6 +402,13 @@ window.AgentDesk = (() => {
       '</div>';
   }
   let openingBot='';
+  // A turn receipt in Codex does not identify the individual question being shown.
+  function primaryNotice(t){
+    const question=t.state==='needs'&&t.attention==='waitingOnUserInput';
+    if(!question&&(t.state!=='done'||t.unread===false))return null;
+    const key='primary-read:'+t.scope+':'+t.id+':'+t.state;
+    return prefs[key]===t.at?null:{key,at:t.at,thread:t.id};
+  }
   function primaryState(id){
     if(openingBot===id)return {state:'opening',text:'正在打开…'};
     const scope=window.BotRoom?.handoffRoom().scope;
@@ -394,18 +416,25 @@ window.AgentDesk = (() => {
     if(!t)return {state:'idle',text:'主对话'};
     if(activityWarning)return {state:'uncertain',text:'状态待核实'};
     const text={running:'正在工作',needs:t.attention==='waitingOnUserInput'?'等你补充':'等你确认',
-      done:t.unread?'已完成 · 未读':'已完成',ended:'已结束',failed:'执行失败',stopped:'已停止',uncertain:'状态待核实'}[t.state];
-    return {state:t.state,text:text||'主对话',unread:t.unread};
+      done:'已完成',ended:'已结束',failed:'执行失败',stopped:'已停止',uncertain:'状态待核实'}[t.state];
+    return {state:t.state,text:text||'主对话',notice:primaryNotice(t)};
+  }
+  function primaryAvatar(b,current){
+    if(!current.notice)return bird(b);
+    return '<span class="ad-bot-avatar">'+bird(b)+'<i class="ad-bot-dot '+current.state+
+      '" role="img" aria-label="'+(current.state==='needs'?'等待回复':'已完成')+' · 未读"></i></span>';
   }
   function botGroup(b){
+    // Display current bird names for untouched starter profiles without renaming saved bots.
+    if((b.id==='pico'&&b.name==='Pico')||(b.id==='momo'&&b.name==='Momo'))b={...b,name:avatars.resolve(b.avatar).name};
     const current=primaryState(b.id),notice=window.BotRoom?.badge(b.id);
     const done=current.state==='done'&&window.BotProfile?.get(b.id)?.config.enabled!==false;
     const label=(done?'主对话':current.text)+(window.BotTeam?.primary()===b.id?' · 主智能体':'');
     return '<div class="ad-group" id="group-'+esc(b.id)+'"><div class="ad-head">'+
-      btn('bot',b.id,bird(b)+'<span class="ad-bot-identity"><strong>'+esc(b.name)+'</strong><span data-primary-state="'+(done?'idle':esc(current.state))+'">'+esc(label)+'</span></span>',
-        'ad-toggle ad-bot-open','在 Codex 打开 '+b.name+' 的主对话 · '+current.text,openingBot===b.id?'aria-busy="true"':'')+
-      (done?btn('bot-prompts',b.id,(current.unread?'<i aria-hidden="true"></i>':'')+'已完成'+icon('chevron-right'),
-        'ad-bot-done','已完成 · 查看给 '+b.name+' 的提示词'+(current.unread?' · 未读':''),'data-primary-state="done"'):'')+
+      btn('bot',b.id,primaryAvatar(b,current)+'<span class="ad-bot-identity"><strong>'+esc(b.name)+'</strong><span data-primary-state="'+(done?'idle':esc(current.state))+'">'+esc(label)+'</span></span>',
+        'ad-toggle ad-bot-open','在 Codex 打开 '+b.name+' 的主对话 · '+current.text+(current.notice?' · 未读':''),openingBot===b.id?'aria-busy="true"':'')+
+      (done?btn('bot-prompts',b.id,'已完成'+icon('chevron-right'),
+        'ad-bot-done','已完成 · 查看给 '+b.name+' 的提示词','data-primary-state="done"'):'')+
       (notice?'<small class="'+(notice.state==='needs'?'ad-orange':'')+'">'+esc(notice.text)+'</small>':'')+
       tool('profile',b.id,'more','设置 '+b.name)+'</div>'+'</div>';
   }
@@ -486,16 +515,14 @@ window.AgentDesk = (() => {
   }
   function group(p,i){
     const open=isOpen(p.id,i<2);
-    const boards=Store.state.projects.filter(b=>b.board.cards.some(c=>c.type==='work-project'&&c.workProjectId===p.id));
     const limit=prefs['more:'+p.id]?Infinity:12;
     return '<div class="ad-group" id="group-'+esc(p.id)+'"><div class="ad-head">'+
       btn('fold',p.id,icon('folder')+'<strong>'+esc(p.name)+'</strong>'+icon('chevron-right'),'ad-toggle','','aria-expanded="'+open+'"')+
       tool('project',p.id,'more','管理 '+p.name)+tool('add',p.id,'plus','添加到 '+p.name)+'</div>'+
       (open?'<div class="ad-fold-body">'+(p.error?'<p class="ad-warning">'+esc(p.error)+'</p>':'')+
-        boards.map(b=>row('board',b.id,'grid',b.name)).join('')+
         p.rows.slice(0,limit).map(w=>workRow(w)).join('')+
         (p.rows.length>limit?btn('more',p.id,'显示其余 '+(p.rows.length-limit)+' 条对话','ad-link'):'')+
-        (!p.rows.length&&!boards.length?row('add',p.id,'plus','添加内容'):'')+'</div>':'')+'</div>';
+        (!p.rows.length?row('add',p.id,'plus','添加内容'):'')+'</div>':'')+'</div>';
   }
   function message(w){
     return btn(w.external?'live':'open',w.key,status(w)+'<span><strong>'+esc(w.title)+'</strong><small>'+esc(w.group)+' · '+
@@ -515,7 +542,55 @@ window.AgentDesk = (() => {
       return '待回复 '+remaining+'/'+total;
     return '等待回复';
   }
+  let watched=new Set(),guardianAlerts=[],guardianTip=null;
+  const guardianLabel='EGG管家已监控此 Work';
+  function updateGuardian(){
+    const g=!activityWarning&&activity?.guardian;
+    watched=new Set(g?.ids||[]);
+    const names=new Map([...(activity?.active||[]),...(activity?.needs||[])].map(t=>[t.id,t.title]));
+    const seen=new Set(Array.isArray(prefs.guardianAlerts)?prefs.guardianAlerts:[]);
+    guardianAlerts=(g?.alerts||[]).map(a=>{
+      const count=a.delivery.filter(s=>s==='sent').length;
+      const queued=a.delivery.filter(s=>s==='queued').length;
+      const result=count===2?'已通知双方':[
+        count?'已通知 '+count+' 方':'',queued?queued+' 条协调消息已排队':'',
+        count+queued<2?'有消息未送达，请核对':''].filter(Boolean).join('，');
+      const message=a.ids.map(id=>'「'+(names.get(id)||'未命名 Work')+'」').join(' 与 ')+
+        '：'+a.reason+'。'+result+'。';
+      if(!seen.has(a.id)){
+        seen.add(a.id);
+        prefs.guardianAlerts=[...seen].slice(-100);
+        persist();
+        toast('EGG管家 · '+message,'i-message');
+        if(!document.hasFocus()&&window.Notification?.permission==='granted'){
+          try{new Notification('EGG管家 · Work 冲突',{body:message,tag:a.id});}catch{}
+        }
+      }
+      return {...a,message};
+    });
+  }
+  function guardianFace(w){
+    if(!watched.has(w.id)||w.uncertain||!avatars.birds.length)return '';
+    const guardian=bot(activity.guardian?.bot);
+    if(!guardian)return '';
+    const alert=guardianAlerts.find(a=>a.ids.includes(w.id));
+    return '<span class="ad-guardian'+(alert?' ad-conflict':'')+'" role="img" title="" aria-label="'+
+      esc(guardianLabel+(alert?' · '+alert.message:''))+'">'+bird(guardian)+'</span>';
+  }
+  function hideGuardianTip(){guardianTip?.remove();guardianTip=null;}
+  function showGuardianTip(face){
+    hideGuardianTip();
+    if(!face)return;
+    const tip=guardianTip=document.createElement('div');
+    tip.className='ad-guardian-tip';tip.setAttribute('role','tooltip');
+    tip.textContent=face.getAttribute('aria-label');
+    document.body.append(tip);
+    const r=face.getBoundingClientRect();
+    tip.style.left=Math.max(6,Math.min(innerWidth-tip.offsetWidth-6,r.right-tip.offsetWidth))+'px';
+    tip.style.top=(r.top>tip.offsetHeight+10?r.top-tip.offsetHeight-6:r.bottom+6)+'px';
+  }
   function activityRow(w,layout){
+    const face=guardianFace(w);
     const card=layout==='board';
     const p=project(w.project),stale=w.uncertain||(!w.live&&(error||!p?.connected||p.error));
     const running=w.state==='running';
@@ -550,10 +625,10 @@ window.AgentDesk = (() => {
     const meta='<span class="ad-meta">'+(card&&w.owner?bird(w.owner):'')+esc(info)+'</span>';
     return '<div class="ad-activity '+w.state+(stale?' stale':'')+(read?' ad-seen':'')+(acknowledged?' ad-acknowledged':'')+'" '+(w.external?'data-live':'data-work')+'="'+esc(w.key)+'">'+
       btn(w.external?'live': 'open',w.key,(done&&read?icon('check'):'')+'<span class="ad-line"><strong>'+esc(w.title)+'</strong>'+
-        (card?'':badge)+time+'</span>'+
+        (card?'':badge)+time+face+'</span>'+
         (card?'<span class="ad-line ad-context">'+badge+note+'</span>':note)+meta,'ad-jump',
         [w.title,label,receipt,done?when.toLocaleString():card&&updated?updated+'更新':'',
-          summary,info,w.candidates?.join(' / ')].filter(Boolean).join(' · '),w.key===selectedKey?'aria-current="true"':'')+
+          summary,info,w.candidates?.join(' / '),face&&guardianLabel].filter(Boolean).join(' · '),w.key===selectedKey?'aria-current="true"':'')+
       tool(w.external?'bind-work':'manage',w.key,'more',(w.external?'新建为 Bot · ':'管理工作 · ')+w.title)+'</div>';
   }
   function lane(key,title,rows,extra='',count=rows.length){
@@ -573,7 +648,8 @@ window.AgentDesk = (() => {
     const rows=tasks.concat(extra.map(t=>({...t,key:t.id,state:'running',external:true,uncertain:true})));
     const notice=activityWarning?btn('retry-activity','',esc(activityWarning)+' · 重试','ad-link'):
       activity?.missing?empty(activity.missing+' 条近期对话暂时无法核实状态'):'';
-    return {rows,notice,count:runningCount(tasks.length)};
+    const alerts=guardianAlerts.map(a=>'<div class="ad-guardian-alert"><b>EGG管家 · 冲突提醒</b>'+esc(a.message)+'</div>').join('');
+    return {rows,notice:alerts+notice,count:runningCount(tasks.length)};
   }
   function runningLane(){
     const {rows,notice,count}=runningQueue();
@@ -727,7 +803,7 @@ window.AgentDesk = (() => {
     const lane=$('#desk-focus .ad-lane.done');
     if(lane&&!directory)lane.outerHTML=completedLane();
     animateCompletions(positions);
-    if(Store.state.view==='home')home();
+    if(shellState.view==='home')home();
   }
   function completedLane(){
     const {rows,count}=completionQueue(),visible=rows.slice(0,5).map(activityRow);
@@ -788,10 +864,9 @@ window.AgentDesk = (() => {
   }
   function boards(){
     if(!initialized)return;
-    if(planning&&Store.state.view!=='home')controls();
+    if(planning&&shellState.view!=='home')controls();
     $('#desk-focus').hidden=directory;
     $('#desk-directory').hidden=!directory;
-    $('#desk-legacy').hidden=!Store.state.projects.length;
     const warning=error?btn('retry','',esc(error)+' · 重试','ad-link'):'';
     if(directory){
       $('#desk-list').innerHTML='<header>'+btn('directory','',icon('chevron-right')+'返回工作列表','ad-link')+tool('import','','plus','从 Codex 导入项目')+'</header>'+
@@ -812,9 +887,45 @@ window.AgentDesk = (() => {
     boards();
     $('#desk-messages').innerHTML='<header>'+btn('filter','',unreadOnly?'仅未读':'全部消息','ad-link')+
       btn('read','','全部已读','ad-link')+'</header>'+(items.filter(w=>!unreadOnly||unread(w)).map(message).join('')||empty('暂无'+(unreadOnly?'未读':'')+'消息'));
-    if(Store.state.view==='home')home();
+    if(shellState.view==='home')home();
+  }
+  let overviewOpen=false,tinyStorage=null,reopen=false;
+  // Older Setup hosts can refresh existing scripts but cannot serve new entry points.
+  const hasStorage=()=>typeof window.PersonalStorage?.mount==='function'&&
+    typeof ProjectZip!=='undefined'&&!!window.fflate&&
+    !!getComputedStyle(document.documentElement).getPropertyValue('--eggist-storage');
+  function openStorage(){
+    tinyStorage=tiny&&hasStorage()?{planning,messages,overviewOpen}:null;
+    planning=messages=overviewOpen=false;
+    reopen=true;
+  }
+  function closeStorage(){
+    if(!tinyStorage||!tiny||window.PersonalStorage?.isBusy())return;
+    ({planning,messages,overviewOpen}=tinyStorage);
+    tinyStorage=null;
+    controls();
   }
   function home(){
+    if(planning)return;
+    // A click can originate in Bots or AGENT. Wait until setView has changed
+    // shellState.view before computing Tiny's sidebar visibility.
+    if(reopen)controls();
+    if(!hasStorage()){reopen=false;return overview();}
+    if(tiny&&!tinyStorage)return;
+    if(overviewOpen&&!tiny)return overview();
+    try{
+      window.PersonalStorage.mount({data,tiny,reopen,bird,myAvatar,account,importProjects,
+        overview(){overviewOpen=true;overview()}});
+    }catch(e){
+      console.error('个人存储界面加载失败',e);
+      overviewOpen=true;tinyStorage=null;
+      syncTinyAgent();
+      overview();
+      toast('个人存储暂时无法显示，已打开工作概览','i-message');
+    }
+    reopen=false;
+  }
+  function overview(){
     if(planning)return;
     const done=completedRows().filter(w=>Date.now()-w.at<=86400000),doneKeys=new Set(done.map(t=>t.key));
     const overview=[...waiting,...visiting,...done,...all.filter(t=>!doneKeys.has(t.key)&&t.state!=='done')].sort((a,b)=>b.updatedAt-a.updatedAt);
@@ -823,13 +934,14 @@ window.AgentDesk = (() => {
     const count=s=>overview.filter(w=>w.state===s).length;
     const cards=['needs','running','waiting','done'].map(s=>btn('summary',s,status({state:s})+statuses[s]+'<b>'+(s==='running'?runningCount(count(s)):count(s))+'</b>','stat-card','','aria-pressed="'+(filter===s)+'"')).join('');
     const team=data.bots.filter(b=>!window.BotProfile?.get(b.id)?.deleted).map(b=>{
-      return btn('bot',b.id,bird(b)+'<span><strong>'+esc(b.name)+'</strong><small>'+esc(primaryState(b.id).text)+'</small></span>'+icon('chevron-right'),'ad-team');
+      const current=primaryState(b.id);
+      return btn('bot',b.id,primaryAvatar(b,current)+'<span><strong>'+esc(b.name)+'</strong><small>'+esc(current.text)+'</small></span>'+icon('chevron-right'),'ad-team');
     }).join('');
     const feed=rows.slice(0,30).map(w=>w.external?activityRow(w):'<div class="ad-event" data-work="'+esc(w.key)+'">'+
       btn('open',w.key,status(w)+'<span><strong>'+esc(w.title)+'</strong><small>'+esc(w.group)+' · '+esc(w.owner?.name||'我')+' · '+
       (w.state==='idle'?'收到回复':statuses[w.state])+'</small><span>'+esc(w.reason||w.text)+'</span></span><small>'+age(w.updatedAt)+'</small>','ad-msg')+
       tool('manage',w.key,'more','管理 '+w.title)+'</div>').join('');
-    $('#home-inner').innerHTML='<div class="home-greet"><div><h1>工作概览</h1><p>'+esc(error||(!data.projects.length&&!visiting.length?'导入 Codex 项目，开始管理对话与分工。':
+    $('#home-inner').innerHTML=(hasStorage()?'<button class="ad-link" data-nav="home">返回个人存储</button>':'')+'<div class="home-greet"><div><h1>工作概览</h1><p>'+esc(error||(!data.projects.length&&!visiting.length?'导入 Codex 项目，开始管理对话与分工。':
       count('needs')?'有 '+count('needs')+' 项工作等你确认。':'目前没有需要你确认的工作。'))+'</p></div>'+
       btn('import','',icon('plus')+'从 Codex 导入','ad-primary')+'</div>'+
       '<div class="stat-grid ad-stats">'+cards+'</div><div class="home-cols ad-columns"><section class="panel"><div class="panel-head"><b class="panel-title">'+
@@ -1122,7 +1234,7 @@ window.AgentDesk = (() => {
   function search(text){
     const match=s=>s.toLowerCase().includes(text.trim().toLowerCase());
     $('#ad-results').innerHTML=(!text&&!directory?row('directory','','folder','全部项目'):'')+
-      data.bots.filter(b=>!window.BotProfile?.get(b.id)?.deleted&&match(b.name)).map(b=>btn('bot',b.id,bird(b)+esc(b.name),'ad-option')).join('')+
+      data.bots.filter(b=>!window.BotProfile?.get(b.id)?.deleted&&match(b.name)).map(b=>btn('bot',b.id,primaryAvatar(b,primaryState(b.id))+esc(b.name),'ad-option')).join('')+
       data.projects.filter(p=>match(p.name)).map(p=>row('locate',p.id,'folder',p.name)).join('')+
       all.filter(w=>match(w.title+' '+w.group)).slice(0,60).map(w=>workRow(w,true)).join('')||empty('没有匹配结果');
   }
@@ -1130,6 +1242,7 @@ window.AgentDesk = (() => {
     if(openingBot===id)return;
     if(!window.BotRoom||!bot(id))throw Error('Bot 未就绪，请刷新后重试');
     if(window.BotProfile?.get(id)?.config.enabled===false){profile(bot(id));return;}
+    const {notice}=primaryState(id);
     openingBot=id;
     AgentDesk.paintBots();
     try{
@@ -1145,11 +1258,20 @@ window.AgentDesk = (() => {
       const url='codex://threads/'+result.threadId;
       if(window.eggistDesk)await window.eggistDesk.open(url);
       else location.href=url;
+      // Only acknowledge the event visible at click time, even if a newer one arrived.
+      if(notice?.thread===result.threadId){
+        prefs[notice.key]=notice.at;
+        persist();
+      }
       if(dialog.open)dialog.close();
       if(result.warnings?.length)toast(result.warnings[0],'i-message');
       void refreshActivity();
     }finally{
-      if(openingBot===id){openingBot='';AgentDesk.paintBots();}
+      if(openingBot===id){
+        openingBot='';
+        AgentDesk.paintBots();
+        if(shellState.view==='home')home();
+      }
     }
   }
   async function launch(p,w,prompt){
@@ -1220,16 +1342,51 @@ window.AgentDesk = (() => {
     (origin||$('#desk-tools [data-desk=tiny]'))?.focus({preventScroll:true});
     tinyOrigin=null;
   }
+  function syncTinyAgent(){
+    const layer=$('#tiny-agent-layer');
+    if(!layer)return;
+    const storage=shellState.view==='home'&&!!tinyStorage;
+    const open=tiny&&(storage||shellState.view==='work-projects')&&!planning&&!messages;
+    const kind=storage?'storage':'agent';
+    if(layer.hidden===!open&&(!open||layer.dataset.sheet===kind))return;
+    const wasStorage=layer.dataset.sheet==='storage';
+    layer.hidden=!open;
+    for(const el of document.querySelectorAll('#sidebar > :is(#desk-tools,.side-nav,#desk-sections)'))el.inert=open;
+    if(open){
+      layer.dataset.sheet=kind;
+      const title=storage?'个人存储':'AGENT';
+      $('#tiny-agent-title').innerHTML=icon(storage?'layers':'bolt')+title;
+      $('.tiny-agent-shade').setAttribute('aria-label','关闭'+title+'，返回消息');
+      $('#tiny-agent-back').focus({preventScroll:true});
+    }else{
+      delete layer.dataset.sheet;
+      if(tiny&&shellState.view==='home'){
+        const nav=planning||messages?'#desk-tools [data-desk=tab][aria-pressed=true]':wasStorage?'.side-nav [data-nav=home]':'.side-nav [data-nav=work-projects]';
+        $(nav)?.focus({preventScroll:true});
+      }
+    }
+    updateVisitButtons();
+  }
   function applyTiny(value){
     if(value&&!tiny&&!directory&&!messages)$('#desk-projects').scrollTop=0;
+    if(value&&!tiny&&shellState.view==='home'&&!planning&&!messages&&!overviewOpen&&
+       hasStorage()&&window.PersonalStorage.hasContext?.())tinyStorage={planning,messages,overviewOpen};
     tiny=value;
     if(!tiny){
+      tinyStorage=null;
       tinyOrigin=null;
       document.body.classList.remove('tiny-bot-open');
       updateVisitButtons();
     }
     document.body.classList.toggle('is-tiny',value);
+    // Keep one WORK view, including its current query, scroll position and dialogs.
+    const view=$('#view-work-projects'),parent=tiny?$('#tiny-agent-sheet'):$('#main');
+    if(view.parentNode!==parent){
+      if(parent.moveBefore)parent.moveBefore(view,null);
+      else parent.append(view);
+    }
     controls();
+    if(shellState.view==='home')home();
   }
   async function changeTiny(value){
     if(window.eggistDesk)applyTiny(await window.eggistDesk.tiny(value));else applyTiny(value);
@@ -1238,7 +1395,7 @@ window.AgentDesk = (() => {
   async function workspace(){
     dialog.close();
     await expand();
-    Store.state.sidebarOpen=false;
+    shellState.sidebarOpen=false;
     setView('work-projects');
   }
   async function importProjects(){
@@ -1249,10 +1406,11 @@ window.AgentDesk = (() => {
     dialog.close();
     planning=false;
     messages=false;
+    if(tiny&&shellState.view==='work-projects')setView('home');
     if(project(id))switchList(true);
     if(!tiny){
-      Store.state.sidebarCollapsed=false;
-      Store.state.sidebarOpen=matchMedia('(max-width:860px)').matches;
+      shellState.sidebarCollapsed=false;
+      shellState.sidebarOpen=matchMedia('(max-width:860px)').matches;
       renderSidebar();
     }
     prefs['fold:'+id]=true;
@@ -1275,8 +1433,7 @@ window.AgentDesk = (() => {
   function drawer(p){
     show('添加到 '+p.name,
       (p.connected?row('new',p.id,'message','新建 Codex 对话')+
-        (!work(data.homes[p.id])?row('newmain',p.id,'folder','新建项目管理对话'):''):empty('关联 Codex 后可新建对话。'))+
-      row('newboard',p.id,'grid','新建白板')+row('linkboard',p.id,'plus','关联已有白板'));
+        (!work(data.homes[p.id])?row('newmain',p.id,'folder','新建项目管理对话'):''):empty('关联 Codex 后可新建对话。')));
   }
   function projectSettings(p){
     show(p.name,select('main','项目管理 Agent · 主对话',p.rows.map(w=>[w.key,w.title]),data.homes[p.id],'暂不指定')+
@@ -1296,10 +1453,10 @@ window.AgentDesk = (() => {
       case 'my-work':dialog.close();window.AgentPlan.myWork();break;
       case 'kanban':window.AgentPlan?.openBoard();changeTab('plan');break;
       case 'save-account':await el.saveProfile();break;
-      case 'tab': changeTab(k==='1'&&messages?'0':k);break;
+      case 'tab': changeTab(k);break;
       case 'inbox':
         planning=false;messages=true;unreadOnly=false;
-        Store.state.sidebarOpen=true;Store.state.sidebarCollapsed=false;renderSidebar();paint();break;
+        shellState.sidebarOpen=true;shellState.sidebarCollapsed=false;renderSidebar();paint();break;
       case 'filter':unreadOnly=!unreadOnly;paint();break;
       case 'read':items.forEach(w=>prefs['read:'+w.key]=readStamp(w));
         completedRows().forEach(w=>prefs['done:'+w.id]=w.at);scheduleFailures();persist();paint();break;
@@ -1327,7 +1484,7 @@ window.AgentDesk = (() => {
       case 'more':prefs['more:'+k]=true;persist();boards();break;
       case 'tiny':await changeTiny(!tiny);break;
       case 'bot-back':backToBots();break;
-      case 'bot-expand':await expand();break;
+      case 'agent-expand':case 'bot-expand':await expand();break;
       case 'close':dialog.close();break;
       case 'search':show('搜索',field('query','Bot、项目或对话','',120)+'<div id="ad-results"></div>');search('');break;
       case 'retry':await refresh();break;
@@ -1365,12 +1522,12 @@ window.AgentDesk = (() => {
       }
       case 'managed':{
         const room=await window.BotRoom.findRoom(k);
-        dialog.close();Store.state.sidebarOpen=false;
+        dialog.close();shellState.sidebarOpen=false;
         window.BotRoom.open(room.bot,null,room.mode,room);break;
       }
       case 'assist':case 'takeover':
         if(!window.BotRoom){reveal(k);break;}
-        dialog.close();Store.state.sidebarOpen=false;
+        dialog.close();shellState.sidebarOpen=false;
         window.BotRoom.open(id,w,a==='takeover'?'work':'assist');break;
       case 'checked':await save({...owner('checked'),requestId:el.dataset.request});break;
       case 'locate':reveal(k);break;
@@ -1383,9 +1540,6 @@ window.AgentDesk = (() => {
       }
       case 'savehome':await save({action:'home',project:k,key:val('main')});reveal(k);break;
       case 'work':await workspace();$('#view-work-projects .wp-row[data-project="'+CSS.escape(k)+'"]')?.scrollIntoView({block:'nearest'});break;
-      case 'board':await expand();openProject(k,{mode:'board'});break;
-      case 'newboard':await workspace();WorkProjectsUI.addBoard(p);break;
-      case 'linkboard':await workspace();WorkProjectsUI.linkBoard(p);break;
       case 'manage':manage(w);break;
       case 'handoff':handoff(w,bot(id));break;
       case 'queue':await save({...owner('queue'),message:val('prompt')});toast('已提交到 Codex 队列');break;
@@ -1434,6 +1588,21 @@ window.AgentDesk = (() => {
     window.addEventListener('eggist-reset',()=>apply(30));
   }
   function init(){
+    document.addEventListener('pointerover',e=>{
+      const face=e.target.closest('.ad-guardian');
+      if(face&&!face.contains(e.relatedTarget))showGuardianTip(face);
+    });
+    document.addEventListener('pointerout',e=>{
+      const face=e.target.closest('.ad-guardian');
+      if(face&&!face.contains(e.relatedTarget))hideGuardianTip();
+    });
+    document.addEventListener('focusin',e=>{
+      if(e.target.matches('.ad-jump:focus-visible'))showGuardianTip(e.target.querySelector('.ad-guardian'));
+    });
+    document.addEventListener('focusout',hideGuardianTip);
+    document.addEventListener('scroll',hideGuardianTip,true);
+    window.addEventListener('blur',hideGuardianTip);
+    window.addEventListener('resize',hideGuardianTip);
     initialized=true;
     window.AgentPlan?.init({
       bird,save,refresh,refreshRecords,weeklyUsage,profile,importProjects,account,myAvatar,kanban,
@@ -1445,7 +1614,7 @@ window.AgentDesk = (() => {
       },
       live(key){return act({dataset:{desk:'live',key}}).catch(fail)},
       message(id,text,projectId){
-        changeTab('0');Store.state.sidebarOpen=false;
+        changeTab('0');shellState.sidebarOpen=false;
         if(!text)return openBot(id).catch(fail);
         const linked=project(projectId)?.connected;
         // Explicit assignments still need a target project. An unlinked plan
@@ -1461,6 +1630,14 @@ window.AgentDesk = (() => {
       inspect(key){const w=work(key);if(w)manage(w);else toast('对话已变化，请刷新','i-message');}
     });
     installDivider();
+    $('#sidebar .sidebar-foot').insertAdjacentHTML('beforebegin',
+      '<div id="tiny-agent-layer" hidden>'+
+        '<button type="button" class="tiny-agent-shade" data-action="back-to-messages" aria-label="关闭 AGENT，返回消息" tabindex="-1"></button>'+
+        '<section id="tiny-agent-sheet" aria-labelledby="tiny-agent-title">'+
+          '<header><button type="button" id="tiny-agent-back" data-action="back-to-messages">'+icon('chevron-right')+'返回消息</button>'+
+          '<strong id="tiny-agent-title">'+icon('bolt')+'AGENT</strong>'+
+          tool('agent-expand','','arrows-diagonal','展开窗口')+'</header>'+
+        '</section></div>');
     $('#view-bots').insertAdjacentHTML('beforebegin','<nav id="tiny-bot-nav" aria-label="小窗对话">'+
       tool('bot-back','','chevron-right','返回上一页')+'<strong id="tiny-bot-name"></strong>'+
       tool('bot-expand','','arrows-diagonal','展开窗口')+'</nav>');
@@ -1490,7 +1667,6 @@ window.AgentDesk = (() => {
     window.addEventListener('eggist-reset',()=>selectRow());
     document.addEventListener('click',async e=>{
       if(e.target===dialog && !busy){dialog.close();return;}
-      if(tiny&&e.target.closest('.side-nav [data-nav],#project-list button'))void expand();
       const el=e.target.closest('[data-desk]');
       if(!el)return;
       if(el.dataset.desk==='open'||el.dataset.desk==='live'||el.dataset.desk==='bot'){
@@ -1510,6 +1686,7 @@ window.AgentDesk = (() => {
       window.eggistDesk.tiny().then(applyTiny).catch(fail);
     }
     void refreshRecords();
+    if(window.eggistDesk)setTimeout(()=>void weeklyUsage('warm').catch(()=>{}),1200);
     let lastCheck=0;
     setInterval(()=>{
       if(!activity?.needs?.length&&Date.now()-lastCheck<4900)return;
@@ -1535,7 +1712,7 @@ window.AgentDesk = (() => {
       prefs={};persist();void refresh();
     });
   }
-  return {init,refresh,refreshRecords,bird,profile,avatars,home,boards,locate,expand,importProjects,inTinyChat,showTinyChat,backToBots,
+  return {init,refresh,refreshRecords,bird,profile,avatars,home,openStorage,closeStorage,boards,locate,expand,importProjects,inTinyChat,showTinyChat,backToBots,syncTinyAgent,
     inspect:(w,b)=>b?handoff(w,b):manage(w),
     roomData:()=>({bots:data.bots,projects:data.projects,marks:data.marks,all,statuses}),paintBots};
 })();

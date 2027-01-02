@@ -24,6 +24,12 @@ window.addEventListener('DOMContentLoaded',()=>{
   });
 });
 contextBridge.exposeInMainWorld('eggistDesk',Object.freeze({
+  openStorageFolder:id=>navigator.userActivation.isActive?ipcRenderer.invoke('eggist-storage-folder',id):Promise.reject(Error('请点击打开文件夹')),
+ workspaceDesktop:(action,id)=>{
+   if(!['frame','disconnect','chrome-frame','window-controls','cancel-task','next-step'].includes(action)&&!navigator.userActivation.isActive)
+     throw Error('请从工作区的桌面页操作');
+   return ipcRenderer.invoke('eggist-workspace-desktop',action,id);
+ },
  ...(process.platform==='win32'?{setupBotHook:()=>{
    if(!navigator.userActivation.isActive||!document.querySelector('#desk-dialog[open] [data-hook-open]:enabled'))
      throw Error('请从 Bot 设置打开授权引导');

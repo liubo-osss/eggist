@@ -72,7 +72,7 @@ class SettingsStore{
  storage(){
   const {bytes,revision}=archive.inventory(this.dir),state=this.readStore("state");
   const sessions=rollouts.list(this.dir).map(k=>path.basename(k));
-  return {bytes,revision,counts:this.counts({state,workProjects:this.readStore("workProjects")}),exists:!!state,sessions};
+  return {bytes,revision,counts:this.counts({state,workProjects:this.readStore("workProjects")}),exists:bytes>0,sessions};
  }
  validate(out){
   validateState(clean(out.state));
@@ -169,7 +169,15 @@ function create({sendJson,readBody,...options}){
   try{
    if(req.method==="POST"&&pathname==="/settings/export"){
     if(rollouts.busy())throw bad("会话正在归档，请稍后重试",409);
-    await archive.download(store.dir,res);return true;
+    if(fs.existsSync(path.join(store.dir,files.state))){await archive.download(store.dir,res);return true;}
+    // Only the export gets an empty compatibility entry. Never initialize a local project.
+    const stage=store.stage();
+    try{
+      const file=path.join(stage,files.state);
+      jsonl.write(file,emptyState());
+      await archive.download(store.dir,res,file);
+    }finally{store.discard(stage);}
+    return true;
    }
    if(req.method==="GET"&&pathname.startsWith("/settings/session/")){
     const name=pathname.slice("/settings/session/".length),key=rollouts.relative(name);
