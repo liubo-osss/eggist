@@ -24,12 +24,21 @@
  .ed-frame video,.ed-shot{display:block;position:absolute;inset:0;width:100%;height:100%;object-fit:contain;pointer-events:none;background:#13161c}
  .ed-welcome,.ed-picker{width:min(92%,410px);text-align:center;padding:24px 16px;border-radius:16px;background:#f7f9fd}
  .ed-welcome .ed-actions{justify-content:center}
- .ed-frame:has(.ed-pair:not([hidden])),.ed-frame:has(.ed-picker:not([hidden])),.ed-frame:has(.ed-welcome:not([hidden])){overflow:auto}
- .ed-pair{background:#f7f9fd;padding:16px;width:min(98%,480px);margin:auto}
- .ed-pair p{margin:10px 0}
- .ed-pair small,.ed-task small{display:block;margin-top:6px}
- .ed-pair input,.ed-task input{flex:1;min-width:80px;padding:9px 10px;border-radius:9px;border:1px solid #d5dcea;background:white;color:#172037}
- .ed-pair input{font:13px monospace}
+ .ed-frame:has(.ed-picker:not([hidden])),.ed-frame:has(.ed-welcome:not([hidden])){overflow:auto}
+ .ed-shelf,.ed-list,.ed-item{display:flex;align-items:center;gap:10px;min-width:0}
+ .ed-shelf{justify-content:space-between;flex:none}
+ .ed-list{overflow-x:auto;padding:2px;scrollbar-width:thin}
+ .ed-item{flex:none;gap:0;border:1px solid var(--line);background:white;border-radius:12px;padding:3px}
+ .ed-item:has([aria-pressed=true]){border-color:#93aaff;background:#f4f7ff}
+ .ed-item button{background:transparent;border:0;text-align:left;font-size:13px;padding:7px 10px}
+ .ed-item [data-screen=open]{display:grid;justify-items:start;gap:3px;width:clamp(120px,19cqw,205px)}
+ .ed-item b,.ed-item small{display:block;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+ .ed-item small{font-size:11px;color:var(--dim)}
+ .ed-item [data-screen=remove]{font-size:12px;color:var(--dim)}
+ .ed-item button:hover{background:#e9efff}
+ .ed-shelf [data-screen=add]{flex:none;font-size:13px}
+ .ed-task small{display:block;margin-top:6px}
+ .ed-task input{flex:1;min-width:80px;padding:9px 10px;border-radius:9px;border:1px solid #d5dcea;background:white;color:#172037}
  .ed-task{padding:10px 15px 0;max-height:50%;overflow:auto}
  .ed-entry,.ed-decision{display:flex;gap:9px;align-items:center}
  .ed-decision{justify-content:space-between;flex-wrap:wrap}
@@ -52,7 +61,7 @@
  #ep-pane .ep-desktops{
   .ed-switch{gap:8px}
   .ed-switch button{flex-direction:column;gap:8px;padding:12px 4px;text-align:center}
-  .ed-switch b{font-size:14px}
+  .ed-switch b{font-size:clamp(12px,4.2cqw,14px);white-space:nowrap}
   .ed-tile{width:60px}
   .ed-bar,.ed-foot{padding:9px 12px}
   .ed-bar .flex{flex-basis:100%}
