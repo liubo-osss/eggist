@@ -1,7 +1,7 @@
 /* Shared workspace shell. Leave the editor, board and WORK surfaces on their own tokens. */
 @media(min-width:861px){.app{--sidebar-w:clamp(284px,25vw,324px)}}
 #sidebar{padding:12px 13px 8px;background:#fff}
-#sidebar .sidebar-head,#sidebar [data-nav=workspace],#sidebar.ad-inbox :is(.side-nav,#desk-sections),#sidebar [hidden]{display:none}
+#sidebar .sidebar-head,#sidebar.ad-inbox :is(.side-nav,#desk-sections),#sidebar [hidden]{display:none}
 #sidebar .side-nav{display:grid;grid-template-columns:1fr 1fr;gap:7px;padding:0 0 8px}
 #sidebar .side-nav .nav-item{min-height:34px;padding:6px 10px;font-size:14px;gap:8px}
 #sidebar .nav-item.active[aria-current=true],.ad-stats [aria-pressed=true]{box-shadow:inset 0 0 0 1.5px #4848f3}
@@ -68,12 +68,38 @@
 .ad-toggle.ad-bot-open{width:auto;flex:1 1 auto;min-width:0;padding-right:2px}
 .ad-bot-identity{display:grid;min-width:0;gap:2px;line-height:1.25;text-align:left}
 .ad-bot-identity>span{color:var(--ink-3);font-size:11px;font-weight:400;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.ad-bot-identity [data-primary-state=running],.ad-bot-identity [data-primary-state=opening]{color:#2563cc}
+.ad-bot-identity [data-primary-state=opening]{color:#2563cc}
+.ad-bot-open>[data-primary-state=running]{
+  flex:none;margin-left:auto;padding:3px 9px;border-radius:999px;
+  background:#2456c9;color:#fff;font-size:12px;font-weight:600;line-height:16px;white-space:nowrap;
+}
+.ad-bot-open:has(>[data-primary-state=running])>.ad-bird{
+  outline:2px solid #2456c9;outline-offset:2px;
+}
+@media(prefers-reduced-motion:no-preference){
+  .ad-bot-open:has(>[data-primary-state=running])>.ad-bird{animation:ad-working 1.8s ease-in-out infinite}
+  @keyframes ad-working{
+    50%{outline-offset:1px;outline-color:#81a9ff}
+  }
+}
 .ad-bot-identity [data-primary-state=needs]{color:#a35000;font-weight:500}
 .ad-bot-identity [data-primary-state=failed]{color:#b42318;font-weight:500}
 .ad-bot-done{display:inline-flex;align-items:center;gap:3px;flex:none;min-height:32px;padding:0 5px;color:#08795c;font-size:12px;white-space:nowrap;border-radius:8px}
 .ad-bot-done:hover,.ad-bot-done:focus-visible{background:#e8f7f1}
-.ad-bot-done i{height:6px;width:6px;border-radius:50%;background:#0ca66a}
+.ad-bot-avatar{
+  --notice-color:#07b768;
+  display:inline-flex;position:relative;flex:none;border-radius:9px;
+  box-shadow:0 0 0 2px #fff,0 0 0 4px var(--notice-color);
+}
+.ad-bot-avatar:has(>.ad-bot-dot.needs){--notice-color:#ff3547}
+.ad-bot-dot{position:absolute;top:-5px;right:-5px;box-sizing:border-box;width:14px;height:14px;border:2px solid #fff;border-radius:50%;background:var(--notice-color);pointer-events:none}
+@media(prefers-reduced-motion:no-preference){
+  .ad-bot-dot.needs{animation:ad-reply-pulse 1.65s ease-in-out infinite}
+  @keyframes ad-reply-pulse{
+    0%,100%{background:#ff3547;transform:scale(1)}
+    50%{background:#ff7983;transform:scale(.86)}
+  }
+}
 .ad-bot-done svg{width:13px;height:13px}
 #desk-sections:has(>#desk-prompts){position:relative}
 #desk-prompts{position:absolute;inset:0;z-index:4;background:#fff;display:flex;flex-direction:column;overflow:hidden;border-top:1px solid var(--line)}
@@ -116,7 +142,7 @@
 .ad-signal.running{border:2px solid white;background:#376dff;box-shadow:0 0 0 2px #e2ebff}
 .ad-signal.waiting{border-color:#898989;background:linear-gradient(90deg,#aaa 50%,transparent 50%)}
 .ad-signal.done{border-color:#05885e;box-shadow:inset 0 0 0 2px #fff;background:#05885e}
-.ad-thread small,.ad-owner,.ad-head small,.ad-by,.ad-team small,.ad-msg small,.ad-empty,.ad-link,#desk-legacy summary{color:var(--ink-3);font-size:12px;font-weight:400}
+.ad-thread small,.ad-owner,.ad-head small,.ad-by,.ad-team small,.ad-msg small,.ad-empty,.ad-link{color:var(--ink-3);font-size:12px;font-weight:400}
 .ad-owner{max-width:41%;min-height:29px;padding:0 3px;border-radius:6px}
 .ad-owner:hover{background:#ededed}
 .ad-by{gap:4px}
@@ -139,9 +165,6 @@
 .ad-origin [aria-pressed=true]{background:white;color:var(--ink);font-weight:600;box-shadow:0 1px 4px #0002}
 .ad-origin small{display:block;font-size:12px;color:var(--ink-3);line-height:1.55;overflow-wrap:anywhere}
 .ad-origin select{min-width:0;max-width:100%;text-overflow:ellipsis}
-#desk-legacy{margin-top:10px}
-#desk-legacy summary{padding:9px 5px;cursor:pointer}
-#desk-legacy .project-list{overflow:visible}
 .ad-lane+.ad-lane{border-top:1px solid var(--line)}
 .ad-lane header,.ad-label,.ad-line{display:flex;align-items:center;min-width:0;gap:7px}
 .ad-label svg{color:var(--ink-3);width:13px;height:13px}
@@ -203,6 +226,13 @@ html[lang^="en"] #codex-quota[data-source="session"] #quota-percent::after{conte
 .ad-meta{padding-right:24px}
 .ad-activity>.ad-icon{position:absolute;right:3px;bottom:2px;width:24px;height:24px;color:var(--ink-3)}
 .ad-activity>.ad-icon:hover{background:#e9e9e9;color:var(--ink)}
+.ad-line .ad-guardian{display:inline-flex;align-self:center;flex:0 0 17px;width:17px;height:17px;border-radius:50%;box-shadow:0 0 0 1px #0000000d}
+.ad-line strong+.ad-guardian{margin-left:auto}
+.ad-line .ad-guardian .ad-bird{display:block;width:100%;height:100%;border-radius:50%;object-fit:cover;pointer-events:none}
+.ad-guardian.ad-conflict{box-shadow:0 0 0 2px #e39121}
+.ad-guardian-tip{position:fixed;z-index:10000;pointer-events:none;max-width:min(290px,calc(100vw - 12px));padding:6px 10px;border-radius:7px;background:#242528;color:#fff;box-shadow:0 3px 10px #0002;font:12px/1.5 system-ui,sans-serif;overflow-wrap:anywhere}
+.ad-guardian-alert{margin:4px 6px 8px;border:1px solid #f2d195;border-radius:9px;padding:8px 10px;background:#fffaef;color:#80500e;font-size:12px;line-height:1.6;overflow-wrap:anywhere}
+.ad-guardian-alert b{display:block;margin-bottom:2px}
 #desk-dialog{position:fixed;margin:0;top:max(50px,10vh);left:var(--drawer-x);width:min(350px,100vw - 16px);max-width:none;max-height:82vh;overflow:auto;border:1px solid var(--line);border-radius:16px;color:var(--ink);background:#fff;box-shadow:var(--shadow-lg);padding:0 14px 12px;font-size:14px}
 #desk-dialog::backdrop{background:rgba(0,0,0,.07)}
 #desk-dialog>header{padding:12px 0 9px;font-size:16px;overflow-wrap:anywhere;color:var(--ink);border-bottom:1px solid var(--line)}
@@ -235,7 +265,7 @@ html[lang^="en"] #codex-quota[data-source="session"] #quota-percent::after{conte
 .ad-team,.ad-msg{gap:10px;font-size:14px;padding:11px 6px}
 .ad-msg{align-items:flex-start}
 .ad-msg i{margin-top:5px}
-.ad-team>span,.ad-msg>span{min-width:0;flex:1}
+.ad-team>span:not(.ad-bot-avatar),.ad-msg>span{min-width:0;flex:1}
 .ad-team strong,.ad-msg strong,.ad-msg small,.ad-team small,.ad-msg>span>span{display:block}
 .ad-msg>small{flex:none;margin-top:2px}
 .ad-msg.unread>small:before{margin:0 5px 2px 0}

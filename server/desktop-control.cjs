@@ -1,6 +1,19 @@
 'use strict';
 const net=require('node:net');
 const crypto=require('node:crypto');
+// Hash once when the service starts. Reading static files from an updated
+// installation does not update the modules in a running Node process.
+function serviceRevision(){
+ const fs=require('node:fs'),path=require('node:path');
+ const hash=crypto.createHash('sha256');
+ const files=fs.readdirSync(__dirname,{recursive:true,withFileTypes:true})
+  .filter(file=>file.isFile()&&/\.c?js$/.test(file.name))
+  .map(file=>path.relative(__dirname,path.join(file.parentPath,file.name))).sort();
+ for(const name of [...files,'../assets/birds/catalog.js']){
+  hash.update(name).update('\0').update(crypto.createHash('sha256').update(fs.readFileSync(path.join(__dirname,name))).digest());
+ }
+ return hash.digest('hex');
+}
 const signature=(token,value)=>crypto.createHmac('sha256',token).update(value).digest('hex');
 function equal(a,b){return typeof a==='string'&&typeof b==='string'&&a.length===b.length&&crypto.timingSafeEqual(Buffer.from(a),Buffer.from(b));}
 function startControl({pipe,token,apply}){
@@ -30,4 +43,4 @@ function configure({pipe,token,key}){return new Promise((resolve,reject)=>{
   else if(equal(m.proof,signature(token,'done:'+nonce)))return finish();else return finish(Error('后台确认失败'));
  }});
 });}
-module.exports={startControl,configure};
+module.exports={startControl,configure,serviceRevision};

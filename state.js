@@ -32,9 +32,8 @@ const Store = (() => {
     selectedMessageId: null,
     attachments: [],
     generating: false,
-    rightPanel: null,            // null | web | notify | search
+    rightPanel: null,            // null | web | notify
     resultFilter: "全部",
-    searchQuery: "",
     lastWebQuery: "",
     notifications: [],
     usage: {today:{rounds:0,results:0,tokens:0,streak:0},delta:{rounds:0,results:0,tokens:0,streak:0},week:[],activities:[]},

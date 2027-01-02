@@ -10,7 +10,7 @@ let bridge,data,works=[],tasks=[],agents=[],projects=[],projectIds=[],currentId=
 const names=['待我处理','进行中','已完成','等待中','未开始','已结束','有记录','已中断'];
 const human={id:'human:me',name:'我',human:true,role:'人类 · 授权、答复与验收'};
 let reviews=new Map();
-let extraWork=[],flows=[],boardProject=null;
+let extraWork=[],boardProject=null;
 const dots=['#ec9721','#4072f5','#12af7b','#929aa9','#a9b4ce','#229981','#8391a8','#ad809f'];
 let automatic=true,observed=[],autoCount=0,loadError='';
 const safe=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -27,7 +27,7 @@ const face=(i,size=32)=>'<span class="face'+(agents[i].virtual?' ep-virtual':'')
   '<span class="ep-workface">'+safe(Array.from(agents[i].name)[0]||'W')+'</span>':bridge.bird(agents[i]))+'</span>';
 const who=i=>'<span class="who">'+face(i,23)+cut(agents[i].name)+'</span>';
 const seg=(items,value,title)=>'<div class="seg" role="group" aria-label="'+title+'">'+items.map(([id,s])=>btn(id,s,'','','aria-pressed="'+(id===value)+'"')).join('')+'</div>';
-const viewSwitcher=()=>seg([['global','全局'],['board','看板'],['billing','账单']],mode,'工作区视图');
+const viewSwitcher=()=>seg([['billing','账单'],['board','看板'],['desktop','桌面']],mode,'工作区视图');
 const heading=(title,context,action='')=>'<header class="head"><div class="flex ep-title"><h1>'+title+'</h1>'+context+'</div>'+
  viewSwitcher()+action+'</header>';
 const sendTask=()=>btn('new',icon('plus')+'派发任务','primary');
@@ -66,7 +66,7 @@ function init(api){
 function sync(show,tiny,snapshot,all,error,extra=[],pending=new Map()){
  active=show;
  if(!show){
-  billing.stop();stopPan?.();
+  desktops.stop();billing.stop();stopPan?.();
   $('.ep-calendar:popover-open')?.hidePopover();
   if(pop.open)pop.close();
   root.hidden=rail.hidden=true;
@@ -87,6 +87,7 @@ function sync(show,tiny,snapshot,all,error,extra=[],pending=new Map()){
  }
  lastStamp=stamp;
  if(!data.revision){
+  desktops.stop();
   $('.studio').innerHTML='<div class="empty">'+safe(error||'正在读取工作区…')+btn('retry','刷新','link')+'</div>';
   return;
  }
@@ -230,11 +231,16 @@ function render(reset=false){
  '<div class="split group">项目'+ib('import','plus','导入项目')+'</div>'+
  projects.map((p,i)=>nav('project:'+i,icon('project-solid')+cut(p,'fill')+(automatic&&data.projects[i]?
   (hasCollaboration(data.projects[i])?'<span class="ep-collab" title="有 Agent 协作记录">'+icon('branch')+'</span>':'')+count(data.projects[i].works.length+extraWork.filter(w=>liveProject(w)===data.projects[i].id).length):''),mode==='billing'?billing.isSelected(projectIds[i]):mode==='board'&&boardProject===projectIds[i])).join('');
- if(mode==='billing'){
+ if(mode==='desktop'){
+  billing.stop();
+  if(!$('.ep-desktops'))pane.innerHTML=studio();
+  desktops.mount($('.ep-desktops'));
+ }else if(mode==='billing'){
+  desktops.stop();
   if(!$('.ep-bill')||reset){pane.innerHTML=studio();billing.show()}
   else billing.resume();
  }else{
-  billing.stop();
+  desktops.stop();billing.stop();
   if(mode!=='board'||reset||!$('.ep-columns')||!!$('.ep-quads')!==singleBoard())pane.innerHTML=studio();
  }
  if(mode==='board')paintColumns();
@@ -302,83 +308,10 @@ function needsHuman(w){
 function memberName(id){
  return agents.find(b=>b.id===id)?.name||(id?'原成员':'未命名对话');
 }
-function projectFlows(){
- const byKey=new Map(works.map(w=>[w.key,w])),groups=new Map();
- flows=[];
- function add(id,name,w,t,plans){
-  const state=w?.state||({1:'running',3:'waiting'}[t?.state]);
-  if(!['running','waiting'].includes(state)&&!needsHuman(w))return;
-  const p=data.projects.find(v=>v.id===id);
-  if(w&&!w.live&&state==='running'&&(!p?.connected||p.error))return;
-  const mark=data.marks[w?.key]||{},source=byKey.get(mark.sourceKey);
-  const steps=(mark.history||[]).filter(e=>['assign','start','review','takeover','queue'].includes(e.kind));
-  const current=w?.owner?.id||t?.bot,previous=steps.slice().reverse().find(e=>e.bot!==current);
-  const parents=plans.filter(v=>t?.deps.includes(v.id));
-  const successors=plans.filter(v=>v.deps.includes(t?.id)&&v.state!==2).sort((a,b)=>a.start.localeCompare(b.start));
-  const planned=w?workReceiver(w):t?.receiver;
-  const needs=needsHuman(w);
-  const next=needs?[human.id]:planned?[planned]:successors.length?successors.map(v=>v.bot):[human.id];
-  const currentName=current?memberName(current):w?.title||'未命名对话';
-  const yesterday=w&&!w.workLog?.estimated&&intervals(w).some(([a,b])=>a<=-1&&b>=-1);
-  const oldEvent=steps.some(e=>e.at&&localDay(e.at)===-1);
-  const sender=mark.sourceBot??source?.owner?.id;
-  const before=previous?.bot?memberName(previous.bot):source?(sender?memberName(sender):source.title):
-   parents.length?parents.map(v=>memberName(v.bot)).join('、'):currentName;
-  const origin=previous?name+' · 原负责人':source?source.group:mark.sourceKey?'来源项目未同步':parents.length?'前置任务':name+' · 本项目';
-  const reason=needs?(w.reviewAt?'等待验收':w.attention==='waitingOnApproval'?'等待授权':w.attention==='waitingOnUserInput'?'等待回复':'等待确认'):
-   state==='running'?'进行中':'等待中';
-  const due=needs?'现在需要你处理':planned?(planned===human.id?'完成后由你验收':'已指定 · 时间待定'):successors.length?
-   (successors[0].start===iso(1)?'明天计划接手':'计划 '+successors[0].start):'默认由你验收';
-  const row={id,name,w,t,state,needs,currentName,reason,origin,before,next:[...new Set(next)],due,
-    past:oldEvent?'昨天有交接记录':yesterday?'昨天有执行记录':t&&t.start<=iso(-1)&&t.end>=iso(-1)?'昨天有计划':'昨天无记录',index:flows.length};
-  flows.push(row);
-  if(!groups.has(id))groups.set(id,{id,name,rows:[]});
-  groups.get(id).rows.push(row);
- }
- for(const [i,id] of projectIds.entries()){
-  const plans=data.plans?.find(p=>p.project===id)?.tasks||[];
-  for(const w of works.filter(w=>w.project===id)){
-   const linked=plans.find(t=>t.work===w.key);
-   if(automatic||linked)add(id,projects[i],w,linked,plans);
-  }
-  for(const t of plans)if(!t.work)add(id,projects[i],null,t,plans);
- }
- if(automatic)for(const w of extraWork){
-  const id=liveProject(w);
-  add(id,w.group||'未归属项目',w,null,[]);
- }
- return [...groups.values()].sort((a,b)=>Number(b.rows.some(r=>r.needs))-Number(a.rows.some(r=>r.needs)));
-}
-function globalView(){
- const groups=projectFlows(),running=flows.filter(f=>f.state==='running').length;
- const header=heading('全局交接','<small>'+groups.length+' 个项目</small>',ib('retry','refresh','刷新工作记录'));
- const days=['昨天','今天','明天'].map((s,i)=>'<div><strong>'+s+'</strong> '+date(i-1)+'<small>'+['交接来源','当前工作 / 负责人','下一位接手人'][i]+'</small></div>').join('');
- function flow(r){
-  const title=r.w?.title||r.t.title;
-  const receiver=r.next.map(memberName).join('、');
-  const next='<b>'+(r.next.includes(human.id)?face(agents.indexOf(human),22):'')+safe(receiver)+'</b><small>'+safe(r.due)+'</small>'+
-   (r.w?.reviewAt?btn('review:'+r.index,'验收','outline'):'');
-  const now='<b>'+safe(r.currentName)+'</b><small>'+dot(r.state==='running'?dots[1]:dots[0])+r.reason+'</small>';
-  const showTitle=r.currentName!==title;
-  return '<div class="ep-flow">'+(showTitle?'<div class="ep-work">'+
-   btn('flow:'+r.index,cut(title,'fill')+icon('chevron-right'),'ep-open',title)+'</div>':'')+
-   '<div class="ep-days"><div><b>'+safe(r.before)+'</b><small>'+safe(r.origin)+'</small><small>'+r.past+'</small></div>'+
-   (showTitle?'<div class="ep-now">'+now+'</div>':btn('flow:'+r.index,now,'ep-now ep-open',title))+
-   (r.needs?'<div class="ep-await">'+next+'</div>':
-    btn('receiver:'+r.index,next,'ep-next','安排下一位接手人 · '+title))+'</div></div>';
- }
- return header+'<div class="split ep-auto"><div class="flex"><b>'+running+' 项进行中</b><small>'+ (flows.length-running)+' 项等待中 · '+flows.filter(f=>f.needs).length+' 项等我处理</small></div></div>'+
-  (!automatic?'<div class="ep-warning">自动关联已关闭，仅展示已关联的计划。'+btn('auto','开启自动关联','link')+'</div>':'')+
-  (loadError?'<div class="ep-warning">同步暂不可用，显示上次记录。</div>':'')+
-  '<div class="scroll fill body ep-world"><div class="ep-days ep-dates">'+days+'</div>'+
-  (groups.map(g=>{
-   const index=projectIds.indexOf(g.id);
-   return '<section class="panel ep-project"><div class="split ep-projectname">'+
-    (index<0?cut(g.name):btn('project:'+index,icon('project-solid')+cut(g.name)+icon('chevron-right'),'link','查看 '+g.name+' 工作看板'))+count(g.rows.length)+'</div>'+
-    g.rows.sort((a,b)=>Number(b.needs)-Number(a.needs)).map(flow).join('')+'</section>';
-  }).join('')||'<div class="empty">暂无进行中或等待中的项目</div>')+
-  '<small>来源按交接记录或任务依赖显示。未排期的接手人仅表示下一步，不代表明天一定执行。</small></div>';
-}
+// A linked older installation can refresh this file before it has the new desktop bundle.
+const desktops=window.createWorkspaceDesktop?.()||{
+ view:()=>'<div class="body empty">请打开新版 Eggist 客户端查看桌面。</div>',mount(){},stop(){}
+};
 function receiverForm(id,w,t){
  const selected=w?workReceiver(w):t?.receiver;
  const choices=agents.filter(a=>!a.virtual&&!a.deleted).map(a=>'<option value="'+safe(a.id)+'" '+(a.id===selected?'selected':'')+'>'+safe(a.name)+(a.human?' · 人类':'')+'</option>').join('');
@@ -507,7 +440,7 @@ root.addEventListener('focusin',e=>{
 // The account meter is official. Project and Work shares use one common
 // denominator, including unassigned conversations, across the same quota week.
 const billing=(()=>{
- let bill=null,selected,pendingProject,loading=null,failed=false,nextRead,columns=0,weeksAgo=0,cycles=[];
+ let bill=null,selected,pendingProject,loading=null,failed=false,nextRead,columns=0,weeksAgo=0,cycles=[],generation=0;
  const visible=()=>active&&mode==='billing'&&!!$('.ep-bill');
  const key=p=>p.sourceId??'';
  const number=n=>n.toLocaleString('en-US');
@@ -537,19 +470,45 @@ const billing=(()=>{
  const billSize=()=>$('.studio').clientWidth<600?2:3;
  const meter=(n,total)=>'<span class="ep-bill-meter" aria-hidden="true"><i style="width:'+(total?100*n/total:0)+'%"></i></span>';
  const raw=n=>'<span class="ep-bill-tokens">'+number(n)+' <span>Token</span></span>';
+ function warning(coverage,month=false){
+  if(!coverage)return '';
+  const parts=[];
+  if(coverage.compressed)parts.push('已排除 '+coverage.compressed+' 份压缩归档');
+  if(coverage.unreadable)parts.push(coverage.unreadable+' 份记录无法读取');
+  return parts.length?'<p class="ep-bill-warning">'+(month?'按文件月份或最近更新归类，':'当前账号全部记录中，')+
+   parts.join('，')+'。仅统计可读的未压缩记录。</p>':'';
+ }
+ function fiveHour(rows,month=false){
+  if(!rows?.length)return '<div class="ep-short-empty">'+(month?'当月':'本期')+'没有 5 小时额度记录</div>';
+  const peaks=new Map();
+  for(const s of rows){
+   const old=peaks.get(s.resetsAt);
+   if(!old||s.usedPercent>old.usedPercent||s.usedPercent===old.usedPercent&&s.at<old.at)peaks.set(s.resetsAt,s);
+  }
+  const list=[...peaks.values()].sort((a,b)=>b.usedPercent-a.usedPercent||a.at-b.at);
+  const hits=list.filter(s=>s.usedPercent===100);
+  return '<details class="ep-short"><summary>'+(month?'当月':'本期')+' 5 小时峰值 <b>'+pct(list[0].usedPercent)+'</b>'+
+   (hits.length?' · '+hits.length+' 个窗口触顶':'')+'</summary>'+
+   '<p>按'+(month?'本月':'本账期')+'实际采样时间统计，各窗口只列最高记录。提前切换不代表使用了重置卡。</p>'+
+   list.map(s=>'<div><time>'+date(s.at)+'</time> <b>'+pct(s.usedPercent)+'</b>'+
+    (s.earlyAt?'<span>'+date(s.earlyAt)+' 提前切换</span>':'')+'</div>').join('')+'</details>';
+ }
  function summary(){
   const {usedPercent:used,startAt,totalTokens,missing}=bill;
   const resetsAt=bill.endAt||bill.resetsAt;
-  const caption=weeksAgo?'当期记录':'本周已用';
+  const caption=weeksAgo?'周额度峰值':'本周已用';
   const known=used!=null;
+  if(bill.hasRecords===false)return '<div class="empty">本期无有效记录</div>';
   return '<div class="ep-bill-summary">'+
    '<div class="ep-bill-ring" style="--used:'+(used||0)+'%" role="img" aria-label="'+caption+(known?used+'%':'暂无记录')+'"><div><strong>'+(known?pct(used):'—')+'</strong><span>'+caption+'</span></div></div>'+
    '<div class="ep-bill-stats"><div class="ep-bill-label">Codex 周额度 <span>'+(weeksAgo?(bill.sampleAt?date(bill.sampleAt)+' 记录':'缺少额度记录'):'剩余 '+pct(100-used))+'</span></div>'+
    '<strong class="ep-bill-total">'+number(totalTokens)+' <span>本机 Token</span></strong>'+
    '<span class="ep-bill-period" title="'+date(startAt)+' 至 '+date(resetsAt)+'">'+date(startAt).split(' ')[0]+' – '+date(resetsAt)+(weeksAgo?' 结束':' 重置')+'</span></div></div>'+
-   '<details class="ep-bill-notes"><summary>统计说明</summary><p>账期为 '+date(startAt)+' 至 '+date(resetsAt)+'，按本地时间显示。账期以 Codex 记录的周额度重置时间划分，提前重置时从新一期开始。历史百分比取该期最后一次记录，可能低于最终消耗。只列出本机有记录的额度周期。Token 统计来自当前账号在本机的同期记录，包含归档对话。子任务合并到所属 Work。</p>'+
+   fiveHour(bill.fiveHour)+
+   (bill.endAt<bill.resetsAt-300000?'<p class="ep-short-empty">周额度已于 '+date(bill.endAt)+' 提前切换，原定 '+date(bill.resetsAt)+' 重置</p>':'')+
+   '<details class="ep-bill-notes"><summary>统计说明</summary><p>账期为 '+date(startAt)+' 至 '+date(resetsAt)+'，按本地时间显示。账期以 Codex 记录的周额度重置时间划分，提前重置时从新一期开始。历史百分比取该期周额度的最高记录，5 小时额度单独统计。仅统计当前账号在本机可读取的未压缩记录。子任务合并到所属 Work。</p>'+
    '<p>周额度分摊 = 当期已用百分比 × 该项 Token ÷ 本机总 Token。百分比保留至多两位小数，尾差按小数余数从大到小分配。模型、缓存和其他设备用量会影响实际消耗。项目按已确认的归属或唯一匹配的目录分组，其余列入「未归属」。</p></details>'+
-   (missing?'<p class="ep-bill-warning">有 '+missing+' 条对话在本期更新，但本机日志不可读。Token 和分摊仅覆盖可读取的记录。</p>':'');
+   (missing&&!cycles[0]?.coverage?'<p class="ep-bill-warning">有 '+missing+' 条对话在本期更新，但本机日志不可读。Token 和分摊仅覆盖可读取的记录。</p>':'');
  }
  function projectCard(p,index){
   const current=selected===key(p),activeCount=p.works.filter(w=>w.tokens>0).length;
@@ -612,13 +571,15 @@ const billing=(()=>{
   const year=Math.floor(month/12),m=month%12,first=new Date(year,m,1);
   const lead=(first.getDay()+6)%7,days=new Date(year,m+1,0).getDate();
   const start=dayPosition(+first)-lead,today=new Date().toDateString();
-  const prev=month>monthOf(new Date(cycles.at(-1).startAt));
+  const months=cycles[0]?.coverage?.months||{};
+  const monthKey=year+'-'+String(m+1).padStart(2,'0');
+  const prev=month>monthOf(new Date(cycles.at(-1).startAt))||Object.keys(months).some(k=>k<monthKey);
   const next=month<monthOf(new Date(endOf(cycles[0])-1));
   panel.dataset.month=month;
   const arrow=(step,title,enabled)=>'<button type="button" class="icon" data-month-step="'+step+'" aria-label="'+title+'" '+(enabled?'':'disabled')+'>'+icon('chevron-right')+'</button>';
   const cells=Math.ceil((days+lead)/7)*7;
   const ranges=cycles.map((c,i)=>({i,a:dayPosition(c.startAt)-start,b:dayPosition(endOf(c))-start}))
-   .filter(r=>r.b>0&&r.a<cells&&r.b>r.a).reverse();
+   .filter(r=>cycles[r.i].hasRecords!==false&&r.b>0&&r.a<cells&&r.b>r.a).reverse();
   // Very short cycles also get a full-size touch target below the month.
   const brief=ranges.filter(({a,b})=>b-a<.75).map(({i})=>{
    const c=cycles[i];
@@ -650,12 +611,14 @@ const billing=(()=>{
    arrow(1,'下个月',next)+'<button type="button" data-cycle="0" class="ep-current">当前额度周</button></div>'+
    '<div class="ep-week ep-weekdays" aria-hidden="true">'+Array.from('一二三四五六日',n=>'<span>'+n+'</span>').join('')+'</div>'+rows+
    (brief?'<div class="ep-brief">'+brief+'</div>':'')+'<div class="ep-cycle-info" aria-live="polite"></div>'+
-   '<div class="ep-legend"><span>额度使用率</span>低<i></i>高</div>';
+   '<div class="ep-legend"><span>周额度使用率</span>低<i></i>高</div>'+warning(months[monthKey],true)+
+   fiveHour(cycles.flatMap(c=>c.fiveHour||[]).filter(s=>monthOf(new Date(s.at))===month),true);
   const preview=i=>{
    const c=cycles[i],info=panel.querySelector('.ep-cycle-info');
-   info.innerHTML=c?'<i style="background:'+color(i)+'"></i>'+rangeText(c)+'<b>'+usage(c)+'</b>':'本月暂无额度记录';
+    info.innerHTML=c?'<i style="background:'+color(i)+'"></i>'+rangeText(c)+'<b>'+usage(c)+'</b>':'本月无有效记录';
   };
-  const initial=ranges.find(r=>r.i===weeksAgo)??ranges.at(-1);
+  const inMonth=ranges.filter(r=>r.b>lead&&r.a<lead+days);
+  const initial=inMonth.find(r=>r.i===weeksAgo)??inMonth.at(-1);
   preview(initial?.i);
   panel.onpointerover=panel.onfocusin=e=>{
    const item=e.target.closest('[data-cycle]');
@@ -704,16 +667,17 @@ const billing=(()=>{
   if(!visible())return;
   const body=$('.ep-bill'),refresh=$('[data-ep="bill-refresh"]');
   const open=body.querySelector('.ep-bill-notes[open]'),inactive=body.querySelector('.ep-bill-inactive[open]');
-  const y=body.scrollTop;
+  const y=body.scrollTop,short=body.querySelector('.ep-short[open]');
   columns=billSize();
   body.setAttribute('aria-busy',String(!!loading));refresh.disabled=!!loading;
-  $('.ep-bill-time').textContent=loading?'读取中…':bill?date(bill.asOf,false)+' 更新':'';
+  $('.ep-bill-time').textContent=bill?date(bill.asOf,true)+(loading?' · 更新中':' 更新'):loading?'读取中…':'';
   updatePeriod();
-  body.innerHTML=bill?'<div class="ep-bill-inner">'+summary()+breakdown()+'</div>':
+  body.innerHTML=bill?'<div class="ep-bill-inner">'+warning(cycles[0].coverage)+summary()+(bill.hasRecords===false?'':breakdown())+'</div>':
     failed?'<div class="empty" role="alert">暂时无法读取额度记录，请稍后重试。<div class="flex">'+btn('bill-refresh','重新读取','outline')+'</div></div>':
     '<div class="empty" role="status">正在读取账期额度和 Work 用量…</div>';
   if(open&&$('.ep-bill-notes'))$('.ep-bill-notes').open=true;
   if(inactive&&$('.ep-bill-inactive'))$('.ep-bill-inactive').open=true;
+  if(short&&body.querySelector('.ep-short'))body.querySelector('.ep-short').open=true;
   body.scrollTop=y;
   rail.querySelectorAll('[data-ep^="project:"]').forEach((el,i)=>el.classList.toggle('active',isSelected(projectIds[i])));
  }
@@ -733,42 +697,65 @@ const billing=(()=>{
   allocate(bill.projects,Math.round(bill.usedPercent*100));
   for(const p of bill.projects)allocate(p.works,p.points||0);
  }
- function stop(){clearTimeout(nextRead);nextRead=null}
- function refresh(){
+ let scopeTimer,suspended=false;
+ function stop(){clearTimeout(nextRead);nextRead=null;clearTimeout(scopeTimer)}
+ function watchScope(){
+  clearTimeout(scopeTimer);
+  const scope=cycles[0]?.scope;
+  if(!scope||!visible()||document.hidden)return;
+  scopeTimer=setTimeout(async()=>{
+   if(!visible()||document.hidden)return;
+   const result=await bridge.weeklyUsage('scope').catch(()=>null);
+   if(!visible()||document.hidden||cycles[0]?.scope!==scope)return;
+   if(result?.scope===scope){watchScope();return}
+   ++generation;stop();loading=null;cycles=[];bill=null;weeksAgo=0;selected=undefined;pendingProject=null;
+   if(result?.scope)refresh(true);
+   else{failed=true;paint()}
+  },15000);
+ }
+ function refresh(first=false){
   if(!visible()||loading)return loading;
   stop();failed=false;
-  if(!weeksAgo&&bill?.resetsAt<=Date.now())bill=null;
-  loading=Promise.resolve().then(()=>bridge.weeklyUsage()).then(result=>{
+  const seq=++generation,oldScope=cycles[0]?.scope,oldReset=weeksAgo?bill?.resetsAt:null;
+  if(first||!weeksAgo&&bill?.resetsAt<=Date.now())bill=null;
+  loading=Promise.resolve().then(()=>bridge.weeklyUsage(first?'':'refresh')).then(result=>{
+   if(seq!==generation)return;
    if(!result||!Array.isArray(result.projects)||!Number.isFinite(result.usedPercent)||result.resetsAt<=Date.now())throw Error('invalid week');
-   const previous=weeksAgo?bill?.resetsAt:null;
+   const changed=oldScope&&oldScope!==result.scope;
+   const previous=changed?null:first?oldReset:weeksAgo?bill?.resetsAt:null;
+   if(changed){selected=undefined;pendingProject=null}
    cycles=[result,...(result.history||[])];
    weeksAgo=previous?Math.max(0,cycles.findIndex(c=>Math.abs(c.resetsAt-previous)<300000)):0;
-   if(bill?.startAt!==cycles[weeksAgo].startAt)selected=undefined;
+   if(!first&&bill?.startAt!==cycles[weeksAgo].startAt)selected=undefined;
    choose(weeksAgo);
-  }).catch(()=>{bill=null;cycles=[];weeksAgo=0;failed=true}).finally(()=>{
-   loading=null;paint();
-   if(!weeksAgo&&visible()&&bill)nextRead=setTimeout(()=>{if(!document.hidden)refresh()},Math.min(120000,Math.max(500,bill.resetsAt-Date.now()+100)));
+  }).catch(()=>{if(seq===generation){bill=null;cycles=[];weeksAgo=0;failed=true}}).finally(()=>{
+   if(seq!==generation)return;
+   loading=null;paint();watchScope();
+   if(!weeksAgo&&visible()&&bill){
+    const delay=bill.cached&&Date.now()-bill.asOf>=60000?200:120000;
+    nextRead=setTimeout(()=>{if(!document.hidden)refresh()},Math.min(delay,Math.max(500,bill.resetsAt-Date.now()+100)));
+   }
   });
   paint();
   return loading;
  }
  function show(){
   if(!visible())return;
-  paint();
-  if(weeksAgo&&bill){if(Date.now()-bill.asOf>120000)refresh();return;}
-  if(!bill||Date.now()-bill.asOf>=60000||Date.now()>=bill.resetsAt)refresh();
-  else if(!loading){stop();nextRead=setTimeout(refresh,Math.min(60000,bill.resetsAt-Date.now()+100))}
+  // Each entry verifies the current account before painting cached content.
+  // A previous in-flight refresh must not block a newer visit.
+  suspended=false;loading=null;
+  refresh(true);
  }
  document.addEventListener('visibilitychange',()=>{if(visible())document.hidden?stop():show()});
  const observer=new ResizeObserver(()=>{if(visible()&&columns!==billSize())paint()});
  observer.observe($('.studio'));
- return {refresh,show,stop,period(value){
+ return {refresh,show,stop(){stop();suspended=true;generation++;loading=null},period(value){
   if(weeksAgo===value)return;
   if(!cycles[value])return;
   stop();selected=undefined;$('.ep-bill').scrollTop=0;
-  choose(value);paint();
-  if(!value)show();
- },resume(){if(!weeksAgo&&!nextRead&&!loading&&!failed)show()},isSelected,selectProject,selectLinked(id){
+  choose(value);paint();watchScope();
+  if(!value)nextRead=setTimeout(refresh,Math.min(60000,Math.max(500,bill.resetsAt-Date.now()+100)));
+ },resume(){if(suspended||!weeksAgo&&!nextRead&&!loading&&!failed)show()},isSelected,selectProject,selectLinked(id){
   if(id==='personal')return false;
   if(loading&&!bill){pendingProject=id;paint();return true}
   const i=bill?.projects.findIndex(p=>p.linkedId===id)??-1;
@@ -783,7 +770,7 @@ const billing=(()=>{
 
 function studio(){
  if(mode==='billing')return billing.view();
- if(mode==='global')return globalView();
+ if(mode==='desktop')return heading('桌面','','<span></span>')+desktops.view();
  return boardView();
 }
 function resizeView(){
@@ -982,7 +969,6 @@ function action(e){
   }
   case 'agent':pop.close();bridge.profile();break;
   case 'account':pop.close();bridge.account();break;
-  case 'review':reviewWork(flows[i].w);break;
   case 'reviewTask':reviewWork(t.live);break;
   case 'inspectReview':{
    const w=pop.querySelector('form').workToAccept;
@@ -995,20 +981,12 @@ function action(e){
   case 'project':
    if(mode!=='billing'||!billing.selectLinked(projectIds[i]))changeProject(i);
    break;
-  case 'global':case 'board':case 'billing':
+  case 'desktop':case 'board':case 'billing':
    if(cmd==='board')boardProject=null;mode=cmd;render(true);
    $('[aria-label="工作区视图"] [aria-pressed=true]').focus({preventScroll:true});break;
   case 'board-in':case 'board-out':case 'board-reset':case 'board-prev':case 'board-next':zoomBoard(cmd);break;
   case 'board-all':boardProject=null;render(true);break;
   case 'board-more':boardLimits[id]+=30;paintColumns();break;
-  case 'flow':{
-   const r=flows[i];
-   if(r.w?.external)bridge.live(r.w.id);
-   else if(r.w)bridge.inspect(r.w.key);
-   else {changeProject(projectIds.indexOf(r.id));detail(tasks.find(v=>v.uid===r.t.id))}
-   break;
-  }
-  case 'receiver':{const r=flows[i];receiverForm(r.id,r.w,r.t);break}
   case 'next':receiverForm(currentId,t.live,t);break;
   case 'edge':edgeDetail(i);break;
   case 'person':person(i);break;
@@ -1066,5 +1044,5 @@ pop.addEventListener('submit',e=>{
   start:t?t.start:offset(d.start),end:t?t.end:offset(d.end||d.start)};
  return commit(t?tasks.map(item=>item===t?v:item):[...tasks,v]);
 });
-return {init,sync,refreshUsage:billing.refresh,openBoard(){mode='board';boardProject=null;lastStamp='';$('.studio').replaceChildren()},myWork(){if(active)person(agents.indexOf(human))}};
+return {init,sync,refreshUsage:billing.refresh,openBoard(){desktops.stop();mode='board';boardProject=null;lastStamp='';$('.studio').replaceChildren()},myWork(){if(active)person(agents.indexOf(human))}};
 })();

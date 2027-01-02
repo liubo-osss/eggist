@@ -66,8 +66,8 @@ window.BotProfile=(()=>{
           dialog.scrollTop=scroll;
         }
         await BotRoom.refreshRooms();BotRoom.controls();
-        if(Store.state.view==='home')AgentDesk.home();
-        if(action==='delete'){if(Store.state.view==='bots')setView('home');return;}
+        if(shellState.view==='home')AgentDesk.home();
+        if(action==='delete'){if(shellState.view==='bots')setView('home');return;}
       }catch(e){
         warning(e.message);
 

@@ -6,7 +6,9 @@
   "main": "desktop/main.cjs",
   "scripts": {
     "start": "electron .",
-    "build:desktop": "node desktop/build.cjs"
+    "build:desktop": "node desktop/build.cjs",
+    "release:desktop": "node desktop/release.cjs",
+    "release:component": "node desktop/release.cjs --component-only"
   },
   "devDependencies": {
     "electron": "45.7.0",
